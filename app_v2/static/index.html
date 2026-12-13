@@ -218,7 +218,7 @@ button,a,label{touch-action:manipulation;-webkit-tap-highlight-color:transparent
  #shb::after{content:'';display:block;height:var(--kb,0px)}
  .big{max-height:30vh}
  .sevbtn button{min-height:56px;font-size:16px}
- .sk{position:sticky;bottom:calc(-16px - env(safe-area-inset-bottom) + var(--kb,0px));transition:bottom .34s cubic-bezier(.32,.72,0,1);background:var(--card);padding:10px 0 calc(6px + env(safe-area-inset-bottom));margin:0 -2px}
+ .sk{position:sticky;bottom:calc(-16px - env(safe-area-inset-bottom) + var(--kb,0px));transition:bottom .28s cubic-bezier(.2,.8,.2,1);background:var(--card);padding:10px 0 calc(6px + env(safe-area-inset-bottom));margin:0 -2px}
  .sk .btn{flex:1 1 100%;min-height:54px!important;font-size:16px}.sk .btn3{flex:1}
  #toast{bottom:calc(140px + env(safe-area-inset-bottom))}
  .back{min-height:44px}
@@ -335,12 +335,16 @@ function focusSmooth(el){const sc=el.closest('#shb');if(!sc){el.focus();return}l
  if(!px){px=document.createElement('input');px.id='kbproxy';px.tabIndex=-1;px.setAttribute('aria-hidden','true');px.autocomplete='off';px.style.cssText='position:sticky;top:0;display:block;width:1px;height:1px;margin:0 0 -1px;opacity:0;border:0;padding:0;font-size:16px;caret-color:transparent';sc.prepend(px)}
  window._kbTarget=el;px.focus({preventScroll:true});
  setTimeout(()=>{if(document.activeElement===px)el.focus({preventScroll:true});window._kbTarget=null},400)}
-function reveal(el,now,kb){clearTimeout(revT);revT=setTimeout(()=>{const ae=document.activeElement;if(!el||!el.isConnected||(ae!==el&&!(ae&&ae.id==='kbproxy')))return;
+// scroll animated in JS with the keyboard's own timing (≈0.28 s, fast start, soft stop) — starts in the same frame as the keyboard
+function animScroll(sc,d,dur=280){if(Math.abs(d)<2)return;cancelAnimationFrame(sc._a);const s0=sc.scrollTop,max=sc.scrollHeight-sc.clientHeight,to=Math.max(0,Math.min(max,s0+d));if(Math.abs(to-s0)<2)return;
+ const t0=performance.now();const st=n=>{const t=Math.min(1,(n-t0)/dur);sc.scrollTop=s0+(to-s0)*(1-Math.pow(1-t,3));if(t<1)sc._a=requestAnimationFrame(st)};sc.scrollTop=s0+(to-s0)*0.04;sc._a=requestAnimationFrame(st)}
+function reveal(el,now,kb){clearTimeout(revT);const run=()=>{const ae=document.activeElement;if(!el||!el.isConnected||(ae!==el&&!(ae&&ae.id==='kbproxy')))return;
   const vv=window.visualViewport;const vTop=kb!=null?0:(vv?vv.offsetTop:0),vBot=kb!=null?innerHeight-kb:(vv?vv.offsetTop+vv.height:innerHeight);const r=el.getBoundingClientRect();const sc=el.closest('#shb');
   if(sc){const R=sc.getBoundingClientRect(),bar=sc.querySelector('.sk');const barH=bar?bar.getBoundingClientRect().height:0;
    const low=Math.min(vBot,R.bottom)-barH-14,high=Math.max(R.top,vTop)+14;
-   let d=0;if(r.bottom>low)d=r.bottom-low;else if(r.top<high)d=r.top-high;if(Math.abs(d)>2)sc.scrollBy({top:d,behavior:'smooth'})}
-  else{const low=vBot-(document.documentElement.classList.contains('kb')?16:150),high=vTop+70;if(r.bottom>low||r.top<high)window.scrollBy({top:r.top-(vTop+(vBot-vTop)*.28),behavior:'smooth'})}},now?0:140)}
+   let d=0;if(r.bottom>low)d=r.bottom-low;else if(r.top<high)d=r.top-high;animScroll(sc,d)}
+  else{const low=vBot-(document.documentElement.classList.contains('kb')?16:150),high=vTop+70;if(r.bottom>low||r.top<high)window.scrollBy({top:r.top-(vTop+(vBot-vTop)*.28),behavior:'smooth'})}};
+ if(now)run();else revT=setTimeout(run,140)}
 function close(){const a=document.activeElement;$('#shb').style.setProperty('--kb','0px');if(a&&a.blur&&$('#shb').contains(a))a.blur();clearTimeout(revT);$('#sh').classList.remove('on');document.documentElement.classList.remove('lock');clearTimeout(shT);shT=setTimeout(()=>{const sh=$('#sh');if(!sh.classList.contains('on')){$('#shb').innerHTML='';sh.style.transition='none';sh.style.top=sh.style.height='';sh.style.bottom='';void sh.offsetHeight;sh.style.transition=''}},460)}
 $('#sh').addEventListener('click',e=>{if(e.target.id==='sh')close()});
 document.addEventListener('keydown',e=>{if(e.key==='Escape'&&$('#sh').classList.contains('on'))close()});
