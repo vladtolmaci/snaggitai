@@ -222,6 +222,30 @@ button,a,label{touch-action:manipulation;-webkit-tap-highlight-color:transparent
  #toast{bottom:calc(140px + env(safe-area-inset-bottom))}
  .back{min-height:44px}
 }
+
+/* motion + touch polish */
+html,body{overscroll-behavior:none}
+#shb{overflow-x:hidden;overflow-y:auto;touch-action:pan-y}
+#shb input,#shb select,#shb textarea{max-width:100%;min-width:0;box-sizing:border-box}
+#shb .g2>label,#shb label{min-width:0}
+input[type=date]{-webkit-appearance:none;appearance:none;min-width:0;width:100%}
+.ze{touch-action:pan-y}
+.zr{will-change:transform}
+.zr.drag{box-shadow:0 14px 34px #0003;border-color:var(--g);background:var(--card);position:relative;z-index:3;transition:box-shadow .2s!important}
+@keyframes zIn{from{opacity:0;transform:translateY(10px) scale(.98)}to{opacity:1;transform:none}}
+.zn{cursor:text;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.zin{font:600 14px Lexend,sans-serif;padding:6px 8px;border:1px solid var(--g);border-radius:8px;width:100%;min-height:34px;animation:zIn .25s cubic-bezier(.32,.72,0,1)}
+.tawrap{position:relative;display:block}
+.tawrap textarea{padding-right:42px}
+.taclr{position:absolute;right:6px;top:6px;width:32px;height:32px;border-radius:50%;border:0;background:#0000000f;color:var(--mut);font-size:20px;line-height:1;cursor:pointer;opacity:0;transform:scale(.5);pointer-events:none;transition:opacity .2s,transform .32s cubic-bezier(.34,1.45,.64,1)}
+.taclr.on{opacity:1;transform:none;pointer-events:auto}.taclr:active{transform:scale(.88)}
+textarea.wipe{opacity:.15;transition:opacity .16s}
+.chip.qk{animation:zIn .38s cubic-bezier(.32,.72,0,1) both}
+.chip.pop{animation:qpop .34s cubic-bezier(.34,1.45,.64,1)}
+@keyframes qpop{0%{transform:scale(.9)}60%{transform:scale(1.06)}100%{transform:none}}
+#tpl .chip[aria-pressed=true]{animation:qpop .34s cubic-bezier(.34,1.45,.64,1)}
+@media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
+#shb .sk{position:sticky;z-index:5}
 </style>
 <div id="sh" role="dialog" aria-modal="true"><div id="shb"></div></div>
 <div id="toast" role="status"></div>
@@ -297,6 +321,12 @@ const cnt=i=>i.c||{Critical:0,Medium:0,Minor:0,Compliant:0};
 
 let shT=null;
 function sheet(html){clearTimeout(shT);const b=$('#shb'),open=$('#sh').classList.contains('on');b.innerHTML=html;b.classList.remove('swap');if(open){void b.offsetWidth;b.classList.add('swap')}else b.scrollTop=0;$('#sh').classList.add('on');const f=b.querySelector('input,textarea,select');if(f&&!matchMedia('(max-width:700px)').matches)f.focus({preventScroll:true})}
+// keep a focused field visible above the keyboard and the sticky Save bar (smooth, iOS-like)
+function reveal(el){const go=()=>{const sc=$('#shb');if(!sc||!el.isConnected)return;const vv=window.visualViewport;const vh=vv?vv.height+vv.offsetTop:innerHeight;
+  const bar=sc.querySelector('.sk');const barH=bar?bar.getBoundingClientRect().height:0;const r=el.getBoundingClientRect();
+  const limit=Math.min(vh,sc.getBoundingClientRect().bottom)-barH-16;const top=sc.getBoundingClientRect().top+12;
+  let d=0;if(r.bottom>limit)d=r.bottom-limit;else if(r.top<top)d=r.top-top;if(Math.abs(d)>2)sc.scrollBy({top:d,behavior:'smooth'})};
+ requestAnimationFrame(go);setTimeout(go,280);setTimeout(go,520)}
 function close(){$('#sh').classList.remove('on');clearTimeout(shT);shT=setTimeout(()=>{if(!$('#sh').classList.contains('on'))$('#shb').innerHTML=''},450)}
 $('#sh').addEventListener('click',e=>{if(e.target.id==='sh')close()});
 document.addEventListener('keydown',e=>{if(e.key==='Escape'&&$('#sh').classList.contains('on'))close()});
@@ -399,23 +429,46 @@ function smartInsert(list,name){const k=list.findIndex(z=>SYS.includes(z.name)||
 
 // ---- drag-and-drop zone list (touch + mouse), plus ↑ ↓ buttons and remove ----
 function zoneEditor(box,state,opts={}){
- const draw=()=>{const ex=(opts.extra||[]).filter(n=>!state.list.some(z=>z.name.toLowerCase()===n.toLowerCase()));
-  box.innerHTML=`<ol class="ze">${state.list.map((z,k)=>`<li class="zr" data-id="${esc(z.id)}"><span class="hdl" aria-hidden="true">⠿</span><span class="zi">${k+1}</span><span class="zn">${esc(z.name)}</span><button type="button" class="zb" data-up="${k}" aria-label="Move up" ${k?'':'disabled'}>↑</button><button type="button" class="zb" data-dn="${k}" aria-label="Move down" ${k<state.list.length-1?'':'disabled'}>↓</button>${opts.lock&&opts.lock(z)?'<span class="zb" title="Has items">•</span>':`<button type="button" class="zb zx" data-rm="${k}" aria-label="Remove ${esc(z.name)}">×</button>`}</li>`).join('')}</ol>
+ // iOS-style list: FLIP animations on every change, drag that stays inside the list, rename by tapping the name
+ const SPRING='transform .42s cubic-bezier(.32,.72,0,1)',BOUNCE='transform .5s cubic-bezier(.34,1.45,.64,1)';
+ const hap=()=>{try{typeof TG!=='undefined'&&TG&&TG.HapticFeedback&&TG.HapticFeedback.selectionChanged()}catch(e){}};
+ let first=true;
+ const draw=(how)=>{const ol0=box.querySelector('.ze');const before={};if(ol0)ol0.querySelectorAll('li').forEach(li=>before[li.dataset.id]=li.getBoundingClientRect().top);
+  const ex=(opts.extra||[]).filter(n=>!state.list.some(z=>z.name.toLowerCase()===n.toLowerCase()));
+  box.innerHTML=`<ol class="ze">${state.list.map((z,k)=>`<li class="zr" data-id="${esc(z.id)}"><span class="hdl" aria-hidden="true">⠿</span><span class="zi">${k+1}</span><span class="zn" data-ren="${k}" title="Tap to rename">${esc(z.name)}</span><button type="button" class="zb" data-up="${k}" aria-label="Move up" ${k?'':'disabled'}>↑</button><button type="button" class="zb" data-dn="${k}" aria-label="Move down" ${k<state.list.length-1?'':'disabled'}>↓</button>${opts.lock&&opts.lock(z)?'<span class="zb" title="Has items">•</span>':`<button type="button" class="zb zx" data-rm="${k}" aria-label="Remove ${esc(z.name)}">×</button>`}</li>`).join('')}</ol>
   ${ex.length?`<div class="sug"><span class="mut sm">Often added:</span>${ex.map(n=>`<button type="button" class="chip sm2" data-add="${esc(n)}">+ ${esc(n)}</button>`).join('')}</div>`:''}
   <div class="inl" style="margin-top:8px"><input id="zadd" placeholder="Custom zone name"><button type="button" class="btn3" id="zaddb">Add</button></div>`;
-  box.querySelectorAll('[data-up]').forEach(b=>b.onclick=()=>{const k=+b.dataset.up;[state.list[k-1],state.list[k]]=[state.list[k],state.list[k-1]];draw()});
-  box.querySelectorAll('[data-dn]').forEach(b=>b.onclick=()=>{const k=+b.dataset.dn;[state.list[k+1],state.list[k]]=[state.list[k],state.list[k+1]];draw()});
-  box.querySelectorAll('[data-rm]').forEach(b=>b.onclick=()=>{state.list.splice(+b.dataset.rm,1);state.touched=true;draw()});
-  box.querySelectorAll('[data-add]').forEach(b=>b.onclick=()=>{smartInsert(state.list,b.dataset.add);state.touched=true;draw()});
-  const addC=()=>{const v=clean(box.querySelector('#zadd').value,80);if(!v)return;smartInsert(state.list,v);state.touched=true;draw();box.querySelector('#zadd').focus()};
+  const ol=box.querySelector('.ze'),rows=[...ol.children];
+  if(how==='fresh'||first){rows.forEach((li,k)=>{li.style.animation=`zIn .45s cubic-bezier(.32,.72,0,1) ${Math.min(k*22,400)}ms both`})}
+  else{rows.forEach(li=>{const was=before[li.dataset.id],now=li.getBoundingClientRect().top;
+    if(was===undefined){li.style.animation='zIn .4s cubic-bezier(.32,.72,0,1) both';return}
+    const dy=was-now;if(Math.abs(dy)<1)return;li.style.transition='none';li.style.transform=`translateY(${dy}px)`;
+    requestAnimationFrame(()=>requestAnimationFrame(()=>{li.style.transition=how==='bounce'?BOUNCE:SPRING;li.style.transform=''}))})}
+  first=false;
+  const move=(k,to)=>{const [z]=state.list.splice(k,1);state.list.splice(to,0,z);state.touched=true;hap();draw('bounce')};
+  box.querySelectorAll('[data-up]').forEach(b=>b.onclick=()=>move(+b.dataset.up,+b.dataset.up-1));
+  box.querySelectorAll('[data-dn]').forEach(b=>b.onclick=()=>move(+b.dataset.dn,+b.dataset.dn+1));
+  box.querySelectorAll('[data-rm]').forEach(b=>b.onclick=()=>{const li=b.closest('li');li.style.transition='opacity .22s,transform .22s';li.style.opacity='0';li.style.transform='scale(.94)';hap();
+   setTimeout(()=>{state.list.splice(+b.dataset.rm,1);state.touched=true;draw()},200)});
+  box.querySelectorAll('[data-add]').forEach(b=>b.onclick=()=>{smartInsert(state.list,b.dataset.add);state.touched=true;hap();draw()});
+  box.querySelectorAll('[data-ren]').forEach(sp=>sp.onclick=()=>{const k=+sp.dataset.ren;const inp=document.createElement('input');inp.className='zin';inp.value=state.list[k].name;sp.replaceWith(inp);inp.focus();inp.select();
+   const done=ok=>{if(!inp.isConnected)return;const v=clean(inp.value,80);if(ok&&v&&v!==state.list[k].name){state.list[k].name=v;state.touched=true}draw()};
+   inp.onkeydown=e=>{if(e.key==='Enter'){e.preventDefault();done(true)}if(e.key==='Escape')done(false)};inp.onblur=()=>done(true)});
+  const addC=()=>{const v=clean(box.querySelector('#zadd').value,80);if(!v)return;smartInsert(state.list,v);state.touched=true;draw();box.querySelector('#zadd').focus({preventScroll:true})};
   box.querySelector('#zaddb').onclick=addC;box.querySelector('#zadd').onkeydown=e=>{if(e.key==='Enter'){e.preventDefault();addC()}};
-  const ol=box.querySelector('.ze');
-  ol.querySelectorAll('.hdl').forEach(h=>h.onpointerdown=e=>{e.preventDefault();const li=h.closest('li');li.classList.add('drag');
-   const mv=ev=>{const y=ev.clientY;const rows=[...ol.children].filter(x=>x!==li);let before=null;for(const r of rows){const b=r.getBoundingClientRect();if(y<b.top+b.height/2){before=r;break}}ol.insertBefore(li,before);
-    const sc=document.getElementById('shb')||document.scrollingElement;const R=(sc.getBoundingClientRect?sc.getBoundingClientRect():{top:0,bottom:innerHeight});if(y<R.top+50)sc.scrollTop-=12;if(y>R.bottom-50)sc.scrollTop+=12};
-   const up=()=>{removeEventListener('pointermove',mv);removeEventListener('pointerup',up);removeEventListener('pointercancel',up);const ids=[...ol.children].map(x=>x.dataset.id);state.list=ids.map(id=>state.list.find(z=>z.id===id));state.touched=true;draw()};
-   addEventListener('pointermove',mv);addEventListener('pointerup',up);addEventListener('pointercancel',up)})};
- draw();return draw}
+  ol.querySelectorAll('.hdl').forEach(h=>h.onpointerdown=e=>{e.preventDefault();const li=h.closest('li');const rs=[...ol.children];const from=rs.indexOf(li),n=rs.length;
+   const H=n>1?rs[1].getBoundingClientRect().top-rs[0].getBoundingClientRect().top:li.offsetHeight;
+   const sc=document.getElementById('shb');const y0=e.clientY,s0=sc?sc.scrollTop:0;let to=from,lastY=y0,raf=0;
+   li.classList.add('drag');li.style.transition='none';rs.forEach(r=>{if(r!==li)r.style.transition=SPRING});hap();
+   const place=()=>{let dy=lastY-y0+((sc?sc.scrollTop:0)-s0);dy=Math.max(-from*H,Math.min((n-1-from)*H,dy));li.style.transform=`translateY(${dy}px) scale(1.03)`;
+    const t=Math.max(0,Math.min(n-1,from+Math.round(dy/H)));if(t!==to){to=t;hap()}
+    rs.forEach((r,k)=>{if(r===li)return;const s=(from<to&&k>from&&k<=to)?-H:(from>to&&k<from&&k>=to)?H:0;r.style.transform=s?`translateY(${s}px)`:''})};
+   const auto=()=>{if(!sc)return;const R=sc.getBoundingClientRect();const v=lastY<R.top+70?-8:lastY>R.bottom-110?8:0;if(v){sc.scrollTop+=v;place()}raf=requestAnimationFrame(auto)};raf=requestAnimationFrame(auto);
+   const mv=ev=>{ev.preventDefault();lastY=ev.clientY;place()};
+   const up=()=>{cancelAnimationFrame(raf);removeEventListener('pointermove',mv);removeEventListener('pointerup',up);removeEventListener('pointercancel',up);li.classList.remove('drag');
+    if(to!==from){const [z]=state.list.splice(from,1);state.list.splice(to,0,z);state.touched=true}draw()};
+   addEventListener('pointermove',mv,{passive:false});addEventListener('pointerup',up);addEventListener('pointercancel',up)})};
+ draw('fresh');return draw}
 
 function metaSheet(insp){const m=insp?insp.meta:{inspector:st.me,date:isoToday(),reason:'Handover'};
  sheet(`<h3>${insp?'Edit details':'New inspection'}</h3>${Object.entries(GROUPS).map(([g,t])=>`<h4>${t}</h4><div class="g2">${META.filter(x=>x[2]===g).map(([k,l])=>`<label>${l}<input id="m_${k}" ${k==='date'?'type="date"':k==='email'?'type="email"':''} value="${esc(m[k]||'')}" ${k==='rooms'?'placeholder="e.g. 2 Bedrooms + Maid’s"':''}></label>`).join('')}</div>`).join('')}
@@ -424,7 +477,7 @@ function metaSheet(insp){const m=insp?insp.meta:{inspector:st.me,date:isoToday()
  $('#mcl').onclick=close;
  let zs=null,draw=null,cur=null;
  if(!insp){zs={list:[],touched:false};const box=$('#zed');
-  const pick=(t,auto)=>{if(auto&&zs.touched)return;cur=t;zs.list=TPL[t].core.map(name=>({id:uid(),name}));zs.touched=false;$('#tpl').querySelectorAll('[data-t]').forEach(b=>b.setAttribute('aria-pressed',b.dataset.t===t));$('#tpln').textContent=`${t}: ${TPL[t].core.length} zones in walking order · based on ${TPL[t].n} past inspections. Drag ⠿ to reorder.`;draw=zoneEditor(box,zs,{extra:TPL[t].extra})};
+  const pick=(t,auto)=>{if(auto&&zs.touched)return;cur=t;zs.list=TPL[t].core.map(name=>({id:uid(),name}));zs.touched=false;$('#tpl').querySelectorAll('[data-t]').forEach(b=>b.setAttribute('aria-pressed',b.dataset.t===t));$('#tpln').textContent=`${t}: ${TPL[t].core.length} zones in walking order · based on ${TPL[t].n} past inspections. Drag ⠿ to reorder, tap a name to rename.`;draw=zoneEditor(box,zs,{extra:TPL[t].extra})};
   const ROOMS={'Studio':['Studio','Studio'],'1BR':['Apartment','1 Bedroom'],'2BR':['Apartment','2 Bedrooms'],'2BR+maids':['Apartment','2 Bedrooms + Maid\u2019s'],'3BR':['Apartment','3 Bedrooms'],'Townhouse':['Townhouse',''],'Villa':['Villa','']};
   $('#tpl').querySelectorAll('[data-t]').forEach(b=>b.onclick=()=>{if(zs.touched&&!confirm2())return;pick(b.dataset.t);const [ty,ro]=ROOMS[b.dataset.t];$('#m_ptype').value=ty;$('#m_rooms').value=ro;cur=b.dataset.t});
   const confirm2=()=>true;
@@ -436,7 +489,7 @@ function metaSheet(insp){const m=insp?insp.meta:{inspector:st.me,date:isoToday()
   const me=await needMe();const o={id:uid(),code:newCode(),meta,zones,status:'active',kind:'snag',members:[me],created:Date.now(),updated:Date.now(),n:0,tpl:cur};close();await put('insp',o);openInsp(o.id);toast('Inspection created · code '+o.code)}}
 
 function reorderSheet(i){const st2={list:i.zones.map(z=>({...z}))};const has=z=>defsOf(i.id).some(d=>d.zone===z.id);
- sheet(`<h3>Arrange zones</h3><p class="note" style="margin:-6px 0 10px">Drag ⠿ or use the arrows. Zones that already have items can't be removed here.</p><div id="zed"></div><div class="row sk"><button class="btn" id="zsave">Save order</button><button class="btn3" id="zcl">Cancel</button></div>`);
+ sheet(`<h3>Arrange zones</h3><p class="note" style="margin:-6px 0 10px">Drag ⠿ or use the arrows. Tap a name to rename it. Zones with items can't be removed.</p><div id="zed"></div><div class="row sk"><button class="btn" id="zsave">Save order</button><button class="btn3" id="zcl">Cancel</button></div>`);
  const g=guessTpl(i.meta.ptype,i.meta.rooms)||i.tpl;zoneEditor($('#zed'),st2,{extra:g&&TPL[g]?TPL[g].extra:[],lock:has});$('#zcl').onclick=close;
  $('#zsave').onclick=async()=>{const gone=i.zones.filter(z=>!st2.list.some(x=>x.id===z.id));if(gone.some(has)){toast('A zone with items cannot be removed');return}i.zones=st2.list;close();await touch(i,['zones']);toast('Zones updated')}}
 
@@ -519,9 +572,9 @@ function vInsp(){const i=S.insp[st.arg];if(!i)return '<p class="empty">Inspectio
 function vZone(){const i=S.insp[st.arg];if(!i)return '<p class="empty">Inspection not found.</p>';watchDefs(i.id);const oz=ordered(i).find(x=>x.z.id===st.arg2);if(!oz)return `<button class="back" data-go="insp-${esc(i.id)}">← Back</button><p class="empty">Zone not found.</p>`;
  const act=i.status==='active';const nd=oz.defs.filter(isDef).length,np=oz.defs.filter(pending).length,k=sevCount(oz.defs);
  return `<button class="back" data-go="insp-${esc(i.id)}">← ${esc(i.meta.project)} · ${esc(i.meta.unit)}</button>
- <div class="hd"><div style="display:flex;gap:12px;align-items:center"><span class="badge" style="width:38px;height:44px;font-size:18px">${oz.i}</span><div><h1 style="color:var(--gt)">${esc(oz.z.name)}</h1><div class="mut">${pl(oz.defs.length,'item')} · ${pl(nd,'defect')} · ${k.Compliant} compliant${np?` · <b style="color:#b86e00">${np} to review</b>`:''}</div></div></div><div class="r">${act?`<button class="btn3" id="rz">Rename / delete zone</button>`:''}${np&&act?`<button class="btn dk" id="nx">Review next</button>`:''}</div></div>
+ <div class="hd"><div style="display:flex;gap:12px;align-items:center"><span class="badge" style="width:38px;height:44px;font-size:18px">${oz.i}</span><div><h1 style="color:var(--gt)">${esc(oz.z.name)}</h1><div class="mut">${pl(oz.defs.length,'item')} · ${pl(nd,'defect')} · ${k.Compliant} compliant${np?` · <b style="color:#b86e00">${np} to review</b>`:''}</div></div></div><div class="r">${np&&act?`<button class="btn dk" id="nx">Review next</button>`:''}</div></div>
  ${act?`<div class="mbar"><label class="btn">+ Add photos<input type="file" accept="image/*" multiple hidden id="bulk2"></label>${np?`<button class="btn2" data-px="nx">Review ${np}</button>`:''}</div>`:''}
- ${act?`<div class="drop" id="drop"><label class="btn" style="min-height:48px">+ Add photos<input type="file" accept="image/*" multiple hidden id="bulk"></label> <button class="btn3" id="nop" style="min-height:48px">Item without photo</button><p class="note">Select all photos for this zone at once — each becomes a tile. Tap a tile to set the status and description.</p><div id="up"></div></div>`:''}
+ ${act?`<div class="drop" id="drop"><label class="btn" style="min-height:48px">+ Add photos<input type="file" accept="image/*" multiple hidden id="bulk"></label><p class="note">Select all photos for this zone at once — each becomes a tile. Tap a tile to set the status and description.</p><div id="up"></div></div>`:''}
  ${oz.defs.length?`<div class="tiles">${oz.defs.map(d=>{const p=pending(d);const ph=d.photos&&d.photos[0];return `<button class="tile ${p?'pend':esc(d.sev)} ${ph?'':'np'}" data-t="${esc(d.id)}" ${ph?`style="background-image:url(${ph.t||ph.d})"`:''} aria-label="Item ${d.no}: ${p?'needs status':esc(d.sev)}">${ph?'':'No photo'}${d.desc?`<span class="tx">${esc(d.desc)}</span>`:''}<span class="bar"><span>${p?'Set status':esc(d.sev)}</span><span>#${d.no}</span></span></button>`}).join('')}</div>`:`<p class="empty">No items yet.${act?' Add all photos for this zone in one go.':''}</p>`}`}
 async function _old_bulkAdd(i,z,files){files=[...files].filter(f=>/^image\//.test(f.type)||/\.(jpe?g|png|heic|webp)$/i.test(f.name));if(!files.length)return;const me=await needMe();
  const up=$('#up');const base=Date.now();let ok=0;
@@ -532,14 +585,25 @@ function nextPending(i,zid,after){const L=ordered(i).find(x=>x.z.id===zid).defs.
 function tileSheet(i,zid,id){const z=i.zones.find(x=>x.id===zid);const d=ordered(i).flatMap(x=>x.defs).find(x=>x.id===id);if(!d)return;let sev=d.sev;const ph=d.photos&&d.photos[0];const left=ordered(i).find(x=>x.z.id===zid).defs.filter(pending).filter(x=>x.id!==d.id).length;
  sheet(`<h3>#${d.no} · ${esc(z.name)}</h3>${ph?`<img class="big" src="${ph.t||ph.d}" data-full="${ph.d}" alt="">`:''}
  <div class="sevbtn">${SEV.map(s=>`<button class="${s}" data-sv="${s}" aria-pressed="${s===sev}">${s}</button>`).join('')}</div>
- <label>Description<textarea id="tdesc" rows="2" style="min-height:64px" placeholder="e.g. Chipped tile, grout colour mismatch">${esc(d.desc)}</textarea></label><div class="sug" id="tsug" style="margin:-4px 0 10px"></div>
+ <label>Description<span class="tawrap"><textarea id="tdesc" rows="2" style="min-height:64px" placeholder="e.g. Chipped tile, grout colour mismatch">${esc(d.desc)}</textarea><button type="button" class="taclr" id="tclr" aria-label="Clear description">×</button></span></label><div class="sug" id="tsug" style="margin:-4px 0 10px"></div>
  <div class="row sk"><button class="btn" id="tsn" style="min-height:48px">${left?`Save &amp; next (${left} left)`:'Save'}</button><button class="btn3" id="tsc" style="min-height:48px">Close</button><button class="btn3" id="tdl" style="min-height:48px;margin-left:auto;color:var(--crit)">Delete</button></div>`);
- const SUG=i.kind==='desnag'?{Compliant:['Mentioned item is rectified'],_:['Mentioned item is not rectified']}:{Compliant:['Functional & compliant'],_:[]};
+ // quick phrases: Compliant in a regular inspection has several; first one is the default
+ const SUG=i.kind==='desnag'?{Compliant:['Mentioned item is rectified'],_:['Mentioned item is not rectified']}:{Compliant:['Functionality confirmed','Functional & compliant','In good condition','No issues observed'],_:[]};
  const sugs=()=>SUG[sev==='Compliant'?'Compliant':'_']||[];const allSug=[...SUG.Compliant,...SUG._];
- const drawSug=()=>{$('#tsug').innerHTML=sugs().map(x=>`<button type="button" class="chip sm2" data-sg="${esc(x)}">${esc(x)}</button>`).join('');$('#tsug').querySelectorAll('[data-sg]').forEach(b=>b.onclick=()=>{$('#tdesc').value=b.dataset.sg})};drawSug();
+ const ta=$('#tdesc'),clr=$('#tclr');
+ const parts=()=>ta.value.split(/\s*[,.]\s+|\s*\.\s*$/).map(x=>x.trim()).filter(Boolean);
+ const onlySug=()=>{const p=parts();return !p.length||p.every(x=>allSug.some(y=>y.toLowerCase()===x.toLowerCase()))};
+ const has=x=>parts().some(y=>y.toLowerCase()===x.toLowerCase());
+ const sync=()=>{clr.classList.toggle('on',!!ta.value.trim());$('#tsug').querySelectorAll('[data-sg]').forEach(b=>b.setAttribute('aria-pressed',has(b.dataset.sg)))};
+ const drawSug=()=>{$('#tsug').innerHTML=sugs().map((x,k)=>`<button type="button" class="chip sm2 qk" style="animation-delay:${k*35}ms" data-sg="${esc(x)}">${esc(x)}</button>`).join('');
+  $('#tsug').querySelectorAll('[data-sg]').forEach(b=>b.onclick=()=>{const x=b.dataset.sg;let p=parts();
+   if(has(x))p=p.filter(y=>y.toLowerCase()!==x.toLowerCase());else p.push(x);ta.value=p.join(', ');b.classList.remove('pop');void b.offsetWidth;b.classList.add('pop');sync()});sync()};
+ drawSug();ta.addEventListener('input',sync);
+ clr.onclick=()=>{ta.classList.add('wipe');setTimeout(()=>{ta.value='';ta.classList.remove('wipe');sync();if(sev&&sev!=='Compliant')ta.focus()},160)};
  $('#shb').querySelectorAll('[data-sv]').forEach(b=>b.onclick=()=>{sev=b.dataset.sv;$('#shb').querySelectorAll('[data-sv]').forEach(x=>x.setAttribute('aria-pressed',x===b));
-  const ta=$('#tdesc'),v=ta.value.trim();if(!v||allSug.includes(v))ta.value=sugs()[0]||'';drawSug();
-  if(sev==='Compliant'||ta.value){$('#tsn').scrollIntoView({block:'end',behavior:'smooth'})}else{ta.focus({preventScroll:true});ta.scrollIntoView({block:'center',behavior:'smooth'})}});
+  if(onlySug())ta.value=sugs()[0]||'';drawSug();
+  if(sev==='Compliant'||ta.value){$('#tsn').scrollIntoView({block:'end',behavior:'smooth'})}else{ta.focus({preventScroll:true});reveal(ta)}});
+ ta.addEventListener('focus',()=>reveal(ta));
  {const im=$('#shb .big');if(im&&im.dataset.full&&im.dataset.full!==im.getAttribute('src')){const f=new Image();f.onload=()=>{if(im.isConnected)im.src=f.src};f.src=im.dataset.full}
   const nx=nextPending(i,zid,d.ts);if(nx&&nx.id!==d.id&&nx.photos&&nx.photos[0]){const a=new Image();a.src=nx.photos[0].t||nx.photos[0].d;const b2=new Image();b2.src=nx.photos[0].d}}
  // optimistic: local state changes now, the server write runs in the background
@@ -605,7 +669,9 @@ addEventListener('hashchange',()=>{const prev=st.arg;parseRoute();if(st.route===
 
 setInterval(()=>{if((st.route==='dashboard'||st.route==='inspectors')&&!$('#sh').classList.contains('on')&&!(document.activeElement&&document.activeElement.id==='q'))render()},30000);
 // ================= API layer: Telegram Mini App + Snaggit server =================
-const TG=window.Telegram&&window.Telegram.WebApp;if(TG){try{TG.ready();TG.expand()}catch(e){}}
+const TG=window.Telegram&&window.Telegram.WebApp;if(TG){try{TG.ready();TG.expand();if(TG.isVersionAtLeast&&TG.isVersionAtLeast('7.7'))TG.disableVerticalSwipes()}catch(e){}}
+// sheet follows the visible area when the keyboard opens (Telegram iOS/Android)
+if(window.visualViewport){const fit=()=>{const vv=visualViewport,sh=document.getElementById('sh');if(!sh)return;sh.style.top=vv.offsetTop+'px';sh.style.height=vv.height+'px';sh.style.bottom='auto'};visualViewport.addEventListener('resize',fit);visualViewport.addEventListener('scroll',fit);fit()}
 const INIT=TG?TG.initData:'';
 async function api(path,opt={}){const h={'x-init-data':INIT};if(opt.body&&!(opt.body instanceof FormData))h['content-type']='application/json';
  const r=await fetch(path,{...opt,headers:h});if(!r.ok){let m='Error '+r.status;try{const j=await r.json();m=j.detail||m}catch(e){}throw new Error(m)}return r.json()}
