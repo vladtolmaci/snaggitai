@@ -612,7 +612,7 @@ async function api(path,opt={}){const h={'x-init-data':INIT};if(opt.body&&!(opt.
 const J=(m,b)=>({method:m,body:JSON.stringify(b)});
 const keyT=l=>{const o={};l.forEach(t=>{const id=t.insp+'-'+hname(t.name);o[id]={...t,id}});return o};
 let _sigS='',_sigI='';
-async function refreshState(full){const s=await api('/api/state'+(full?'?all=1':''));const sig=JSON.stringify(s.insp)+JSON.stringify(s.time);const changed=full||sig!==_sigS;_sigS=sig;if(!changed)return false;st.me=s.me.name;st.role=s.me.role;const keep=S.insp;S.insp={};if(!full)Object.values(keep).forEach(i=>{if(i.source&&i.source!=='app')S.insp[i.id]=i});s.insp.forEach(i=>S.insp[i.id]=i);S.time={...S.time,...keyT(s.time)};st.ready=true;return true}
+async function refreshState(full){const s=await api('/api/state'+(full?'?all=1':''));const sig=JSON.stringify(s.insp)+JSON.stringify(s.time)+JSON.stringify(s.pending||[]);const changed=full||sig!==_sigS;_sigS=sig;if(!changed)return false;st.me=s.me.name;st.role=s.me.role;st.pending=s.pending||[];const keep=S.insp;S.insp={};if(!full)Object.values(keep).forEach(i=>{if(i.source&&i.source!=='app')S.insp[i.id]=i});s.insp.forEach(i=>S.insp[i.id]=i);S.time={...S.time,...keyT(s.time)};st.ready=true;return true}
 async function refreshInsp(id,force){const s=await api('/api/inspections/'+id);const sig=id+JSON.stringify(s);if(!force&&sig===_sigI)return false;_sigI=sig;S.insp[id]=s.insp;for(const k in S.def)if(S.def[k].insp===id)delete S.def[k];s.defs.forEach(d=>{const loc=S.def[d.id];S.def[d.id]=d});S.time={...S.time,...keyT(s.time)};return true}
 function saveLocal(){}
 function watchDefs(id){if(watching===id)return;watching=id;refreshInsp(id).then(render).catch(e=>toast(e.message))}
@@ -627,13 +627,13 @@ async function touch(insp,keys=[]){if(!keys.length){render();return}const b={};f
 const lastTick={};
 function tick(i){if(!i||i.status!=='active')return;const now=Date.now();if(now-(lastTick[i.id]||0)<3000)return;lastTick[i.id]=now;api('/api/activity',J('POST',{inspection_id:i.id})).catch(()=>{})}
 async function bulkAdd(i,z,files){files=[...files].filter(f=>/^image\//.test(f.type)||/\.(jpe?g|png|heic|webp)$/i.test(f.name));if(!files.length)return;
- const up=$('#up');let ok=0;const batch=6;
+ const up=$('#up');let ok=0,bad=0;const batch=6;
  for(let k=0;k<files.length;k+=batch){if(up)up.innerHTML=`<p class="note">Uploading ${Math.min(k+batch,files.length)} of ${files.length}…</p><div class="prog"><i style="width:${Math.round(k/files.length*100)}%"></i></div>`;
   const fd=new FormData();fd.append('zone_id',z.id);
   const pre=await Promise.all(files.slice(k,k+batch).map(async f=>{tick(i);try{const [p,t]=await Promise.all([compress(f,1600,.85),compress(f,360,.7)]);return [await (await fetch(p.d)).blob(),await (await fetch(t.d)).blob()]}catch(e){toast('Skipped '+f.name);return null}}));
   pre.filter(Boolean).forEach(([b,t])=>{fd.append('files',b,'p.jpg');fd.append('thumbs',t,'t.jpg')});
-  try{const r=await api(`/api/inspections/${i.id}/photos`,{method:'POST',body:fd});ok+=r.items.length}catch(e){toast('Upload failed: '+e.message)}}
- if(up)up.innerHTML='';await refreshInsp(i.id,true).catch(()=>{});render();toast(`${ok} photo${ok===1?'':'s'} added · tap a tile to set its status`)}
+  try{const r=await api(`/api/inspections/${i.id}/photos`,{method:'POST',body:fd});ok+=r.items.length;bad+=r.failed||0}catch(e){toast('Upload failed: '+e.message);if(/removed/.test(e.message))break}}
+ if(up)up.innerHTML='';await refreshInsp(i.id,true).catch(()=>{});render();toast(`${ok} photo${ok===1?'':'s'} added`+(bad?` · ${bad} failed, add them again`:' · tap a tile to set its status'))}
 async function deleteInsp(i){const n=defsOf(i.id).length;
  if(!await ask('Delete this inspection?',`${i.meta.project} · ${i.meta.unit} (${i.code}) will be removed with ${n} item${n===1?'':'s'}, their photos and timing. This cannot be undone.`,'Delete inspection',true))return;
  try{await api('/api/inspections/'+i.id,{method:'DELETE'});delete S.insp[i.id];location.hash='inspections';await refreshState();render();toast('Inspection deleted')}catch(e){toast(e.message)}}
@@ -650,12 +650,19 @@ function desnagSheet(){sheet(`<h3>De-snagging</h3><p class="mut">Enter the unit 
    close();try{await put('insp',o);openInsp(o.id);toast('De-snagging created from '+x.code+(x.src==='app'?'':' ('+lab[x.src]+')'))}catch(e){toast(e.message)}})};
  $('#dsf').onsubmit=e=>{e.preventDefault();run()}}
 
+// manager: people waiting for access
+const _render=render;
+render=function(){_render();if(st.role!=='manager'||!st.pending||!st.pending.length||st.route!=='dashboard')return;const m=$('#main');if(!m||$('#pend'))return;
+ const d=document.createElement('div');d.className='card';d.id='pend';d.style.marginBottom='14px';
+ d.innerHTML=`<h3>Waiting for access (${st.pending.length})</h3><p class="mut sm">They opened the bot but can't see any data until you approve them.</p>`+st.pending.map(p=>`<div class="row" style="justify-content:space-between;align-items:center;margin-top:8px"><b>${esc(p.name)}</b><span><button class="btn2" data-ap="${p.id}" data-ok="0">Decline</button> <button class="btn" data-ap="${p.id}" data-ok="1">Approve</button></span></div>`).join('');
+ m.prepend(d);d.querySelectorAll('[data-ap]').forEach(b=>b.onclick=async()=>{try{await api(`/api/inspectors/${b.dataset.ap}/approve`,J('POST',{ok:b.dataset.ok==='1'}));st.pending=st.pending.filter(p=>p.id!==b.dataset.ap);toast(b.dataset.ok==='1'?'Approved':'Declined');render()}catch(e){toast(e.message)}})};
+
 // ================= boot =================
 $('#me').onclick=null;
 render();
 (async()=>{
  try{await refreshState(true);parseRoute();if((st.route==='insp'||st.route==='zone')&&st.arg){watching=st.arg;await refreshInsp(st.arg)}render()}
- catch(e){st.ready=true;$('#main').innerHTML=`<div class="card"><h3>Open Snaggit AI from the Telegram bot</h3><p class="mut">${esc(e.message)}</p></div>`;return}
+ catch(e){st.ready=true;$('#main').innerHTML=`<div class="card"><h3>${/pending/i.test(e.message)?'Almost there':'Open Snaggit AI from the Telegram bot'}</h3><p class="mut">${esc(e.message)}</p></div>`;return}
  let n=0;setInterval(async()=>{if(document.hidden)return;try{let ch=await refreshState(++n%12===0);if((st.route==='insp'||st.route==='zone')&&st.arg)ch=(await refreshInsp(st.arg))||ch;if(ch&&!$('#sh').classList.contains('on'))render()}catch(e){}},5000);
 })();
 }

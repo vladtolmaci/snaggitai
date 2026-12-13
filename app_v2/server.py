@@ -13,7 +13,7 @@ Env: BOT_TOKEN, DATABASE_URL (Postgres session-pooler URI of the main project), 
 Regression rules kept: sev/desc keys, clean_unicode/trunc, no json.dumps before JSONB,
 send_document timeout + 3 retries, PDF >= 48 MB split into <= 42 MB parts, uploads only to inspection-reports.
 """
-import asyncio, hashlib, hmac, json, logging, os, random, re, sys, tempfile, time, uuid
+import asyncio, concurrent.futures, hashlib, hmac, json, logging, os, random, re, sys, tempfile, time, uuid
 from datetime import datetime, timezone, date
 from urllib.parse import parse_qsl
 
@@ -37,6 +37,8 @@ LEGACY_TOKENS = [t.strip() for t in os.environ.get("LEGACY_BOT_TOKENS", "").spli
 STATIC      = os.path.join(os.path.dirname(__file__), "static")
 SEV         = ("Critical", "Medium", "Minor", "Compliant")
 IDLE_MS     = 10_000
+REPORT_WORKERS = int(os.environ.get("REPORT_WORKERS", "2"))
+DAY = "(now() at time zone 'Asia/Dubai')::date"  # inspectors' calendar day, not UTC
 
 app = FastAPI()
 pool: asyncpg.Pool | None = None
@@ -56,15 +58,46 @@ def verify_init_data(raw: str) -> dict:
     return json.loads(data.get("user", "{}"))
 
 
-async def me(req: Request) -> dict:
+_me_cache: dict = {}  # telegram id -> (row, expires): no DB write on every 5-second poll
+
+
+async def me(req: Request, need_approved: bool = True) -> dict:
     u = verify_init_data(req.headers.get("x-init-data", ""))
+    hit = _me_cache.get(int(u["id"]))
+    if hit and hit[1] > time.time():
+        row = hit[0]
+    else:
+        row = await _me_db(u)
+        _me_cache[int(u["id"])] = (row, time.time() + 60)
+    if need_approved and not row["approved"]:
+        raise HTTPException(403, "Access pending: ask your manager to approve you in Snaggit AI → Inspectors.")
+    return row
+
+
+async def _me_db(u: dict) -> dict:
     name = legacy.clean_unicode(" ".join(x for x in (u.get("first_name"), u.get("last_name")) if x).strip() or u.get("username") or str(u["id"]))[:60]
     role = "manager" if int(u["id"]) in MANAGERS else "inspector"
     row = await pool.fetchrow(
-        """insert into app.inspectors (telegram_id, name, role) values ($1,$2,$3)
-           on conflict (telegram_id) do update set role = case when excluded.role='manager' then 'manager' else app.inspectors.role end
-           returning id, telegram_id, name, role""", int(u["id"]), name, role)
+        """insert into app.inspectors (telegram_id, name, role, approved) values ($1,$2,$3,$4)
+           on conflict (telegram_id) do update set role = case when excluded.role='manager' then 'manager' else app.inspectors.role end,
+                                                  approved = app.inspectors.approved or excluded.approved
+           returning id, telegram_id, name, role, approved""", int(u["id"]), name, role, role == "manager")
     return dict(row)
+
+
+def need_manager(u):
+    if u["role"] != "manager":
+        raise HTTPException(403, "managers only")
+
+
+async def app_insp(iid, c=None):
+    """Old-bot inspections are read-only (the nightly sync owns them)."""
+    r = await (c or pool).fetchrow("select source, created_by from app.inspections where id=$1", iid)
+    if not r:
+        raise HTTPException(404, "inspection not found")
+    if r["source"] != "app":
+        raise HTTPException(409, "old-bot inspections are read-only")
+    return r
 
 
 def clean(s, n=1000):
@@ -200,7 +233,22 @@ async def state(req: Request, all: int = 0):
     u = await me(req)
     insp = await insp_rows("true" if all else "i.source = 'app'")
     act = await activity_rows("a.inspection_id in (select id from app.inspections where source='app')")
-    return {"me": {"name": u["name"], "role": u["role"]}, "insp": insp, "time": act, "now": int(time.time() * 1000)}
+    pend = []
+    if u["role"] == "manager":
+        pend = [{"id": r["id"].hex, "name": r["name"], "since": ms(r["created_at"])} for r in
+                await pool.fetch("select id, name, created_at from app.inspectors where not approved order by created_at desc limit 50")]
+    return {"me": {"name": u["name"], "role": u["role"]}, "insp": insp, "time": act, "pending": pend, "now": int(time.time() * 1000)}
+
+
+@app.post("/api/inspectors/{xid}/approve")
+async def approve(xid: uuid.UUID, req: Request):
+    u = await me(req); need_manager(u); b = await req.json()
+    if b.get("ok"):
+        await pool.execute("update app.inspectors set approved=true where id=$1", xid)
+    else:
+        await pool.execute("delete from app.inspectors x where id=$1 and not approved and not exists (select 1 from app.members m where m.inspector_id=x.id)", xid)
+    _me_cache.clear()
+    return {"ok": True}
 
 
 @app.get("/api/inspections/{iid}")
@@ -233,7 +281,7 @@ async def create_insp(req: Request):
     async with pool.acquire() as c, c.transaction():
         for _ in range(10):
             code = code6()
-            if not await c.fetchval("select 1 from app.inspections where code=$1 and source='app'", code):
+            if not await c.fetchval("select 1 from app.inspections where code=$1", code):
                 break
         kind = "desnag" if b.get("kind") == "desnag" else "snag"
         iid = await c.fetchval("""insert into app.inspections (code, kind, parent_code, template, meta, created_by)
@@ -248,6 +296,7 @@ async def create_insp(req: Request):
 @app.patch("/api/inspections/{iid}")
 async def patch_insp(iid: uuid.UUID, req: Request):
     await me(req); b = await req.json()
+    await app_insp(iid)
     async with pool.acquire() as c, c.transaction():
         if "meta" in b:
             meta = {k: clean(v, 200) for k, v in (b["meta"] or {}).items() if clean(v, 200)}
@@ -276,7 +325,10 @@ async def patch_insp(iid: uuid.UUID, req: Request):
 
 @app.delete("/api/inspections/{iid}")
 async def delete_insp(iid: uuid.UUID, req: Request):
-    await me(req)
+    u = await me(req)
+    r = await app_insp(iid)
+    if u["role"] != "manager" and r["created_by"] != u["id"]:
+        raise HTTPException(403, "only the inspector who started it or a manager can delete it")
     paths = [p for r in await pool.fetch("select photos from app.items where inspection_id=$1", iid) for p in r["photos"] if not p.startswith("tg:")]
     await pool.execute("delete from app.inspections where id=$1 and source='app'", iid)
     if paths:
@@ -304,6 +356,9 @@ async def add_photos(iid: uuid.UUID, req: Request, zone_id: str = Form(...), fil
                      thumbs: list[UploadFile] = File(default=[])):
     u = await me(req)
     zid = uuid.UUID(zone_id)
+    await app_insp(iid)
+    if not await pool.fetchval("select 1 from app.zones where id=$1 and inspection_id=$2", zid, iid):
+        raise HTTPException(409, "this zone was removed — reopen the inspection")
     raws = [await f.read() for f in files]
     traws = [await f.read() for f in thumbs]
     base = time.time()
@@ -314,23 +369,39 @@ async def add_photos(iid: uuid.UUID, req: Request, zone_id: str = Form(...), fil
         item_id = uuid.uuid4()
         path = f"app/{iid.hex}/{item_id.hex}/1.jpg"
         st = sb().storage.from_(PHOTOS_BKT)
-        await asyncio.to_thread(lambda: st.upload(path, raw, {"content-type": "image/jpeg", "upsert": "true"}))
+        for attempt in range(3):
+            try:
+                await asyncio.to_thread(lambda: st.upload(path, raw, {"content-type": "image/jpeg", "upsert": "true"}))
+                break
+            except Exception as e:
+                log.warning(f"photo upload attempt {attempt + 1}: {e!r}")
+                if attempt == 2:
+                    return None
+                await asyncio.sleep(1 + attempt)
         if k < len(traws) and traws[k]:
             try:
                 await asyncio.to_thread(lambda: st.upload(thumb_path(path), traws[k], {"content-type": "image/jpeg", "upsert": "true"}))
             except Exception as e:
                 log.warning(f"thumb upload failed: {e!r}")
-        await pool.execute("""insert into app.items (id, inspection_id, zone_id, sev, "desc", photos, created_by, created_at)
-                              values ($1,$2,$3,'','',$4,$5, to_timestamp($6))""", item_id, iid, zid, [path], u["id"], base + k / 1000)
+        try:
+            await pool.execute("""insert into app.items (id, inspection_id, zone_id, sev, "desc", photos, created_by, created_at)
+                                  values ($1,$2,$3,'','',$4,$5, to_timestamp($6))""", item_id, iid, zid, [path], u["id"], base + k / 1000)
+        except asyncpg.ForeignKeyViolationError:  # zone or inspection deleted meanwhile
+            await asyncio.to_thread(lambda: st.remove([path, thumb_path(path)]))
+            return "gone"
         return item_id.hex
 
     out = await asyncio.gather(*(one(k, r) for k, r in enumerate(raws)))
-    return {"items": [x for x in out if x]}
+    if "gone" in out:
+        raise HTTPException(409, "the zone or inspection was removed while uploading")
+    ok = [x for x in out if x]
+    return {"items": ok, "failed": len(raws) - len(ok)}
 
 
 @app.post("/api/inspections/{iid}/items")
 async def add_blank(iid: uuid.UUID, req: Request):
     u = await me(req); b = await req.json()
+    await app_insp(iid)
     try:
         item_id = uuid.UUID(b.get("id") or "")
     except ValueError:
@@ -346,14 +417,18 @@ async def patch_item(item_id: uuid.UUID, req: Request):
     sev = b.get("sev") if b.get("sev") in SEV else None  # whitelist (regression rule 10)
     if sev is None:
         raise HTTPException(400, "bad status")
-    await pool.execute("""update app.items set sev=$2, "desc"=$3, updated_at=now() where id=$1""", item_id, sev, clean(b.get("desc"), 1000))
+    n = await pool.execute("""update app.items t set sev=$2, "desc"=$3, updated_at=now() from app.inspections i
+                              where t.id=$1 and i.id=t.inspection_id and i.source='app'""", item_id, sev, clean(b.get("desc"), 1000))
+    if n.endswith(" 0"):
+        raise HTTPException(409, "item not found or read-only")
     return {"ok": True}
 
 
 @app.delete("/api/items/{item_id}")
 async def delete_item(item_id: uuid.UUID, req: Request):
     await me(req)
-    r = await pool.fetchrow("delete from app.items where id=$1 returning photos", item_id)
+    r = await pool.fetchrow("""delete from app.items t using app.inspections i where t.id=$1 and i.id=t.inspection_id and i.source='app'
+                               returning t.photos""", item_id)
     paths = [p for p in (r["photos"] if r else []) if not p.startswith("tg:")]
     if paths:
         try:
@@ -368,8 +443,8 @@ async def activity(req: Request):
     u = await me(req); b = await req.json()
     iid = uuid.UUID(b["inspection_id"])
     # each action opens a 10 s window; overlapping windows merge; idle time is not counted
-    await pool.execute("""
-        insert into app.activity (inspection_id, inspector_id, day, ms, last_at) values ($1,$2,current_date,0,now())
+    await pool.execute(f"""
+        insert into app.activity (inspection_id, inspector_id, day, ms, last_at) values ($1,$2,{DAY},0,now())
         on conflict (inspection_id, inspector_id, day) do update
            set ms = app.activity.ms + least(extract(epoch from now() - app.activity.last_at) * 1000, $3)::bigint,
                last_at = now()""", iid, u["id"], IDLE_MS)
@@ -407,9 +482,8 @@ async def desnag(unit: str, req: Request):
 @app.post("/api/inspections/{iid}/report")
 async def request_report(iid: uuid.UUID, req: Request):
     u = await me(req)
-    pending = await pool.fetchval("select count(*) from app.reports where inspection_id=$1 and status in ('queued','running')", iid)
-    if not pending:
-        await pool.execute("insert into app.reports (inspection_id, requested_by) values ($1,$2)", iid, u["id"])
+    await pool.execute("""insert into app.reports (inspection_id, requested_by) values ($1,$2)
+                          on conflict (inspection_id) where status in ('queued','running') do nothing""", iid, u["id"])
     pos = await pool.fetchval("select count(*) from app.reports where status in ('queued','running')")
     return {"queued": True, "position": pos}
 
@@ -480,8 +554,8 @@ async def build_and_send(rep):
     ai = await legacy.generate_ai_texts(meta_bot, zones_bot)
     pdf = await legacy._build_pdf(meta_bot, zones_bot, counts, total, ai)
     size_mb = os.path.getsize(pdf) / 1048576
-    parts = legacy.split_pdf_by_size(pdf, max_bytes=42 * 1024 * 1024) if size_mb >= 48 else [pdf]
-    urls = [legacy.upload_pdf_to_storage(p, str(iid), f"{meta.get('unit', 'report')}_part{n}of{len(parts)}" if len(parts) > 1 else meta.get("unit", "report"))
+    parts = await asyncio.to_thread(legacy.split_pdf_by_size, pdf, max_bytes=42 * 1024 * 1024) if size_mb >= 48 else [pdf]
+    urls = [await asyncio.to_thread(legacy.upload_pdf_to_storage, p, str(iid), f"{meta.get('unit', 'report')}_part{n}of{len(parts)}" if len(parts) > 1 else meta.get("unit", "report"))
             for n, p in enumerate(parts, 1)]
     members = await pool.fetch("""select x.telegram_id from app.members m join app.inspectors x on x.id=m.inspector_id
                                   where m.inspection_id=$1 and x.telegram_id is not null""", iid)
@@ -508,7 +582,7 @@ async def build_and_send(rep):
 async def worker():
     while True:
         try:
-            rep = await pool.fetchrow("""update app.reports set status='running' where id = (
+            rep = await pool.fetchrow("""update app.reports set status='running', started_at=now() where id = (
                                            select id from app.reports where status='queued' order by created_at for update skip locked limit 1)
                                          returning *""")
             if not rep:
@@ -542,6 +616,7 @@ async def jsonb_codec(conn):
 @app.on_event("startup")
 async def startup():
     global pool, tg
+    asyncio.get_running_loop().set_default_executor(concurrent.futures.ThreadPoolExecutor(64))  # storage SDK is sync: 6 default threads queue every upload
     pool = await asyncpg.create_pool(DB_URL, min_size=1, max_size=8, init=jsonb_codec, statement_cache_size=0)
     tg = ApplicationBuilder().token(BOT_TOKEN).build()
     tg.add_handler(CommandHandler("start", cmd_start))
@@ -552,7 +627,10 @@ async def startup():
             await tg.bot.set_chat_menu_button(menu_button=MenuButtonWebApp(text="Open app", web_app=WebAppInfo(url=WEBAPP_URL)))
         except Exception as e:
             log.warning(f"menu button: {e!r}")
-    asyncio.create_task(worker())
+    # a deploy/restart kills reports mid-build: put them back in the queue
+    await pool.execute("update app.reports set status='queued' where status='running' and coalesce(started_at, created_at) < now() - interval '10 minutes'")
+    for _ in range(REPORT_WORKERS):
+        asyncio.create_task(worker())
     log.info("Snaggit AI v2 started")
 
 
