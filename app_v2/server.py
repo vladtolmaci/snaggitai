@@ -27,6 +27,7 @@ sys.path.insert(0, os.environ.get("ASSETS_DIR", "/app"))
 import bot as legacy  # reuse: generate_ai_texts, _build_pdf, split_pdf_by_size, upload_pdf_to_storage, trunc, clean_unicode
 
 log = logging.getLogger("app_v2")
+logging.getLogger("httpx").setLevel(logging.WARNING)  # httpx logs full URLs, which contain the bot token
 BOT_TOKEN   = os.environ["BOT_TOKEN"]
 DB_URL      = os.environ["DATABASE_URL"]
 WEBAPP_URL  = os.environ.get("WEBAPP_URL", "")
