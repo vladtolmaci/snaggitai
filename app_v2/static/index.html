@@ -509,7 +509,7 @@ function vZone(){const i=S.insp[st.arg];if(!i)return '<p class="empty">Inspectio
  <div class="hd"><div style="display:flex;gap:12px;align-items:center"><span class="badge" style="width:38px;height:44px;font-size:18px">${oz.i}</span><div><h1 style="color:var(--gt)">${esc(oz.z.name)}</h1><div class="mut">${pl(oz.defs.length,'item')} · ${pl(nd,'defect')} · ${k.Compliant} compliant${np?` · <b style="color:#b86e00">${np} to review</b>`:''}</div></div></div><div class="r">${act?`<button class="btn3" id="rz">Rename / delete zone</button>`:''}${np&&act?`<button class="btn dk" id="nx">Review next</button>`:''}</div></div>
  ${act?`<div class="mbar"><label class="btn">+ Add photos<input type="file" accept="image/*" multiple hidden id="bulk2"></label>${np?`<button class="btn2" data-px="nx">Review ${np}</button>`:''}</div>`:''}
  ${act?`<div class="drop" id="drop"><label class="btn" style="min-height:48px">+ Add photos<input type="file" accept="image/*" multiple hidden id="bulk"></label> <button class="btn3" id="nop" style="min-height:48px">Item without photo</button><p class="note">Select all photos for this zone at once — each becomes a tile. Tap a tile to set the status and description.</p><div id="up"></div></div>`:''}
- ${oz.defs.length?`<div class="tiles">${oz.defs.map(d=>{const p=pending(d);const ph=d.photos&&d.photos[0];return `<button class="tile ${p?'pend':esc(d.sev)} ${ph?'':'np'}" data-t="${esc(d.id)}" ${ph?`style="background-image:url(${ph.d})"`:''} aria-label="Item ${d.no}: ${p?'needs status':esc(d.sev)}">${ph?'':'No photo'}${d.desc?`<span class="tx">${esc(d.desc)}</span>`:''}<span class="bar"><span>${p?'Set status':esc(d.sev)}</span><span>#${d.no}</span></span></button>`}).join('')}</div>`:`<p class="empty">No items yet.${act?' Add all photos for this zone in one go.':''}</p>`}`}
+ ${oz.defs.length?`<div class="tiles">${oz.defs.map(d=>{const p=pending(d);const ph=d.photos&&d.photos[0];return `<button class="tile ${p?'pend':esc(d.sev)} ${ph?'':'np'}" data-t="${esc(d.id)}" ${ph?`style="background-image:url(${ph.t||ph.d})"`:''} aria-label="Item ${d.no}: ${p?'needs status':esc(d.sev)}">${ph?'':'No photo'}${d.desc?`<span class="tx">${esc(d.desc)}</span>`:''}<span class="bar"><span>${p?'Set status':esc(d.sev)}</span><span>#${d.no}</span></span></button>`}).join('')}</div>`:`<p class="empty">No items yet.${act?' Add all photos for this zone in one go.':''}</p>`}`}
 async function _old_bulkAdd(i,z,files){files=[...files].filter(f=>/^image\//.test(f.type)||/\.(jpe?g|png|heic|webp)$/i.test(f.name));if(!files.length)return;const me=await needMe();
  const up=$('#up');const base=Date.now();let ok=0;
  for(let k=0;k<files.length;k++){if(up)up.innerHTML=`<p class="note">Uploading ${k+1} of ${files.length}…</p><div class="prog"><i style="width:${Math.round(k/files.length*100)}%"></i></div>`;
@@ -517,12 +517,15 @@ async function _old_bulkAdd(i,z,files){files=[...files].filter(f=>/^image\//.tes
  saveLocal();await touch(i);toast(`${ok} photo${ok===1?'':'s'} added · tap a tile to set its status`)}
 function nextPending(i,zid,after){const L=ordered(i).find(x=>x.z.id===zid).defs.filter(pending);return L.find(d=>d.ts>after)||L[0]}
 function tileSheet(i,zid,id){const z=i.zones.find(x=>x.id===zid);const d=ordered(i).flatMap(x=>x.defs).find(x=>x.id===id);if(!d)return;let sev=d.sev;const ph=d.photos&&d.photos[0];const left=ordered(i).find(x=>x.z.id===zid).defs.filter(pending).filter(x=>x.id!==d.id).length;
- sheet(`<h3>#${d.no} · ${esc(z.name)}</h3>${ph?`<img class="big" src="${ph.d}" alt="">`:''}
+ sheet(`<h3>#${d.no} · ${esc(z.name)}</h3>${ph?`<img class="big" src="${ph.t||ph.d}" data-full="${ph.d}" alt="">`:''}
  <div class="sevbtn">${SEV.map(s=>`<button class="${s}" data-sv="${s}" aria-pressed="${s===sev}">${s}</button>`).join('')}</div>
  <label>Description<textarea id="tdesc" placeholder="e.g. Chipped tile, grout colour mismatch">${esc(d.desc)}</textarea></label>
  <div class="row sk"><button class="btn" id="tsn" style="min-height:48px">${left?`Save &amp; next (${left} left)`:'Save'}</button><button class="btn3" id="tsc" style="min-height:48px">Close</button><button class="btn3" id="tdl" style="min-height:48px;margin-left:auto;color:var(--crit)">Delete</button></div>`);
  $('#shb').querySelectorAll('[data-sv]').forEach(b=>b.onclick=()=>{sev=b.dataset.sv;$('#shb').querySelectorAll('[data-sv]').forEach(x=>x.setAttribute('aria-pressed',x===b));$('#tdesc').focus()});
- const save=async()=>{const desc=clean($('#tdesc').value);if(!SEV.includes(sev)){toast('Choose a status');return false}const o={...S.def[d.id],sev,desc};delete o.no;await put('def',o);await touch(i);return true};
+ {const im=$('#shb .big');if(im&&im.dataset.full&&im.dataset.full!==im.getAttribute('src')){const f=new Image();f.onload=()=>{if(im.isConnected)im.src=f.src};f.src=im.dataset.full}
+  const nx=nextPending(i,zid,d.ts);if(nx&&nx.id!==d.id&&nx.photos&&nx.photos[0]){const a=new Image();a.src=nx.photos[0].t||nx.photos[0].d;const b2=new Image();b2.src=nx.photos[0].d}}
+ // optimistic: local state changes now, the server write runs in the background
+ const save=async()=>{const desc=clean($('#tdesc').value);if(!SEV.includes(sev)){toast('Choose a status');return false}const o={...S.def[d.id],sev,desc};delete o.no;put('def',o);touch(i);return true};
  $('#tsn').onclick=async()=>{if(!await save())return;const n=nextPending(i,zid,d.ts);if(n)tileSheet(i,zid,n.id);else{close();toast('All items in this zone have a status')}};
  $('#tsc').onclick=async()=>{const changed=sev!==d.sev||clean($('#tdesc').value)!==d.desc;if(changed&&SEV.includes(sev))await save();close()};
  $('#tdl').onclick=async()=>{close();if(await ask('Delete item #'+d.no+'?','The photo and its notes are removed. This cannot be undone.','Delete',true)){await del('def',d.id);await touch(i)}}}
@@ -590,8 +593,9 @@ async function api(path,opt={}){const h={'x-init-data':INIT};if(opt.body&&!(opt.
  const r=await fetch(path,{...opt,headers:h});if(!r.ok){let m='Error '+r.status;try{const j=await r.json();m=j.detail||m}catch(e){}throw new Error(m)}return r.json()}
 const J=(m,b)=>({method:m,body:JSON.stringify(b)});
 const keyT=l=>{const o={};l.forEach(t=>{const id=t.insp+'-'+hname(t.name);o[id]={...t,id}});return o};
-async function refreshState(full){const s=await api('/api/state'+(full?'?all=1':''));st.me=s.me.name;st.role=s.me.role;const keep=S.insp;S.insp={};if(!full)Object.values(keep).forEach(i=>{if(i.source&&i.source!=='app')S.insp[i.id]=i});s.insp.forEach(i=>S.insp[i.id]=i);S.time={...S.time,...keyT(s.time)};st.ready=true}
-async function refreshInsp(id){const s=await api('/api/inspections/'+id);S.insp[id]=s.insp;for(const k in S.def)if(S.def[k].insp===id)delete S.def[k];s.defs.forEach(d=>S.def[d.id]=d);S.time={...S.time,...keyT(s.time)}}
+let _sigS='',_sigI='';
+async function refreshState(full){const s=await api('/api/state'+(full?'?all=1':''));const sig=JSON.stringify(s.insp)+JSON.stringify(s.time);const changed=full||sig!==_sigS;_sigS=sig;if(!changed)return false;st.me=s.me.name;st.role=s.me.role;const keep=S.insp;S.insp={};if(!full)Object.values(keep).forEach(i=>{if(i.source&&i.source!=='app')S.insp[i.id]=i});s.insp.forEach(i=>S.insp[i.id]=i);S.time={...S.time,...keyT(s.time)};st.ready=true;return true}
+async function refreshInsp(id,force){const s=await api('/api/inspections/'+id);const sig=id+JSON.stringify(s);if(!force&&sig===_sigI)return false;_sigI=sig;S.insp[id]=s.insp;for(const k in S.def)if(S.def[k].insp===id)delete S.def[k];s.defs.forEach(d=>{const loc=S.def[d.id];S.def[d.id]=d});S.time={...S.time,...keyT(s.time)};return true}
 function saveLocal(){}
 function watchDefs(id){if(watching===id)return;watching=id;refreshInsp(id).then(render).catch(e=>toast(e.message))}
 async function put(col,o){
@@ -599,18 +603,19 @@ async function put(col,o){
   try{if(isNew){const r=await api(`/api/inspections/${o.insp}/items`,J('POST',{id:o.id,zone_id:o.zone}));if(r.id!==o.id){delete S.def[o.id];o.id=r.id;S.def[o.id]=o}}if(SEV.includes(o.sev))await api('/api/items/'+o.id,J('PATCH',{sev:o.sev,desc:o.desc||''}))}catch(e){toast('Not saved: '+e.message)}return}
  if(col==='insp'){const r=await api('/api/inspections',J('POST',{meta:o.meta,zones:o.zones.map(z=>z.name),tpl:o.tpl,kind:o.kind,parent:o.parent}));o.id=r.id;o.code=r.code;await refreshState().catch(()=>{});watching=null;return}}
 async function del(col,id){if(col==='def'){delete S.def[id];render();try{await api('/api/items/'+id,{method:'DELETE'})}catch(e){toast('Not deleted: '+e.message)}}}
-async function touch(insp,keys=[]){const b={};for(const k of keys){if(k==='meta')b.meta=insp.meta;if(k==='status')b.status=insp.status;if(k==='zones')b.zones=insp.zones.map(z=>({id:z.id,name:z.name}))}
+async function touch(insp,keys=[]){if(!keys.length){render();return}const b={};for(const k of keys){if(k==='meta')b.meta=insp.meta;if(k==='status')b.status=insp.status;if(k==='zones')b.zones=insp.zones.map(z=>({id:z.id,name:z.name}))}
  try{if(keys.includes('members'))await api('/api/join',J('POST',{code:insp.code}));if(Object.keys(b).length)await api('/api/inspections/'+insp.id,J('PATCH',b))}catch(e){toast(e.message)}
- try{await refreshInsp(insp.id);await refreshState()}catch(e){}render()}
+ try{await refreshInsp(insp.id,true);await refreshState(true)}catch(e){}render()}
 const lastTick={};
 function tick(i){if(!i||i.status!=='active')return;const now=Date.now();if(now-(lastTick[i.id]||0)<3000)return;lastTick[i.id]=now;api('/api/activity',J('POST',{inspection_id:i.id})).catch(()=>{})}
 async function bulkAdd(i,z,files){files=[...files].filter(f=>/^image\//.test(f.type)||/\.(jpe?g|png|heic|webp)$/i.test(f.name));if(!files.length)return;
- const up=$('#up');let ok=0;const batch=4;
+ const up=$('#up');let ok=0;const batch=6;
  for(let k=0;k<files.length;k+=batch){if(up)up.innerHTML=`<p class="note">Uploading ${Math.min(k+batch,files.length)} of ${files.length}…</p><div class="prog"><i style="width:${Math.round(k/files.length*100)}%"></i></div>`;
   const fd=new FormData();fd.append('zone_id',z.id);
-  for(const f of files.slice(k,k+batch)){tick(i);try{const p=await compress(f,1600,.85);const b=await (await fetch(p.d)).blob();fd.append('files',b,'p.jpg')}catch(e){toast('Skipped '+f.name)}}
+  const pre=await Promise.all(files.slice(k,k+batch).map(async f=>{tick(i);try{const [p,t]=await Promise.all([compress(f,1600,.85),compress(f,360,.7)]);return [await (await fetch(p.d)).blob(),await (await fetch(t.d)).blob()]}catch(e){toast('Skipped '+f.name);return null}}));
+  pre.filter(Boolean).forEach(([b,t])=>{fd.append('files',b,'p.jpg');fd.append('thumbs',t,'t.jpg')});
   try{const r=await api(`/api/inspections/${i.id}/photos`,{method:'POST',body:fd});ok+=r.items.length}catch(e){toast('Upload failed: '+e.message)}}
- if(up)up.innerHTML='';await refreshInsp(i.id).catch(()=>{});render();toast(`${ok} photo${ok===1?'':'s'} added · tap a tile to set its status`)}
+ if(up)up.innerHTML='';await refreshInsp(i.id,true).catch(()=>{});render();toast(`${ok} photo${ok===1?'':'s'} added · tap a tile to set its status`)}
 async function deleteInsp(i){const n=defsOf(i.id).length;
  if(!await ask('Delete this inspection?',`${i.meta.project} · ${i.meta.unit} (${i.code}) will be removed with ${n} item${n===1?'':'s'}, their photos and timing. This cannot be undone.`,'Delete inspection',true))return;
  try{await api('/api/inspections/'+i.id,{method:'DELETE'});delete S.insp[i.id];location.hash='inspections';await refreshState();render();toast('Inspection deleted')}catch(e){toast(e.message)}}
@@ -633,7 +638,7 @@ render();
 (async()=>{
  try{await refreshState(true);parseRoute();if((st.route==='insp'||st.route==='zone')&&st.arg){watching=st.arg;await refreshInsp(st.arg)}render()}
  catch(e){st.ready=true;$('#main').innerHTML=`<div class="card"><h3>Open Snaggit AI from the Telegram bot</h3><p class="mut">${esc(e.message)}</p></div>`;return}
- let n=0;setInterval(async()=>{if(document.hidden)return;try{await refreshState(++n%12===0);if((st.route==='insp'||st.route==='zone')&&st.arg)await refreshInsp(st.arg);render()}catch(e){}},5000);
+ let n=0;setInterval(async()=>{if(document.hidden)return;try{let ch=await refreshState(++n%12===0);if((st.route==='insp'||st.route==='zone')&&st.arg)ch=(await refreshInsp(st.arg))||ch;if(ch&&!$('#sh').classList.contains('on'))render()}catch(e){}},5000);
 })();
 }
 

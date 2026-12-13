@@ -84,18 +84,29 @@ def sb():
     return legacy._sb()
 
 
+_url_cache: dict = {}  # path -> (url, expires_at): stable URLs so phones keep photos in their cache
+
+
 async def signed_urls(paths: list[str]) -> dict:
-    paths = [p for p in paths if p and not p.startswith("tg:")]
-    if not paths:
-        return {}
-    def run():
-        res = sb().storage.from_(PHOTOS_BKT).create_signed_urls(paths, 3600)
-        return {r.get("path"): r.get("signedURL") or r.get("signedUrl") for r in res}
-    try:
-        return await asyncio.to_thread(run)
-    except Exception as e:
-        log.warning(f"signed urls failed: {e!r}")
-        return {}
+    paths = list(dict.fromkeys(p for p in paths if p and not p.startswith("tg:")))
+    now = time.time()
+    need = [p for p in paths if p not in _url_cache or _url_cache[p][1] < now + 600]
+    if need:
+        def run(chunk):
+            return sb().storage.from_(PHOTOS_BKT).create_signed_urls(chunk, 86400)
+        try:
+            for k in range(0, len(need), 200):
+                for r in await asyncio.to_thread(run, need[k:k + 200]):
+                    u = r.get("signedURL") or r.get("signedUrl")
+                    if u and r.get("path"):
+                        _url_cache[r["path"]] = (u, now + 86400)
+        except Exception as e:
+            log.warning(f"signed urls failed: {e!r}")
+    return {p: _url_cache[p][0] for p in paths if p in _url_cache}
+
+
+def thumb_path(p: str) -> str:
+    return p.rsplit("/", 1)[0] + "/t.jpg" if p.startswith("app/") else p
 
 
 # ─────────────────────────────── serialisation ───────────────────────────────
@@ -104,7 +115,17 @@ async def insp_rows(where: str, *args, me_id=None):
         select i.*, s.defects, s.critical, s.medium, s.minor, s.compliant, s.to_review, s.photos, s.zones_done, s.active_ms,
                (select coalesce(json_agg(json_build_object('id', replace(z.id::text, '-', ''), 'name', z.name) order by z.position), '[]') from app.zones z where z.inspection_id = i.id) zones,
                (select coalesce(json_agg(x.name order by m.joined_at), '[]') from app.members m join app.inspectors x on x.id = m.inspector_id where m.inspection_id = i.id) members
-        from app.inspections i join app.inspection_stats s on s.inspection_id = i.id
+        from app.inspections i
+        cross join lateral (
+            select count(*) filter (where t.sev in ('Critical','Medium','Minor')) defects,
+                   count(*) filter (where t.sev = 'Critical') critical, count(*) filter (where t.sev = 'Medium') medium,
+                   count(*) filter (where t.sev = 'Minor') minor, count(*) filter (where t.sev = 'Compliant') compliant,
+                   count(*) filter (where t.sev = '') to_review, coalesce(sum(cardinality(t.photos)), 0) photos,
+                   (select count(*) from app.zones z where z.inspection_id = i.id
+                      and exists (select 1 from app.items x where x.zone_id = z.id)
+                      and not exists (select 1 from app.items x where x.zone_id = z.id and x.sev = '')) zones_done,
+                   (select coalesce(sum(a.ms), 0) from app.activity a where a.inspection_id = i.id) active_ms
+            from app.items t where t.inspection_id = i.id) s
         where {where} order by i.updated_at desc limit 1000""", *args)
     out = []
     for r in rows:
@@ -190,10 +211,10 @@ async def get_insp(iid: uuid.UUID, req: Request):
         raise HTTPException(404, "not found")
     items = await pool.fetch("""select t.*, x.name by_name from app.items t left join app.inspectors x on x.id = t.created_by
                                 where t.inspection_id = $1 order by t.created_at""", iid)
-    urls = await signed_urls([p for r in items for p in r["photos"]])
+    urls = await signed_urls([q for r in items for p in r["photos"] for q in (p, thumb_path(p))])
     defs = [{"id": r["id"].hex, "insp": iid.hex, "zone": r["zone_id"].hex, "sev": r["sev"], "desc": r["desc"],
-             "photos": [{"d": urls.get(p), "path": p} for p in r["photos"] if urls.get(p)]
-                       + [{"d": f"/api/tgphoto/{p[3:]}?s={tg_sig(p[3:])}", "path": p} for p in r["photos"] if p.startswith("tg:") and LEGACY_TOKENS],
+             "photos": [{"d": urls.get(p), "t": urls.get(thumb_path(p)) or urls.get(p), "path": p} for p in r["photos"] if urls.get(p)]
+                       + [{"d": f"/api/tgphoto/{p[3:]}?s={tg_sig(p[3:])}", "t": f"/api/tgphoto/{p[3:]}?s={tg_sig(p[3:])}", "path": p} for p in r["photos"] if p.startswith("tg:") and LEGACY_TOKENS],
              "by": r["by_name"] or "",
              "ts": ms(r["created_at"])} for r in items]
     return {"insp": rows[0], "defs": defs, "time": await activity_rows("a.inspection_id = $1", iid)}
@@ -279,20 +300,32 @@ async def join(req: Request):
 
 
 @app.post("/api/inspections/{iid}/photos")
-async def add_photos(iid: uuid.UUID, req: Request, zone_id: str = Form(...), files: list[UploadFile] = File(...)):
+async def add_photos(iid: uuid.UUID, req: Request, zone_id: str = Form(...), files: list[UploadFile] = File(...),
+                     thumbs: list[UploadFile] = File(default=[])):
     u = await me(req)
-    out = []
-    for f in files:
-        raw = await f.read()
+    zid = uuid.UUID(zone_id)
+    raws = [await f.read() for f in files]
+    traws = [await f.read() for f in thumbs]
+    base = time.time()
+
+    async def one(k, raw):
         if not raw or len(raw) > 5 * 1024 * 1024:
-            continue
+            return None
         item_id = uuid.uuid4()
-        path = f"app/{iid}/{item_id}/1.jpg"
-        await asyncio.to_thread(lambda: sb().storage.from_(PHOTOS_BKT).upload(path, raw, {"content-type": "image/jpeg", "upsert": "true"}))
-        await pool.execute("""insert into app.items (id, inspection_id, zone_id, sev, "desc", photos, created_by)
-                              values ($1,$2,$3,'','',$4,$5)""", item_id, iid, uuid.UUID(zone_id), [path], u["id"])
-        out.append(item_id.hex)
-    return {"items": out}
+        path = f"app/{iid.hex}/{item_id.hex}/1.jpg"
+        st = sb().storage.from_(PHOTOS_BKT)
+        await asyncio.to_thread(lambda: st.upload(path, raw, {"content-type": "image/jpeg", "upsert": "true"}))
+        if k < len(traws) and traws[k]:
+            try:
+                await asyncio.to_thread(lambda: st.upload(thumb_path(path), traws[k], {"content-type": "image/jpeg", "upsert": "true"}))
+            except Exception as e:
+                log.warning(f"thumb upload failed: {e!r}")
+        await pool.execute("""insert into app.items (id, inspection_id, zone_id, sev, "desc", photos, created_by, created_at)
+                              values ($1,$2,$3,'','',$4,$5, to_timestamp($6))""", item_id, iid, zid, [path], u["id"], base + k / 1000)
+        return item_id.hex
+
+    out = await asyncio.gather(*(one(k, r) for k, r in enumerate(raws)))
+    return {"items": [x for x in out if x]}
 
 
 @app.post("/api/inspections/{iid}/items")
