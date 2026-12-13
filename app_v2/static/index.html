@@ -155,9 +155,19 @@ td .code{font-size:14px}
 </div>
 
 <style>
-#sh{position:fixed;inset:0;background:#0009;display:none;align-items:flex-end;justify-content:center;z-index:9}
-#sh.on{display:flex}
-#shb{background:var(--card);width:min(660px,100%);max-height:92vh;overflow:auto;border-radius:16px 16px 0 0;padding:22px 18px 28px;border-top:6px solid var(--g)}
+#sh{position:fixed;inset:0;background:#0000;display:flex;align-items:flex-end;justify-content:center;z-index:9;pointer-events:none;visibility:hidden;transition:background .35s ease,visibility 0s linear .45s}
+#sh.on{pointer-events:auto;visibility:visible;background:#0007;transition:background .3s ease,visibility 0s}
+#shb{background:var(--card);width:min(660px,100%);max-height:92vh;overflow:auto;overscroll-behavior:contain;-webkit-overflow-scrolling:touch;border-radius:16px 16px 0 0;padding:22px 18px 28px;border-top:6px solid var(--g);transform:translateY(105%);transition:transform .45s cubic-bezier(.32,.72,0,1);will-change:transform}
+#sh.on #shb{transform:none}
+#shb.swap>*{animation:swapIn .26s cubic-bezier(.32,.72,0,1) both}
+@keyframes swapIn{from{opacity:0;transform:translateX(18px)}to{opacity:1;transform:none}}
+main.enter{animation:pageIn .32s cubic-bezier(.32,.72,0,1) both}
+@keyframes pageIn{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:none}}
+.btn,.btn2,.btn3,.chip,.tile,.z,.it,.att,.srow,.zb,.sevbtn button,aside a,#tabs a{transition:transform .18s cubic-bezier(.32,.72,0,1),background-color .2s,box-shadow .2s,opacity .2s}
+.btn:active,.btn2:active,.btn3:active,.chip:active,.zb:active,.sevbtn button:active{transform:scale(.96)}
+.tile:active,.z:active,.it:active,.srow:active{transform:scale(.98)}
+.sevbtn button[aria-pressed=true]{animation:pop .3s cubic-bezier(.32,.72,0,1)}
+@keyframes pop{50%{transform:scale(1.04)}}
 #shb h3{font-size:22px;margin-bottom:14px;color:var(--gt)}
 #shb h4{margin:6px 0 10px;color:var(--gt);font-size:15px}
 #shb label{display:grid;gap:4px;font-size:14px;font-weight:600;margin-bottom:12px}
@@ -172,7 +182,8 @@ td .code{font-size:14px}
 .isteps div{display:flex;gap:10px;align-items:center}.isteps i{width:12px;height:12px;border-radius:50%;background:var(--line)}
 .isteps .ok i{background:var(--g)}.isteps .run i{background:var(--med);animation:p 1s infinite alternate}
 @keyframes p{to{opacity:.3}}
-#toast{position:fixed;left:50%;bottom:20px;transform:translateX(-50%);background:var(--ink);color:var(--bg);padding:12px 16px;border-radius:10px;font-weight:600;display:none;z-index:10;max-width:90vw;font-size:14px}
+#toast{position:fixed;left:50%;bottom:20px;transform:translate(-50%,16px);opacity:0;pointer-events:none;background:var(--ink);color:var(--bg);padding:12px 16px;border-radius:14px;font-weight:600;z-index:10;max-width:90vw;font-size:14px;box-shadow:0 10px 30px #0003;transition:transform .4s cubic-bezier(.32,.72,0,1),opacity .25s}
+#toast.on{transform:translate(-50%,0);opacity:1}
 </style>
 <style>
 button,a,label{touch-action:manipulation;-webkit-tap-highlight-color:transparent}
@@ -229,7 +240,7 @@ const ago=ts=>ts?dur(Date.now()-ts)+' ago':'—';
 const thisMonth=ts=>{const d=new Date(ts),n=new Date();return d.getMonth()===n.getMonth()&&d.getFullYear()===n.getFullYear()};
 const clean=(s,n=1000)=>String(s??'').replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g,'').trim().slice(0,n);
 const uid=()=>(crypto.randomUUID?crypto.randomUUID():Date.now().toString(36)+Math.random().toString(36).slice(2)).replace(/-/g,'').slice(0,16);
-function toast(m){const t=$('#toast');t.textContent=m;t.style.display='block';clearTimeout(toast.t);toast.t=setTimeout(()=>t.style.display='none',3800)}
+function toast(m){const t=$('#toast');t.textContent=m;t.classList.add('on');clearTimeout(toast.t);toast.t=setTimeout(()=>t.classList.remove('on'),3200)}
 
 const META=[['date','Date of inspection','General'],['unit','Unit number','General'],['project','Project name','General'],['ptype','Property type','General'],['inspector','Inspector name','General'],['address','Address','General'],
  ['client','Client name','Client'],['reason','Reason for inspection','Client'],['email','Client email','Client'],
@@ -284,8 +295,9 @@ const inspByCode=c=>Object.values(S.insp).find(i=>i.code===c);
 function openInsp(id){location.hash='insp-'+id}
 const cnt=i=>i.c||{Critical:0,Medium:0,Minor:0,Compliant:0};
 
-function sheet(html){$('#shb').innerHTML=html;$('#sh').classList.add('on');const f=$('#shb').querySelector('input,textarea,select,button');f&&f.focus()}
-function close(){$('#sh').classList.remove('on');$('#shb').innerHTML=''}
+let shT=null;
+function sheet(html){clearTimeout(shT);const b=$('#shb'),open=$('#sh').classList.contains('on');b.innerHTML=html;b.classList.remove('swap');if(open){void b.offsetWidth;b.classList.add('swap')}else b.scrollTop=0;$('#sh').classList.add('on');const f=b.querySelector('input,textarea,select');if(f&&!matchMedia('(max-width:700px)').matches)f.focus({preventScroll:true})}
+function close(){$('#sh').classList.remove('on');clearTimeout(shT);shT=setTimeout(()=>{if(!$('#sh').classList.contains('on'))$('#shb').innerHTML=''},450)}
 $('#sh').addEventListener('click',e=>{if(e.target.id==='sh')close()});
 document.addEventListener('keydown',e=>{if(e.key==='Escape'&&$('#sh').classList.contains('on'))close()});
 function ask(t,txt,ok='Yes',danger){return new Promise(r=>{sheet(`<h3>${esc(t)}</h3><p>${esc(txt)}</p><div class="row"><button class="btn" id="y" ${danger?'style="background:var(--crit)"':''}>${esc(ok)}</button><button class="btn3" id="n">Cancel</button></div>`);$('#y').onclick=()=>{close();r(true)};$('#n').onclick=()=>{close();r(false)}})}
@@ -413,7 +425,8 @@ function metaSheet(insp){const m=insp?insp.meta:{inspector:st.me,date:isoToday()
  let zs=null,draw=null,cur=null;
  if(!insp){zs={list:[],touched:false};const box=$('#zed');
   const pick=(t,auto)=>{if(auto&&zs.touched)return;cur=t;zs.list=TPL[t].core.map(name=>({id:uid(),name}));zs.touched=false;$('#tpl').querySelectorAll('[data-t]').forEach(b=>b.setAttribute('aria-pressed',b.dataset.t===t));$('#tpln').textContent=`${t}: ${TPL[t].core.length} zones in walking order · based on ${TPL[t].n} past inspections. Drag ⠿ to reorder.`;draw=zoneEditor(box,zs,{extra:TPL[t].extra})};
-  $('#tpl').querySelectorAll('[data-t]').forEach(b=>b.onclick=()=>{if(zs.touched&&!confirm2())return;pick(b.dataset.t)});
+  const ROOMS={'Studio':['Studio','Studio'],'1BR':['Apartment','1 Bedroom'],'2BR':['Apartment','2 Bedrooms'],'2BR+maids':['Apartment','2 Bedrooms + Maid\u2019s'],'3BR':['Apartment','3 Bedrooms'],'Townhouse':['Townhouse',''],'Villa':['Villa','']};
+  $('#tpl').querySelectorAll('[data-t]').forEach(b=>b.onclick=()=>{if(zs.touched&&!confirm2())return;pick(b.dataset.t);const [ty,ro]=ROOMS[b.dataset.t];$('#m_ptype').value=ty;$('#m_rooms').value=ro;cur=b.dataset.t});
   const confirm2=()=>true;
   const auto=()=>{const g=guessTpl($('#m_ptype').value,$('#m_rooms').value);if(g&&g!==cur)pick(g,true)};
   $('#m_ptype').addEventListener('input',auto);$('#m_rooms').addEventListener('input',auto);pick('1BR')}
@@ -519,9 +532,14 @@ function nextPending(i,zid,after){const L=ordered(i).find(x=>x.z.id===zid).defs.
 function tileSheet(i,zid,id){const z=i.zones.find(x=>x.id===zid);const d=ordered(i).flatMap(x=>x.defs).find(x=>x.id===id);if(!d)return;let sev=d.sev;const ph=d.photos&&d.photos[0];const left=ordered(i).find(x=>x.z.id===zid).defs.filter(pending).filter(x=>x.id!==d.id).length;
  sheet(`<h3>#${d.no} · ${esc(z.name)}</h3>${ph?`<img class="big" src="${ph.t||ph.d}" data-full="${ph.d}" alt="">`:''}
  <div class="sevbtn">${SEV.map(s=>`<button class="${s}" data-sv="${s}" aria-pressed="${s===sev}">${s}</button>`).join('')}</div>
- <label>Description<textarea id="tdesc" placeholder="e.g. Chipped tile, grout colour mismatch">${esc(d.desc)}</textarea></label>
+ <label>Description<textarea id="tdesc" rows="2" style="min-height:64px" placeholder="e.g. Chipped tile, grout colour mismatch">${esc(d.desc)}</textarea></label><div class="sug" id="tsug" style="margin:-4px 0 10px"></div>
  <div class="row sk"><button class="btn" id="tsn" style="min-height:48px">${left?`Save &amp; next (${left} left)`:'Save'}</button><button class="btn3" id="tsc" style="min-height:48px">Close</button><button class="btn3" id="tdl" style="min-height:48px;margin-left:auto;color:var(--crit)">Delete</button></div>`);
- $('#shb').querySelectorAll('[data-sv]').forEach(b=>b.onclick=()=>{sev=b.dataset.sv;$('#shb').querySelectorAll('[data-sv]').forEach(x=>x.setAttribute('aria-pressed',x===b));$('#tdesc').focus()});
+ const SUG=i.kind==='desnag'?{Compliant:['Mentioned item is rectified'],_:['Mentioned item is not rectified']}:{Compliant:['Functional & compliant'],_:[]};
+ const sugs=()=>SUG[sev==='Compliant'?'Compliant':'_']||[];const allSug=[...SUG.Compliant,...SUG._];
+ const drawSug=()=>{$('#tsug').innerHTML=sugs().map(x=>`<button type="button" class="chip sm2" data-sg="${esc(x)}">${esc(x)}</button>`).join('');$('#tsug').querySelectorAll('[data-sg]').forEach(b=>b.onclick=()=>{$('#tdesc').value=b.dataset.sg})};drawSug();
+ $('#shb').querySelectorAll('[data-sv]').forEach(b=>b.onclick=()=>{sev=b.dataset.sv;$('#shb').querySelectorAll('[data-sv]').forEach(x=>x.setAttribute('aria-pressed',x===b));
+  const ta=$('#tdesc'),v=ta.value.trim();if(!v||allSug.includes(v))ta.value=sugs()[0]||'';drawSug();
+  if(sev==='Compliant'||ta.value){$('#tsn').scrollIntoView({block:'end',behavior:'smooth'})}else{ta.focus({preventScroll:true});ta.scrollIntoView({block:'center',behavior:'smooth'})}});
  {const im=$('#shb .big');if(im&&im.dataset.full&&im.dataset.full!==im.getAttribute('src')){const f=new Image();f.onload=()=>{if(im.isConnected)im.src=f.src};f.src=im.dataset.full}
   const nx=nextPending(i,zid,d.ts);if(nx&&nx.id!==d.id&&nx.photos&&nx.photos[0]){const a=new Image();a.src=nx.photos[0].t||nx.photos[0].d;const b2=new Image();b2.src=nx.photos[0].d}}
  // optimistic: local state changes now, the server write runs in the background
@@ -583,7 +601,7 @@ const actI=()=>{const i=(st.route==='insp'||st.route==='zone')&&S.insp[st.arg];r
 document.addEventListener('click',()=>tick(actI()),true);document.addEventListener('input',()=>tick(actI()),true);document.addEventListener('change',()=>tick(actI()),true);
 $('#me').onclick=()=>{st.me='';needMe()};
 document.addEventListener('click',e=>{const b=$('#qr');if(b&&!e.target.closest('.hd .r'))b.style.display='none'});
-addEventListener('hashchange',()=>{const prev=st.arg;parseRoute();if(st.route==='insp'&&st.arg!==prev)st.tab='zones';render();scrollTo(0,0)});
+addEventListener('hashchange',()=>{const prev=st.arg;parseRoute();if(st.route==='insp'&&st.arg!==prev)st.tab='zones';render();const m=$('#main');m.classList.remove('enter');void m.offsetWidth;m.classList.add('enter');scrollTo(0,0)});
 
 setInterval(()=>{if((st.route==='dashboard'||st.route==='inspectors')&&!$('#sh').classList.contains('on')&&!(document.activeElement&&document.activeElement.id==='q'))render()},30000);
 // ================= API layer: Telegram Mini App + Snaggit server =================
