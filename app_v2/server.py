@@ -102,14 +102,14 @@ async def signed_urls(paths: list[str]) -> dict:
 async def insp_rows(where: str, *args, me_id=None):
     rows = await pool.fetch(f"""
         select i.*, s.defects, s.critical, s.medium, s.minor, s.compliant, s.to_review, s.photos, s.zones_done, s.active_ms,
-               (select coalesce(json_agg(json_build_object('id', z.id, 'name', z.name) order by z.position), '[]') from app.zones z where z.inspection_id = i.id) zones,
+               (select coalesce(json_agg(json_build_object('id', replace(z.id::text, '-', ''), 'name', z.name) order by z.position), '[]') from app.zones z where z.inspection_id = i.id) zones,
                (select coalesce(json_agg(x.name order by m.joined_at), '[]') from app.members m join app.inspectors x on x.id = m.inspector_id where m.inspection_id = i.id) members
         from app.inspections i join app.inspection_stats s on s.inspection_id = i.id
         where {where} order by i.updated_at desc limit 1000""", *args)
     out = []
     for r in rows:
         out.append({
-            "id": str(r["id"]), "code": r["code"], "status": r["status"], "kind": r["kind"], "parent": r["parent_code"],
+            "id": r["id"].hex, "code": r["code"], "status": r["status"], "kind": r["kind"], "parent": r["parent_code"],
             "source": r["source"], "meta": dict(r["meta"]) if not isinstance(r["meta"], str) else json.loads(r["meta"]),
             "zones": json.loads(r["zones"]) if isinstance(r["zones"], str) else r["zones"],
             "members": json.loads(r["members"]) if isinstance(r["members"], str) else r["members"],
@@ -125,8 +125,8 @@ async def activity_rows(where: str, *args):
                                 join app.inspectors x on x.id = a.inspector_id where {where}""", *args)
     acc = {}
     for r in rows:
-        k = f"{r['inspection_id']}-{r['name']}"
-        t = acc.setdefault(k, {"id": k, "insp": str(r["inspection_id"]), "name": r["name"], "ms": 0, "last": 0, "days": {}})
+        k = f"{r['inspection_id'].hex}-{r['name']}"
+        t = acc.setdefault(k, {"id": k, "insp": r["inspection_id"].hex, "name": r["name"], "ms": 0, "last": 0, "days": {}})
         t["ms"] += r["ms"]; t["days"][r["day"].isoformat()] = t["days"].get(r["day"].isoformat(), 0) + r["ms"]
         t["last"] = max(t["last"], ms(r["last_at"]) or 0)
     return list(acc.values())
@@ -191,7 +191,7 @@ async def get_insp(iid: uuid.UUID, req: Request):
     items = await pool.fetch("""select t.*, x.name by_name from app.items t left join app.inspectors x on x.id = t.created_by
                                 where t.inspection_id = $1 order by t.created_at""", iid)
     urls = await signed_urls([p for r in items for p in r["photos"]])
-    defs = [{"id": str(r["id"]), "insp": str(iid), "zone": str(r["zone_id"]), "sev": r["sev"], "desc": r["desc"],
+    defs = [{"id": r["id"].hex, "insp": iid.hex, "zone": r["zone_id"].hex, "sev": r["sev"], "desc": r["desc"],
              "photos": [{"d": urls.get(p), "path": p} for p in r["photos"] if urls.get(p)]
                        + [{"d": f"/api/tgphoto/{p[3:]}?s={tg_sig(p[3:])}", "path": p} for p in r["photos"] if p.startswith("tg:") and LEGACY_TOKENS],
              "by": r["by_name"] or "",
@@ -221,7 +221,7 @@ async def create_insp(req: Request):
         await c.executemany("insert into app.zones (inspection_id, position, name) values ($1,$2,$3)",
                             [(iid, k + 1, n) for k, n in enumerate(zones)])
         await c.execute("insert into app.members (inspection_id, inspector_id, role) values ($1,$2,'lead')", iid, u["id"])
-    return {"id": str(iid), "code": code}
+    return {"id": iid.hex, "code": code}
 
 
 @app.patch("/api/inspections/{iid}")
@@ -237,7 +237,7 @@ async def patch_insp(iid: uuid.UUID, req: Request):
                                stopped_at = case when $2='stopped' then now() else null end where id=$1""", iid, b["status"])
         if "zones" in b:
             want = [(z.get("id"), clean(z.get("name"), 80)) for z in b["zones"] if clean(z.get("name"), 80)]
-            have = {str(r["id"]) for r in await c.fetch("select id from app.zones where inspection_id=$1", iid)}
+            have = {r["id"].hex for r in await c.fetch("select id from app.zones where inspection_id=$1", iid)}
             keep = {zid for zid, _ in want if zid in have}
             gone = have - keep
             if gone and await c.fetchval("select count(*) from app.items where zone_id = any($1::uuid[])", list(gone)):
@@ -275,7 +275,7 @@ async def join(req: Request):
     if r["status"] != "active":
         raise HTTPException(409, "inspection is " + r["status"])
     await pool.execute("insert into app.members (inspection_id, inspector_id) values ($1,$2) on conflict do nothing", r["id"], u["id"])
-    return {"id": str(r["id"])}
+    return {"id": r["id"].hex}
 
 
 @app.post("/api/inspections/{iid}/photos")
@@ -291,17 +291,20 @@ async def add_photos(iid: uuid.UUID, req: Request, zone_id: str = Form(...), fil
         await asyncio.to_thread(lambda: sb().storage.from_(PHOTOS_BKT).upload(path, raw, {"content-type": "image/jpeg", "upsert": "true"}))
         await pool.execute("""insert into app.items (id, inspection_id, zone_id, sev, "desc", photos, created_by)
                               values ($1,$2,$3,'','',$4,$5)""", item_id, iid, uuid.UUID(zone_id), [path], u["id"])
-        out.append(str(item_id))
+        out.append(item_id.hex)
     return {"items": out}
 
 
 @app.post("/api/inspections/{iid}/items")
 async def add_blank(iid: uuid.UUID, req: Request):
     u = await me(req); b = await req.json()
-    item_id = uuid.UUID(b["id"]) if b.get("id") else uuid.uuid4()
+    try:
+        item_id = uuid.UUID(b.get("id") or "")
+    except ValueError:
+        item_id = uuid.uuid4()
     await pool.execute("""insert into app.items (id, inspection_id, zone_id, created_by) values ($1,$2,$3,$4)
                           on conflict (id) do nothing""", item_id, iid, uuid.UUID(b["zone_id"]), u["id"])
-    return {"id": str(item_id)}
+    return {"id": item_id.hex}
 
 
 @app.patch("/api/items/{item_id}")
@@ -342,21 +345,30 @@ async def activity(req: Request):
 
 @app.get("/api/desnag")
 async def desnag(unit: str, req: Request):
+    """Unit numbers repeat across buildings (e.g. 506 in 5 projects): one row per project+unit, latest inspection,
+    exact unit match before substring; extra words narrow by project ("506 golf")."""
     await me(req)
-    q = clean(unit, 40).lower().lstrip("#")
+    words = clean(unit, 80).lower().replace("#", " ").split()
+    if not words:
+        return {"hits": []}
+    u = next((w for w in words if any(ch.isdigit() for ch in w)), words[0])
+    proj = " ".join(w for w in words if w != u)
     rows = await pool.fetch("""
-        select i.id, i.code, i.source, i.status, i.meta, i.created_at,
-               (select coalesce(json_agg(z.name order by z.position), '[]') from app.zones z where z.inspection_id = i.id) zones,
-               lower(ltrim(trim(i.meta->>'unit'), '#')) = $1 exact
-        from app.inspections i
-        where lower(i.meta->>'unit') like '%' || $1 || '%'
-        order by exact desc, i.created_at desc limit 20""", q)
+        with c as (select i.*, lower(ltrim(trim(i.meta->>'unit'), '#')) un, lower(trim(coalesce(i.meta->>'project', ''))) pr
+                   from app.inspections i
+                   where lower(i.meta->>'unit') like '%' || $1 || '%'
+                     and ($2 = '' or lower(coalesce(i.meta->>'project', '')) like '%' || $2 || '%'))
+        select distinct on (pr, un) c.id, c.code, c.source, c.status, c.meta, c.created_at, (un = $1) exact,
+               count(*) over (partition by pr, un) n,
+               (select coalesce(json_agg(z.name order by z.position), '[]') from app.zones z where z.inspection_id = c.id) zones
+        from c order by pr, un, c.created_at desc""", u, proj)
     exact = [r for r in rows if r["exact"]]
-    use = exact or rows  # exact unit match has priority over substring
-    return {"hits": [{"code": r["code"], "src": {"app": "app", "legacy_main": "main", "legacy_mirror": "mirror"}[r["source"]],
-                      "meta": json.loads(r["meta"]) if isinstance(r["meta"], str) else dict(r["meta"]),
-                      "zones": json.loads(r["zones"]) if isinstance(r["zones"], str) else r["zones"],
-                      "date": r["created_at"].date().isoformat(), "status": r["status"]} for r in use]}
+    use = sorted(exact or rows, key=lambda r: r["created_at"], reverse=True)[:30]
+    return {"unit": u, "project": proj, "hits": [{
+        "code": r["code"], "src": {"app": "app", "legacy_main": "main", "legacy_mirror": "mirror"}[r["source"]],
+        "meta": json.loads(r["meta"]) if isinstance(r["meta"], str) else dict(r["meta"]),
+        "zones": json.loads(r["zones"]) if isinstance(r["zones"], str) else r["zones"],
+        "date": r["created_at"].date().isoformat(), "status": r["status"], "count": r["n"]} for r in use]}
 
 
 @app.post("/api/inspections/{iid}/report")
