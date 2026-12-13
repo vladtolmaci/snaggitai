@@ -155,8 +155,8 @@ td .code{font-size:14px}
 </div>
 
 <style>
-#sh{position:fixed;inset:0;background:#0000;display:flex;align-items:flex-end;justify-content:center;z-index:9;pointer-events:none;visibility:hidden;transition:background .35s ease,visibility 0s linear .45s,height .32s cubic-bezier(.32,.72,0,1),top .32s cubic-bezier(.32,.72,0,1)}
-#sh.on{pointer-events:auto;visibility:visible;background:#0007;transition:background .3s ease,visibility 0s,height .32s cubic-bezier(.32,.72,0,1),top .32s cubic-bezier(.32,.72,0,1)}
+#sh{position:fixed;inset:0;background:#0000;display:flex;align-items:flex-end;justify-content:center;z-index:9;pointer-events:none;visibility:hidden;transition:background .35s ease,visibility 0s linear .45s}
+#sh.on{pointer-events:auto;visibility:visible;background:#0007;transition:background .3s ease,visibility 0s}
 #shb{background:var(--card);width:min(660px,100%);max-height:92vh;overflow:auto;overscroll-behavior:contain;-webkit-overflow-scrolling:touch;border-radius:16px 16px 0 0;padding:22px 18px 28px;border-top:6px solid var(--g);transform:translateY(105%);transition:transform .45s cubic-bezier(.32,.72,0,1);will-change:transform}
 #sh.on #shb{transform:none}
 #shb.swap>*{animation:swapIn .26s cubic-bezier(.32,.72,0,1) both}
@@ -215,9 +215,10 @@ button,a,label{touch-action:manipulation;-webkit-tap-highlight-color:transparent
  .drop{padding:0;margin-bottom:12px;border:0;background:none}.drop label.btn,.drop .note{display:none}.drop .btn3{width:100%}
  .tabs button{flex:1}
  #shb{max-height:94vh;border-radius:18px 18px 0 0;padding:18px 14px calc(16px + env(safe-area-inset-bottom))}
+ #shb::after{content:'';display:block;height:var(--kb,0px)}
  .big{max-height:30vh}
  .sevbtn button{min-height:56px;font-size:16px}
- .sk{position:sticky;bottom:calc(-16px - env(safe-area-inset-bottom));background:var(--card);padding:10px 0 calc(6px + env(safe-area-inset-bottom));margin:0 -2px}
+ .sk{position:sticky;bottom:calc(-16px - env(safe-area-inset-bottom) + var(--kb,0px));transition:bottom .34s cubic-bezier(.32,.72,0,1);background:var(--card);padding:10px 0 calc(6px + env(safe-area-inset-bottom));margin:0 -2px}
  .sk .btn{flex:1 1 100%;min-height:54px!important;font-size:16px}.sk .btn3{flex:1}
  #toast{bottom:calc(140px + env(safe-area-inset-bottom))}
  .back{min-height:44px}
@@ -325,15 +326,16 @@ function openInsp(id){location.hash='insp-'+id}
 const cnt=i=>i.c||{Critical:0,Medium:0,Minor:0,Compliant:0};
 
 let shT=null;
-function sheet(html){clearTimeout(shT);const b=$('#shb'),open=$('#sh').classList.contains('on');b.innerHTML=html;b.classList.remove('swap');if(open){void b.offsetWidth;b.classList.add('swap')}else b.scrollTop=0;$('#sh').classList.add('on');document.documentElement.classList.add('lock');if(window._fit)window._fit();const f=b.querySelector('input,textarea,select');if(f&&!matchMedia('(max-width:700px)').matches)f.focus({preventScroll:true})}
+function sheet(html){clearTimeout(shT);const b=$('#shb'),open=$('#sh').classList.contains('on');b.innerHTML=html;b.classList.remove('swap');if(open){void b.offsetWidth;b.classList.add('swap')}else b.scrollTop=0;$('#sh').classList.add('on');document.documentElement.classList.add('lock');const f=b.querySelector('input,textarea,select');if(f&&!matchMedia('(max-width:700px)').matches)f.focus({preventScroll:true})}
 // one smooth scroll per focus, after the keyboard has settled: the field ends up above the keyboard and any bottom buttons
 let revT=0;
-function reveal(el,now){clearTimeout(revT);revT=setTimeout(()=>{if(!el||!el.isConnected||document.activeElement!==el)return;
-  const vv=window.visualViewport,vTop=vv?vv.offsetTop:0,vBot=vv?vv.offsetTop+vv.height:innerHeight;const r=el.getBoundingClientRect();const sc=el.closest('#shb');
-  if(sc){const R=sc.getBoundingClientRect(),bar=sc.querySelector('.sk');const low=Math.min(bar&&bar.getBoundingClientRect().top>R.top+40?bar.getBoundingClientRect().top:R.bottom,vBot)-16,high=R.top+16;
+function reveal(el,now,kb){clearTimeout(revT);revT=setTimeout(()=>{if(!el||!el.isConnected||document.activeElement!==el)return;
+  const vv=window.visualViewport;const vTop=kb!=null?0:(vv?vv.offsetTop:0),vBot=kb!=null?innerHeight-kb:(vv?vv.offsetTop+vv.height:innerHeight);const r=el.getBoundingClientRect();const sc=el.closest('#shb');
+  if(sc){const R=sc.getBoundingClientRect(),bar=sc.querySelector('.sk');const barH=bar?bar.getBoundingClientRect().height:0;
+   const low=Math.min(vBot,R.bottom)-barH-14,high=Math.max(R.top,vTop)+14;
    let d=0;if(r.bottom>low)d=r.bottom-low;else if(r.top<high)d=r.top-high;if(Math.abs(d)>2)sc.scrollBy({top:d,behavior:'smooth'})}
   else{const low=vBot-(document.documentElement.classList.contains('kb')?16:150),high=vTop+70;if(r.bottom>low||r.top<high)window.scrollBy({top:r.top-(vTop+(vBot-vTop)*.28),behavior:'smooth'})}},now?0:140)}
-function close(){const a=document.activeElement;if(a&&a.blur&&$('#shb').contains(a))a.blur();clearTimeout(revT);$('#sh').classList.remove('on');document.documentElement.classList.remove('lock');clearTimeout(shT);shT=setTimeout(()=>{const sh=$('#sh');if(!sh.classList.contains('on')){$('#shb').innerHTML='';sh.style.transition='none';sh.style.top=sh.style.height='';sh.style.bottom='';void sh.offsetHeight;sh.style.transition=''}},460)}
+function close(){const a=document.activeElement;$('#shb').style.setProperty('--kb','0px');if(a&&a.blur&&$('#shb').contains(a))a.blur();clearTimeout(revT);$('#sh').classList.remove('on');document.documentElement.classList.remove('lock');clearTimeout(shT);shT=setTimeout(()=>{const sh=$('#sh');if(!sh.classList.contains('on')){$('#shb').innerHTML='';sh.style.transition='none';sh.style.top=sh.style.height='';sh.style.bottom='';void sh.offsetHeight;sh.style.transition=''}},460)}
 $('#sh').addEventListener('click',e=>{if(e.target.id==='sh')close()});
 document.addEventListener('keydown',e=>{if(e.key==='Escape'&&$('#sh').classList.contains('on'))close()});
 function ask(t,txt,ok='Yes',danger){return new Promise(r=>{sheet(`<h3>${esc(t)}</h3><p>${esc(txt)}</p><div class="row"><button class="btn" id="y" ${danger?'style="background:var(--crit)"':''}>${esc(ok)}</button><button class="btn3" id="n">Cancel</button></div>`);$('#y').onclick=()=>{close();r(true)};$('#n').onclick=()=>{close();r(false)}})}
@@ -445,9 +447,9 @@ function zoneEditor(box,state,opts={}){
   ${ex.length?`<div class="sug"><span class="mut sm">Often added:</span>${ex.map(n=>`<button type="button" class="chip sm2" data-add="${esc(n)}">+ ${esc(n)}</button>`).join('')}</div>`:''}
   <div class="inl" style="margin-top:8px"><input id="zadd" placeholder="Custom zone name"><button type="button" class="btn3" id="zaddb">Add</button></div>`;
   const ol=box.querySelector('.ze'),rows=[...ol.children];
-  if(how==='fresh'||first){rows.forEach((li,k)=>{li.style.animation=`zIn .45s cubic-bezier(.32,.72,0,1) ${Math.min(k*22,400)}ms both`})}
+  if(how==='fresh'||first){rows.forEach((li,k)=>{li.style.animation=`zIn .45s cubic-bezier(.32,.72,0,1) ${Math.min(k*22,400)}ms backwards`})}
   else{rows.forEach(li=>{const was=before[li.dataset.id],now=li.getBoundingClientRect().top;
-    if(was===undefined){li.style.animation='zIn .4s cubic-bezier(.32,.72,0,1) both';return}
+    if(was===undefined){li.style.animation='zIn .4s cubic-bezier(.32,.72,0,1) backwards';return}
     const dy=was-now;if(Math.abs(dy)<1)return;li.style.transition='none';li.style.transform=`translateY(${dy}px)`;
     requestAnimationFrame(()=>requestAnimationFrame(()=>{li.style.transition=how==='bounce'?BOUNCE:SPRING;li.style.transform=''}))})}
   first=false;
@@ -610,7 +612,7 @@ function tileSheet(i,zid,id){const z=i.zones.find(x=>x.id===zid);const d=ordered
  clr.onclick=()=>{ta.classList.add('wipe');setTimeout(()=>{ta.value='';ta.classList.remove('wipe');sync();if(sev&&sev!=='Compliant')ta.focus()},160)};
  $('#shb').querySelectorAll('[data-sv]').forEach(b=>b.onclick=()=>{sev=b.dataset.sv;$('#shb').querySelectorAll('[data-sv]').forEach(x=>x.setAttribute('aria-pressed',x===b));
   if(onlySug())ta.value=sugs()[0]||'';drawSug();
-  if(sev==='Compliant'||ta.value){$('#tsn').scrollIntoView({block:'end',behavior:'smooth'})}else{ta.focus({preventScroll:true});reveal(ta)}});
+  if(sev==='Compliant'||ta.value){$('#tsn').scrollIntoView({block:'end',behavior:'smooth'})}else{ta.focus({preventScroll:true})}});
  {const im=$('#shb .big');if(im&&im.dataset.full&&im.dataset.full!==im.getAttribute('src')){const f=new Image();f.onload=()=>{if(im.isConnected)im.src=f.src};f.src=im.dataset.full}
   const nx=nextPending(i,zid,d.ts);if(nx&&nx.id!==d.id&&nx.photos&&nx.photos[0]){const a=new Image();a.src=nx.photos[0].t||nx.photos[0].d;const b2=new Image();b2.src=nx.photos[0].d}}
  // optimistic: local state changes now, the server write runs in the background
@@ -677,13 +679,20 @@ addEventListener('hashchange',()=>{if($('#sh').classList.contains('on'))close();
 setInterval(()=>{if((st.route==='dashboard'||st.route==='inspectors')&&!$('#sh').classList.contains('on')&&!(document.activeElement&&document.activeElement.id==='q'))render()},30000);
 // ================= API layer: Telegram Mini App + Snaggit server =================
 const TG=window.Telegram&&window.Telegram.WebApp;if(TG){try{TG.ready();TG.expand();if(TG.isVersionAtLeast&&TG.isVersionAtLeast('7.7'))TG.disableVerticalSwipes()}catch(e){}}
-// sheet follows the visible area while the keyboard moves (CSS animates top/height); bars hide while typing
-{const vv=window.visualViewport,H=document.documentElement,touch=matchMedia('(pointer:coarse)').matches;let t=0;
- window._fit=()=>{const sh=document.getElementById('sh');if(!sh||!vv)return;if(!sh.classList.contains('on')&&sh.style.height)return;sh.style.top=vv.offsetTop+'px';sh.style.height=vv.height+'px';sh.style.bottom='auto'};
+// keyboard: the sheet does not resize. Its Save bar rises with the keyboard and the field scrolls above it in ONE motion,
+// using the keyboard height measured last time (first guess on iPhone ~43% of the screen; Android resizes the page itself).
+{const vv=window.visualViewport,H=document.documentElement,touch=matchMedia('(pointer:coarse)').matches,android=/Android/i.test(navigator.userAgent);
+ let kbH=+(ls.get('kbH')||0)||(android?0:Math.round(innerHeight*.43));let t=0,tOut=0,maxIH=innerHeight;addEventListener('resize',()=>{if(!typing(document.activeElement))maxIH=Math.max(maxIH,innerHeight)});
  const typing=e=>e&&e.matches&&e.matches('input:not([type=file]):not([type=checkbox]),textarea,select');
- if(vv){const on=()=>{const sh=document.getElementById('sh');if(sh&&sh.classList.contains('on'))window._fit();clearTimeout(t);t=setTimeout(()=>{const a=document.activeElement;if(typing(a))reveal(a,true)},160)};vv.addEventListener('resize',on);vv.addEventListener('scroll',on)}
- if(touch){document.addEventListener('focusin',e=>{if(typing(e.target)){clearTimeout(H._kb);H.classList.add('kb');reveal(e.target)}});
-  document.addEventListener('focusout',e=>{if(typing(e.target)){clearTimeout(H._kb);H._kb=setTimeout(()=>{if(!typing(document.activeElement))H.classList.remove('kb')},120)}})}
+ const box=()=>document.getElementById('shb');const inSheet=e=>!!(e&&e.closest&&e.closest('#shb'));
+ const setKb=v=>{const b=box();if(b)b.style.setProperty('--kb',Math.max(0,v)+'px')};
+ const measure=()=>vv?Math.max(0,Math.round(innerHeight-(vv.offsetTop+vv.height))):0;
+ if(touch){
+  document.addEventListener('focusin',e=>{const x=e.target;if(!typing(x))return;clearTimeout(tOut);H.classList.add('kb');
+   if(inSheet(x)&&x.type!=='date'){const m=measure();const k=m>80?m:innerHeight<maxIH-80?0:kbH;setKb(k);reveal(x,true,k)}else reveal(x)});
+  document.addEventListener('focusout',e=>{if(!typing(e.target))return;clearTimeout(tOut);tOut=setTimeout(()=>{if(!typing(document.activeElement)){H.classList.remove('kb');setKb(0)}},120)});
+  if(vv)vv.addEventListener('resize',()=>{clearTimeout(t);t=setTimeout(()=>{const a=document.activeElement;if(!typing(a))return;const m=measure();
+   if(inSheet(a)){const learn=m>80?m:innerHeight<maxIH-80?0:null;if(learn!=null&&Math.abs(learn-kbH)>6){kbH=learn;ls.set('kbH',String(learn))}const k=m>80?m:0;setKb(k);reveal(a,true,k)}else reveal(a,true)},120)})}
  else document.addEventListener('focusin',e=>{if(typing(e.target))reveal(e.target)})}
 const INIT=TG?TG.initData:'';
 async function api(path,opt={}){const h={'x-init-data':INIT};if(opt.body&&!(opt.body instanceof FormData))h['content-type']='application/json';
