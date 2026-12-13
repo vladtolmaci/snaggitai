@@ -1,0 +1,10 @@
+python-telegram-bot[job-queue]==21.9
+httpx
+supabase
+Pillow
+reportlab
+pypdf
+fastapi==0.115.6
+uvicorn[standard]==0.32.1
+asyncpg==0.30.0
+python-multipart==0.0.20

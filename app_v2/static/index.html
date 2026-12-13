@@ -1,0 +1,641 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#007e50">
+<title>Snaggit AI</title>
+<script src="https://telegram.org/js/telegram-web-app.js"></script>
+<meta name="claude:search" content="Snagging inspection app for property inspectors: a dashboard with KPI tiles, items needing attention and recent inspections, then inspections split into zones with defects, photos and severity, joined by a 6-character code, with de-snagging by unit number and AI-written branded PDF reports. Green brand colour, Lexend type, sidebar layout. Similar to a punch list app or inspection report builder.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Lexend:wght@300;400;600;700&display=swap" rel="stylesheet">
+<link href="https://fonts.googleapis.com/css2?family=Outfit:wght@500&text=AI&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#f3f5f4,#0b120f);--card:light-dark(#fff,#131b17);--panel:light-dark(#fafafd,#18211c);--ink:light-dark(#1a1a1a,#eef2f0);--mut:light-dark(#6d6d6e,#98a39e);--line:light-dark(#e6e8ea,#25302a);--g:#007e50;--gd:#00603d;--gt:light-dark(#007e50,#3cc48f);--crit:#e5484d;--med:#f59e00;--min:#aabf2f}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:300 15px/1.5 Lexend,system-ui,sans-serif;overflow-x:clip}
+h1,h2,h3,h4{font-weight:600;line-height:1.15;margin:0}
+b,strong,th{font-weight:600}
+button,input,select,textarea{font:inherit;color:inherit}
+input,select,textarea{width:100%;font-size:16px;padding:10px 12px;border:1px solid var(--line);border-radius:8px;background:var(--card)}
+textarea{min-height:90px;resize:vertical}
+a{color:var(--gt)}
+:focus-visible{outline:3px solid var(--med);outline-offset:2px}
+.btn,.btn2,.btn3{min-height:40px;padding:0 16px;border-radius:8px;border:0;font-weight:600;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;gap:8px;text-decoration:none;white-space:nowrap}
+.btn{background:var(--g);color:#fff}.btn2{background:var(--ink);color:var(--bg)}.btn3{background:var(--card);border:1px solid var(--line);color:var(--ink)}
+.mut{color:var(--mut)}.sm{font-size:13px}.scroll{overflow-x:auto}
+
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+<style>
+.shell{display:grid;grid-template-columns:232px minmax(0,1fr);min-height:100vh}
+aside{background:var(--g);color:#fff;padding:18px 14px;display:flex;flex-direction:column;gap:4px;position:sticky;top:0;height:100vh;overflow:auto}
+aside .logo{display:flex;align-items:flex-end;gap:5px;padding:4px 8px 20px}.logo img{height:22px;display:block}.logo span{font:500 16px/1 Outfit,Lexend,sans-serif;color:#fff;padding-bottom:2px;letter-spacing:.02em}
+aside a{display:flex;justify-content:space-between;align-items:center;color:#e3f3ec;text-decoration:none;padding:9px 10px;border-radius:8px;font-size:14px;min-height:42px}
+aside a:hover{background:#ffffff14}aside a[aria-current=page]{background:#fff;color:var(--g);font-weight:600}
+aside a i{font-style:normal;font-size:12px;font-weight:600;background:#ffffff26;padding:1px 8px;border-radius:999px}
+aside a[aria-current=page] i{background:#e6f3ee}
+aside .me{margin-top:auto;background:#ffffff1a;border-radius:10px;padding:12px;font-size:13px;border:0;color:#fff;text-align:left;cursor:pointer}
+aside .me b{display:block;font-size:14px}
+@media(min-width:701px) and (max-width:900px){.shell{grid-template-columns:minmax(0,1fr);grid-template-rows:auto 1fr}aside{align-self:start}aside{position:static;height:auto;flex-direction:row;overflow-x:auto;padding:10px;gap:4px;align-items:center}aside .logo{padding:0 8px 0 4px;flex:none}aside .me{margin:0 0 0 auto;flex:none;padding:8px 10px}aside .me span{display:none}aside a{flex:none}}
+main{padding:24px clamp(14px,3vw,32px) 80px;max-width:1240px;width:100%}
+.hd{display:flex;flex-wrap:wrap;gap:12px;align-items:flex-end;justify-content:space-between;margin-bottom:20px}
+.hd h1{font-size:clamp(24px,3.4vw,30px)}.hd .mut{font-size:13px}
+.hd .r{display:flex;gap:8px;flex-wrap:wrap;align-items:center;position:relative}
+#q{width:300px;max-width:70vw}
+#qr{position:absolute;top:46px;left:0;width:360px;max-width:90vw;background:var(--card);border:1px solid var(--line);border-radius:10px;box-shadow:0 12px 30px #0002;z-index:5;display:none;max-height:360px;overflow:auto}
+#qr button{display:block;width:100%;text-align:left;background:none;border:0;border-bottom:1px solid var(--line);padding:10px 12px;cursor:pointer}#qr button:hover{background:var(--panel)}
+.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:16px 18px}
+.card>h3{font-size:15px;display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:12px}
+.card>h3 a{font-size:13px;font-weight:600}
+.kpis{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;margin-bottom:16px}
+@media(max-width:760px){.kpis{grid-template-columns:repeat(2,minmax(0,1fr))}}
+.kpi{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:14px 16px}
+.kpi .l{font-size:13px;color:var(--mut)}.kpi b{display:block;font-size:30px;line-height:1.15;margin:4px 0}.kpi .s{font-size:12px;color:var(--mut)}.kpi .s em{font-style:normal;color:var(--crit);font-weight:600}
+.kpi.sev{border-left:6px solid var(--c)}
+.grid2{display:grid;grid-template-columns:minmax(0,1fr) 330px;gap:16px;margin-bottom:16px;align-items:start}
+@media(max-width:980px){.grid2{grid-template-columns:minmax(0,1fr)}}
+.stackc{display:grid;gap:16px}
+.att{display:grid;grid-template-columns:96px minmax(0,1fr) auto;gap:12px;align-items:center;padding:11px 0;border-top:1px solid var(--line)}
+.att:first-of-type{border-top:0}
+.att b{display:block;font-size:14px}.att .mut{font-size:12px}
+@media(max-width:520px){.att{grid-template-columns:minmax(0,1fr) auto}.att .tag{grid-column:1/-1;justify-self:start}}
+.tag{font-size:10px;font-weight:600;letter-spacing:.06em;text-transform:uppercase;padding:4px 8px;border-radius:6px;text-align:center;white-space:nowrap}
+.t-crit{background:#fbd9ca;color:#a8401f}.t-prog{background:#fff1d6;color:#9a5b00}.t-ready{background:#d9efe6;color:#00603d}.t-desnag{background:#e5e7f6;color:#454b8f}.t-rep{background:#e7f1d9;color:#4d6b14}.t-new{background:#eceef0;color:#555}
+.pill{display:inline-block;font-size:12px;font-weight:600;padding:3px 9px;border-radius:999px;white-space:nowrap}
+.p-gr{background:#d9efe6;color:#00603d}.p-gy{background:#eceef0;color:#555}.p-lv{background:#e5e7f6;color:#454b8f}.p-st{background:#fbd9ca;color:#a8401f}
+.mkt{background:var(--gd);color:#fff;border:0}.mkt h3{color:#fff}
+.mkt .m{display:grid;grid-template-columns:1fr 1fr;gap:14px 10px}.mkt b{display:block;font-size:24px;line-height:1.1}.mkt span{font-size:12px;color:#bfe3d3}.mkt .ok b{color:#b9e46a}
+.srow{display:grid;grid-template-columns:minmax(0,1.2fr) minmax(0,1.3fr) auto;gap:8px 18px;align-items:center;padding:12px 0;border-top:1px solid var(--line);text-decoration:none;color:inherit}
+.srow:first-of-type{border-top:0}.srow:hover{background:var(--panel)}
+.sl b{display:block;font-size:14px}.sp{display:grid;gap:5px}
+.pbar{height:8px;background:var(--line);border-radius:4px;overflow:hidden}.pbar i{display:block;height:100%;background:var(--med);border-radius:4px}.pbar i.dn{background:var(--g)}
+.sr{display:grid;justify-items:end;gap:3px;text-align:right}.pc{font-size:20px;line-height:1}
+@media(max-width:620px){.srow{grid-template-columns:minmax(0,1fr) auto}.sp{grid-column:1/-1;grid-row:2}}
+.inl{display:flex;gap:8px}.inl input{flex:1}
+table{width:100%;border-collapse:collapse;font-size:14px}
+th{font-size:12px;color:var(--mut);text-align:left;padding:8px 10px 8px 0;border-bottom:1px solid var(--line);white-space:nowrap}
+td{padding:11px 10px 11px 0;border-bottom:1px solid var(--line);vertical-align:middle}
+tr:last-child td{border-bottom:0}
+td a.u{font-weight:600;text-decoration:none}
+td .code{font-size:14px}
+@media(max-width:600px){table{font-size:13px}.stack thead{display:none}.stack tr{display:grid;padding-block:10px;border-bottom:1px solid var(--line)}.stack td{display:flow-root;border:0;padding:3px 0;padding-inline-start:8em;text-align:start}.stack td::before{content:attr(data-l);float:inline-start;width:7.5em;margin-inline-start:-8em;color:var(--mut);font-size:12px}.stack td:empty{display:none}}
+.chips{display:flex;flex-wrap:wrap;gap:8px;margin:0 0 14px}
+.chip{min-height:38px;padding:0 14px;border-radius:999px;border:1px solid var(--line);background:var(--card);cursor:pointer;font-size:14px}
+.chip[aria-pressed=true]{background:var(--g);color:#fff;border-color:var(--g);font-weight:600}
+.note{font-size:12px;color:var(--mut);margin:10px 0 0}
+.empty{color:var(--mut);padding:18px 0}
+.back{background:none;border:0;color:var(--gt);font-weight:600;cursor:pointer;min-height:40px;padding:0;margin-bottom:4px}
+.tabs{display:flex;gap:4px;border-bottom:1px solid var(--line);margin:0 0 16px;overflow-x:auto}
+.tabs button{background:none;border:0;border-bottom:3px solid transparent;padding:10px 12px;font-weight:600;color:var(--mut);cursor:pointer;min-height:44px;white-space:nowrap}
+.tabs button[aria-selected=true]{color:var(--gt);border-color:var(--g)}
+.code{font-weight:700;letter-spacing:.06em;color:var(--gt)}
+.codebox{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:6px 14px;text-align:center}.codebox span{display:block;font-size:11px;color:var(--mut)}.codebox b{font-size:22px;letter-spacing:.12em;color:var(--gt)}
+.Critical{--c:var(--crit)}.Medium{--c:var(--med)}.Minor{--c:var(--min)}.Compliant{--c:var(--g)}
+.dots{display:flex;gap:5px;font-size:12px;font-weight:600;flex-wrap:wrap}.dots i{font-style:normal;padding:2px 8px;border-radius:999px;color:#fff;background:var(--c)}
+.zl{display:grid}
+.z{display:grid;grid-template-columns:auto minmax(0,1fr) auto auto;gap:14px;align-items:center;padding:12px 4px;border:0;border-top:1px solid var(--line);cursor:pointer;background:none;text-align:left;width:100%}
+.z:first-child{border-top:0}.z:hover{background:var(--panel)}
+.z b{color:var(--gt)}.z .go{color:var(--mut);font-size:18px}
+.badge{width:32px;height:36px;background:var(--g);color:#fff;font-weight:600;display:grid;place-items:center;clip-path:polygon(0 0,100% 0,100% 72%,50% 100%,0 72%);padding-bottom:6px;font-size:15px;flex:none}
+.defs{display:grid;grid-template-columns:repeat(auto-fill,minmax(176px,1fr));gap:14px}
+.d{border:1px solid var(--line);border-radius:8px;overflow:hidden;display:flex;flex-direction:column;background:var(--card)}
+.tg2{color:#fff;font-size:11px;font-weight:600;text-align:center;padding:4px;letter-spacing:.05em;background:var(--c)}
+.d .ph{aspect-ratio:176/167;background:#dedede center/cover;position:relative}
+.d .ph em{position:absolute;right:6px;bottom:6px;background:#000b;color:#fff;font-style:normal;font-size:12px;padding:2px 7px;border-radius:4px}
+.d .cap{padding:10px 10px 4px;text-align:center;font-size:13px;font-weight:600;flex:1}
+.d .by{text-align:center;font-size:12px;color:var(--mut);padding:0 8px 8px}
+.d .ft{display:flex;justify-content:center;padding:0 8px 10px}.d .ft button{min-height:34px;font-size:13px;padding:0 12px}
+.tiles{display:grid;grid-template-columns:repeat(auto-fill,minmax(112px,1fr));gap:10px}
+.tile{position:relative;aspect-ratio:1;border-radius:10px;overflow:hidden;border:0;padding:0;cursor:pointer;background:#dedede center/cover;box-shadow:inset 0 0 0 1px var(--line)}
+.tile .bar{position:absolute;left:0;right:0;bottom:0;background:var(--c);color:#fff;font-size:10px;font-weight:600;letter-spacing:.05em;padding:3px 6px;display:flex;justify-content:space-between;text-transform:uppercase}
+.tile.pend{box-shadow:inset 0 0 0 3px var(--med)}.tile.pend .bar{background:#1a1a1acc}
+.tile .tx{position:absolute;left:0;right:0;top:0;padding:5px 6px;font-size:11px;line-height:1.25;color:#fff;background:linear-gradient(#000a,#0000);text-align:left;font-weight:600;max-height:50%;overflow:hidden}
+.tile.np{display:grid;place-items:center;background:var(--panel);color:var(--mut);font-size:12px}
+.tile:focus-visible{outline:3px solid var(--g)}
+.drop{border:2px dashed var(--line);border-radius:12px;padding:18px;text-align:center;margin:0 0 16px;background:var(--card)}
+.drop.on{border-color:var(--g);background:#d9efe633}
+.sevbtn{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;margin:0 0 14px}
+@media(max-width:480px){.sevbtn{grid-template-columns:repeat(2,minmax(0,1fr))}}
+.sevbtn button{min-height:52px;border-radius:10px;border:2px solid var(--c);background:var(--card);color:var(--ink);font-weight:600;cursor:pointer}
+.sevbtn button[aria-pressed=true]{background:var(--c);color:#fff}
+.big{display:block;max-width:100%;max-height:38vh;margin:0 auto 14px;border-radius:10px}
+.prog{height:6px;background:var(--line);border-radius:3px;overflow:hidden;margin:10px 0 0}.prog i{display:block;height:100%;background:var(--g);width:0}
+.ze{list-style:none;margin:0;padding:0;display:grid;gap:6px}
+.zr{display:grid;grid-template-columns:28px 26px minmax(0,1fr) 36px 36px 36px;align-items:center;gap:4px;background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:4px 6px;min-height:46px}
+.zr.drag{box-shadow:0 8px 24px #0003;border-color:var(--g);background:var(--card);position:relative;z-index:2}
+.hdl{cursor:grab;touch-action:none;font-size:20px;color:var(--mut);text-align:center;user-select:none;padding:8px 0}
+.zi{font-size:12px;font-weight:600;color:var(--gt);text-align:center}.zn{font-weight:600;font-size:14px}
+.zb{min-height:36px;border:0;background:none;font-size:16px;cursor:pointer;border-radius:8px;color:var(--ink);display:grid;place-items:center}.zb:disabled{opacity:.25}.zx{color:var(--crit);font-size:20px}
+.sug{display:flex;flex-wrap:wrap;gap:6px;margin:10px 0 0;align-items:center}.chip.sm2{min-height:34px;font-size:13px;padding:0 10px}
+.meta{display:grid;grid-template-columns:repeat(auto-fill,minmax(170px,1fr));gap:12px 20px;font-size:14px}.meta b{display:block;font-size:13px}
+.ilist{display:grid;gap:10px}
+.it{display:grid;grid-template-columns:7em minmax(0,1fr) auto;gap:6px 16px;padding:12px 14px;border-radius:10px;background:var(--card);border:1px solid var(--line);cursor:pointer;text-align:left;width:100%}
+.it .t{font-weight:600}.it>.pill{align-self:start;justify-self:end}.it .s{font-size:13px;color:var(--mut)}
+</style>
+<div class="shell">
+<aside id="side">
+ <div class="logo"><img src="tpl/logo.png" alt="snaggit"><span>AI</span></div>
+ <a href="#dashboard" data-r="dashboard">Dashboard</a>
+ <a href="#inspections" data-r="inspections">Inspections <i id="n-act"></i></a>
+ <a href="#reports" data-r="reports">Reports <i id="n-rep"></i></a>
+ <a href="#inspectors" data-r="inspectors">Inspectors</a>
+ <button class="me" id="me"><b id="me-n">—</b><span>Signed in as inspector · change</span></button>
+</aside>
+<main id="main"><p class="mut">Loading inspections…</p></main>
+<nav id="tabs" aria-label="Sections">
+ <a href="#dashboard" data-r="dashboard"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="7" height="9" rx="1.5"/><rect x="14" y="3" width="7" height="5" rx="1.5"/><rect x="14" y="12" width="7" height="9" rx="1.5"/><rect x="3" y="16" width="7" height="5" rx="1.5"/></svg>Dashboard</a>
+ <a href="#inspections" data-r="inspections"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 6h13M8 12h13M8 18h13"/><circle cx="4" cy="6" r="1"/><circle cx="4" cy="12" r="1"/><circle cx="4" cy="18" r="1"/></svg>Inspections<i id="t-act"></i></a>
+ <a href="#reports" data-r="reports"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 2h9l5 5v15H6z"/><path d="M14 2v6h6M9 13h8M9 17h8"/></svg>Reports</a>
+ <a href="#inspectors" data-r="inspectors"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="9" cy="8" r="4"/><path d="M2 21c0-4 3-6 7-6s7 2 7 6"/><path d="M16 4a4 4 0 0 1 0 8M22 21c0-3-2-5-4-6"/></svg>Team</a>
+</nav>
+</div>
+
+<style>
+#sh{position:fixed;inset:0;background:#0009;display:none;align-items:flex-end;justify-content:center;z-index:9}
+#sh.on{display:flex}
+#shb{background:var(--card);width:min(660px,100%);max-height:92vh;overflow:auto;border-radius:16px 16px 0 0;padding:22px 18px 28px;border-top:6px solid var(--g)}
+#shb h3{font-size:22px;margin-bottom:14px;color:var(--gt)}
+#shb h4{margin:6px 0 10px;color:var(--gt);font-size:15px}
+#shb label{display:grid;gap:4px;font-size:14px;font-weight:600;margin-bottom:12px}
+.g2{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:0 12px}
+@media(max-width:480px){.g2{grid-template-columns:minmax(0,1fr)}}
+.row{display:flex;flex-wrap:wrap;gap:8px;margin-top:8px}
+.ichips .chip[aria-pressed=true].Critical,.ichips .chip[aria-pressed=true].Medium,.ichips .chip[aria-pressed=true].Minor{background:var(--c);border-color:var(--c)}
+.phs{display:grid;grid-template-columns:repeat(auto-fill,minmax(86px,1fr));gap:8px;margin:0 0 10px}
+.phs div{aspect-ratio:1;background:var(--line) center/cover;border-radius:6px;position:relative}
+.phs button{position:absolute;top:4px;right:4px;width:28px;height:28px;border-radius:50%;border:0;background:#000c;color:#fff;cursor:pointer}
+.isteps{display:grid;gap:8px;margin:8px 0 16px}
+.isteps div{display:flex;gap:10px;align-items:center}.isteps i{width:12px;height:12px;border-radius:50%;background:var(--line)}
+.isteps .ok i{background:var(--g)}.isteps .run i{background:var(--med);animation:p 1s infinite alternate}
+@keyframes p{to{opacity:.3}}
+#toast{position:fixed;left:50%;bottom:20px;transform:translateX(-50%);background:var(--ink);color:var(--bg);padding:12px 16px;border-radius:10px;font-weight:600;display:none;z-index:10;max-width:90vw;font-size:14px}
+</style>
+<style>
+button,a,label{touch-action:manipulation;-webkit-tap-highlight-color:transparent}
+#tabs,.mbar{display:none}
+@media(max-width:700px){
+ body{font-size:15px}
+ .shell{grid-template-columns:minmax(0,1fr);grid-template-rows:auto 1fr}aside{align-self:start}
+ aside{position:sticky;top:0;z-index:6;height:auto;flex-direction:row;align-items:center;padding:max(10px,env(safe-area-inset-top)) 14px 10px;gap:8px}
+ aside a{display:none}aside .logo{padding:0;flex:none}
+ aside .me{margin:0 0 0 auto;padding:6px 12px;border-radius:999px;flex:none;max-width:55%}aside .me span{display:none}aside .me b{font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+ main{padding:16px 14px calc(150px + env(safe-area-inset-bottom))}
+ #tabs{display:grid;grid-template-columns:repeat(4,1fr);position:fixed;left:0;right:0;bottom:0;z-index:7;background:var(--card);border-top:1px solid var(--line);padding:4px 4px env(safe-area-inset-bottom)}
+ #tabs a{display:grid;justify-items:center;gap:2px;padding:6px 2px;min-height:54px;font-size:11px;font-weight:600;color:var(--mut);text-decoration:none;position:relative}
+ #tabs svg{width:22px;height:22px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+ #tabs a[aria-current=page]{color:var(--gt)}
+ #tabs i{position:absolute;top:2px;left:calc(50% + 6px);font-style:normal;font-size:10px;background:var(--med);color:#fff;border-radius:999px;padding:0 6px;line-height:16px}
+ #tabs i:empty{display:none}
+ .mbar{display:flex;gap:8px;position:fixed;left:0;right:0;bottom:calc(66px + env(safe-area-inset-bottom));z-index:6;padding:10px 14px;background:linear-gradient(#f3f5f400,var(--bg) 30%)}
+ .mbar>*{flex:1;min-height:52px;font-size:16px;border-radius:12px}
+ .dk{display:none!important}
+ .hd{margin-bottom:14px;align-items:stretch}.hd h1{font-size:24px}
+ .hd .r{width:100%}.hd .r>*{flex:1}#q{width:100%;max-width:none}#qr{width:100%;top:48px}
+ .kpis{gap:8px;margin-bottom:12px}.kpi{padding:10px 12px}.kpi b{font-size:24px}.kpi .l{font-size:12px}
+ .kpis.sv{grid-template-columns:repeat(4,minmax(0,1fr))}.kpis.sv .kpi{padding:8px 8px 8px 10px;border-left-width:4px}.kpis.sv .kpi b{font-size:20px}.kpis.sv .kpi .l{font-size:11px}
+ .card{padding:14px;border-radius:14px}
+ .grid2{gap:12px;margin-bottom:12px}
+ .codebox b{font-size:18px}
+ .tiles{grid-template-columns:repeat(3,minmax(0,1fr));gap:6px}.tile{border-radius:8px}.tile .tx{font-size:10px}
+ .drop{padding:0;margin-bottom:12px;border:0;background:none}.drop label.btn,.drop .note{display:none}.drop .btn3{width:100%}
+ .tabs button{flex:1}
+ #shb{max-height:94vh;border-radius:18px 18px 0 0;padding:18px 14px calc(16px + env(safe-area-inset-bottom))}
+ .big{max-height:30vh}
+ .sevbtn button{min-height:56px;font-size:16px}
+ .sk{position:sticky;bottom:calc(-16px - env(safe-area-inset-bottom));background:var(--card);padding:10px 0 calc(6px + env(safe-area-inset-bottom));margin:0 -2px}
+ .sk .btn{flex:1 1 100%;min-height:54px!important;font-size:16px}.sk .btn3{flex:1}
+ #toast{bottom:calc(140px + env(safe-area-inset-bottom))}
+ .back{min-height:44px}
+}
+</style>
+<div id="sh" role="dialog" aria-modal="true"><div id="shb"></div></div>
+<div id="toast" role="status"></div>
+
+<script>
+{
+const $=s=>document.querySelector(s);
+const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const ls={get(k){try{return localStorage.getItem(k)}catch(e){return null}},set(k,v){try{localStorage.setItem(k,v);return true}catch(e){return false}}};
+const MON=['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];const MONL=['January','February','March','April','May','June','July','August','September','October','November','December'];
+const isoToday=()=>{const d=new Date();return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0')};
+const fmtDate=s=>{const m=/^(\d{4})-(\d\d)-(\d\d)$/.exec(s||'');return m?`${m[3]}.${m[2]}.${m[1]}`:(s||'')};
+const fD=s=>{const m=/^(\d{4})-(\d\d)-(\d\d)$/.exec(s||'');return m?(+m[3])+' '+MON[m[2]-1]+' '+m[1]:(s||'—')};
+const dur=ms=>{const m=Math.max(0,Math.round(ms/6e4));return m<60?m+'m':m<1440?Math.floor(m/60)+'h'+(m%60?' '+(m%60)+'m':''):Math.floor(m/1440)+'d'};
+const ago=ts=>ts?dur(Date.now()-ts)+' ago':'—';
+const thisMonth=ts=>{const d=new Date(ts),n=new Date();return d.getMonth()===n.getMonth()&&d.getFullYear()===n.getFullYear()};
+const clean=(s,n=1000)=>String(s??'').replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g,'').trim().slice(0,n);
+const uid=()=>(crypto.randomUUID?crypto.randomUUID():Date.now().toString(36)+Math.random().toString(36).slice(2)).replace(/-/g,'').slice(0,16);
+function toast(m){const t=$('#toast');t.textContent=m;t.style.display='block';clearTimeout(toast.t);toast.t=setTimeout(()=>t.style.display='none',3800)}
+
+const META=[['date','Date of inspection','General'],['unit','Unit number','General'],['project','Project name','General'],['ptype','Property type','General'],['inspector','Inspector name','General'],['address','Address','General'],
+ ['client','Client name','Client'],['reason','Reason for inspection','Client'],['email','Client email','Client'],
+ ['area','Total area','Property'],['furnished','Furnished','Property'],['floor','Floor number','Property'],['year','Year built','Property'],['rooms','Number of rooms','Property'],['developer','Developer','Property']];
+const GROUPS={General:'General information',Client:'Client information',Property:'Property description'};
+const SEV=['Critical','Medium','Minor','Compliant'];
+const isDef=d=>d.sev==='Critical'||d.sev==='Medium'||d.sev==='Minor';
+const pending=d=>!SEV.includes(d.sev);
+const CATS=['Walls & Ceilings','Flooring','Doors','Windows & Glazing','Joinery & Cabinets','Paintwork','Tiling','Sanitaryware','Electrical','Plumbing','HVAC','Ironmongery','Balcony & Terrace','Waterproofing','Sealants & Grout','Kitchen Appliances','Cleaning','External Works'];
+const PRESETS={'Studio':['Entrance','Living / Bedroom','Kitchen','Bathroom','Balcony','Electrical','HVAC','Plumbing','Wall Moisture'],'1BR':['Entrance','Bathroom','Washing Machine Space','Kitchen','Living Area','Bedroom','Balcony','Electrical','HVAC','Plumbing','Wall Moisture'],'2BR':['Entrance','Living Area','Kitchen','Master Bedroom','Master Bathroom','Bedroom 2','Bathroom 2','Guest WC','Balcony','Electrical','HVAC','Plumbing','Wall Moisture'],'Villa':['Entrance','Majlis','Living Area','Dining','Kitchen','Maid’s Room','Laundry','Guest WC','Master Bedroom','Master Bathroom','Bedroom 2','Bathroom 2','Bedroom 3','Bathroom 3','Roof Terrace','Garden','Parking','External Facade','Electrical','HVAC','Plumbing','Wall Moisture']};
+const TR={а:'a',б:'b',в:'v',г:'g',д:'d',е:'e',ё:'e',ж:'zh',з:'z',и:'i',й:'y',к:'k',л:'l',м:'m',н:'n',о:'o',п:'p',р:'r',с:'s',т:'t',у:'u',ф:'f',х:'kh',ц:'ts',ч:'ch',ш:'sh',щ:'sch',ъ:'',ы:'y',ь:'',э:'e',ю:'yu',я:'ya'};
+const pdfs=s=>clean(s,4000).replace(/[‘’‚′]/g,"'").replace(/[“”„″]/g,'"').replace(/[–—−]/g,'-').replace(/…/g,'...').replace(/ /g,' ')
+ .replace(/[а-яё]/gi,c=>{const t=TR[c.toLowerCase()]??'';return c===c.toLowerCase()?t:t.charAt(0).toUpperCase()+t.slice(1)}).replace(/[^\n\x20-\x7e -ſ]/g,'?');
+const normD=d=>(d.sev==='Major'?{...d,sev:'Medium'}:SEV.includes(d.sev)||!d.sev?{...d,sev:d.sev||''}:{...d,sev:'Minor'});
+const normI=i=>{const m={...i.meta};m.address??=m.community;m.reason??=m.handover;m.rooms??=m.beds;return{...i,meta:m}};
+
+const S={insp:{},def:{},time:{}};
+// ---- active time: every inspector action opens a 10 s window; overlapping windows merge, idle time is not counted ----
+const IDLE=10000;
+const hname=s=>{let h=5381;for(const c of s)h=(h*33+c.codePointAt(0))>>>0;return h.toString(36)};
+const dayKey=ts=>{const d=new Date(ts);return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0')};
+const tTot=t=>t.ms+(t.last?Math.min(Date.now()-t.last,IDLE):0);
+const inspTime=id=>Object.values(S.time).filter(t=>t.insp===id).reduce((s,t)=>s+tTot(t),0);
+const fmtT=ms=>{const m=Math.round(ms/6e4);return ms<6e4?(ms?'<1m':'0m'):m<60?m+'m':Math.floor(m/60)+'h'+(m%60?' '+(m%60)+'m':'')};
+let tTimer=null;const tDirty=new Set();
+function _old_tick(i){if(!i||i.status!=='active'||!st.me)return;const id=i.id+'-'+hname(st.me);const now=Date.now();
+ const t=S.time[id]||(S.time[id]={id,insp:i.id,name:st.me,ms:0,last:0,days:{}});
+ if(t.last){const d=Math.min(now-t.last,IDLE);t.ms+=d;const k=dayKey(t.last);t.days[k]=(t.days[k]||0)+d}
+ t.last=now;tDirty.add(id);if(!tTimer)tTimer=setTimeout(flushT,4000)}
+async function flushT(){tTimer=null;const ids=[...tDirty];tDirty.clear();if(!db){saveLocal();return}for(const id of ids){try{await db.doc('time/'+id).set(S.time[id])}catch(e){}}}
+const st={route:'dashboard',arg:null,arg2:null,me:ls.get('snag_me')||'',ready:false,filter:'active',tab:'zones'};
+let db=null,unsubDef=null,watching=null;
+function _old_saveLocal(){if(db)return;if(!ls.set('snag_local',JSON.stringify(S)))toast('Local storage is full: photos will not survive a reload')}
+async function _old_put(col,o){S[col][o.id]=o;render();if(db){try{await db.doc(col+'/'+o.id).set(o)}catch(e){toast('Not saved: '+(e.message||e.code||'error'))}}else saveLocal()}
+async function _old_del(col,id){delete S[col][id];render();if(db){try{await db.doc(col+'/'+id).delete()}catch(e){toast('Not deleted: '+(e.message||'error'))}}else saveLocal()}
+const defsOf=id=>Object.values(S.def).filter(d=>d.insp===id);
+function ordered(insp){const ds=defsOf(insp.id);let n=0;return insp.zones.map((z,i)=>({z,i:i+1,defs:ds.filter(d=>d.zone===z.id).sort((a,b)=>a.ts-b.ts).map(d=>({...d,no:++n}))}))}
+const sevCount=ds=>SEV.reduce((o,s)=>(o[s]=ds.filter(d=>d.sev===s).length,o),{});
+function newCode(){const A='ABCDEFGHJKLMNPQRSTUVWXYZ23456789';let c;do{c=Array.from({length:6},()=>A[Math.floor(Math.random()*A.length)]).join('')}while(Object.values(S.insp).some(i=>i.code===c));return c}
+// cached counters on the inspection doc feed the dashboard without loading every defect
+// parallel-safe save: every inspector writes only the fields they changed (field update, not whole-document set)
+async function _old_touch(insp,keys=[]){const ds=defsOf(insp.id);insp.updated=Date.now();insp.n=ds.filter(isDef).length;insp.c=sevCount(ds);insp.zf=insp.zones.filter(z=>{const zd=ds.filter(d=>d.zone===z.id);return zd.length&&!zd.some(pending)}).length;insp.u=ds.filter(pending).length;insp.ph=ds.reduce((s,d)=>s+(d.photos||[]).length,0);
+ if(insp.status==='complete'&&!insp.doneAt){insp.doneAt=Date.now();keys=[...keys,'doneAt']}
+ S.insp[insp.id]=insp;render();if(!db){saveLocal();return}
+ const ref=db.doc('insp/'+insp.id);
+ if(keys.includes('members')){try{const s=await ref.get();if(s.exists){const cur=s.data().members||[];insp.members=[...new Set([...cur,...insp.members])]}}catch(e){}}
+ const f={updated:insp.updated};const counters=watching===insp.id;if(counters)Object.assign(f,{n:insp.n,c:insp.c,zf:insp.zf,u:insp.u,ph:insp.ph});
+ for(const k of keys)f[k]=insp[k]??null;
+ try{await ref.update(f)}catch(e){try{await ref.set(insp)}catch(e2){toast('Not saved: '+(e2.message||'error'))}}}
+function _old_watchDefs(id){if(!db||watching===id)return;watching=id;if(unsubDef)unsubDef();unsubDef=db.collection('def').where('insp','==',id).onSnapshot(s=>{for(const k in S.def)if(S.def[k].insp===id)delete S.def[k];s.docs.forEach(d=>{const v=normD(d.data());S.def[v.id]=v});render()},e=>toast('Sync: '+(e.message||'error')))}
+const inspByCode=c=>Object.values(S.insp).find(i=>i.code===c);
+function openInsp(id){location.hash='insp-'+id}
+const cnt=i=>i.c||{Critical:0,Medium:0,Minor:0,Compliant:0};
+
+function sheet(html){$('#shb').innerHTML=html;$('#sh').classList.add('on');const f=$('#shb').querySelector('input,textarea,select,button');f&&f.focus()}
+function close(){$('#sh').classList.remove('on');$('#shb').innerHTML=''}
+$('#sh').addEventListener('click',e=>{if(e.target.id==='sh')close()});
+document.addEventListener('keydown',e=>{if(e.key==='Escape'&&$('#sh').classList.contains('on'))close()});
+function ask(t,txt,ok='Yes',danger){return new Promise(r=>{sheet(`<h3>${esc(t)}</h3><p>${esc(txt)}</p><div class="row"><button class="btn" id="y" ${danger?'style="background:var(--crit)"':''}>${esc(ok)}</button><button class="btn3" id="n">Cancel</button></div>`);$('#y').onclick=()=>{close();r(true)};$('#n').onclick=()=>{close();r(false)}})}
+function needMe(){return new Promise(r=>{if(st.me)return r(st.me);sheet(`<h3>What is your name?</h3><label>Inspector name<input id="mn" autocomplete="name"></label><div class="row"><button class="btn" id="ms">Continue</button></div>`);$('#ms').onclick=()=>{const v=clean($('#mn').value,60);if(!v)return;st.me=v;ls.set('snag_me',v);close();render();r(v)}})}
+function joinSheet(){sheet(`<h3>Join an inspection</h3><p class="mut">Enter the 6-character code from the lead inspector.</p><label>Code<input id="jc" maxlength="6" autocapitalize="characters" style="text-transform:uppercase;letter-spacing:.2em;font-weight:700"></label><div class="row"><button class="btn" id="jg">Join</button><button class="btn3" id="jx">Cancel</button></div>`);$('#jx').onclick=close;
+ $('#jg').onclick=async()=>{const c=clean($('#jc').value,6).toUpperCase();const i=inspByCode(c);if(!i){toast('Code not found');return}if(i.status!=='active'){toast('This inspection is already complete');return}const me=await needMe();if(!i.members.includes(me)){i.members=[...i.members,me];await touch(i,['members'])}close();openInsp(i.id);toast('Joined '+c)}}
+function zoneSheet(insp,z){sheet(`<h3>${z?'Rename zone':'New zone'}</h3><label>Name<input id="zn" value="${esc(z?z.name:'')}"></label><div class="row"><button class="btn" id="zs">Save</button>${z?'<button class="btn3" id="zd">Delete zone</button>':''}<button class="btn3" id="zx">Cancel</button></div>`);$('#zx').onclick=close;
+ $('#zs').onclick=async()=>{const n=clean($('#zn').value,80);if(!n)return;if(z)z.name=n;else insp.zones=[...insp.zones,{id:uid(),name:n}];close();await touch(insp,['zones'])};
+ if(z)$('#zd').onclick=async()=>{const k=defsOf(insp.id).filter(d=>d.zone===z.id);close();if(!await ask('Delete "'+z.name+'"?',k.length?`Its ${k.length} items will be deleted too. Numbering is recalculated.`:'Zone numbering is recalculated.','Delete',true))return;insp.zones=insp.zones.filter(x=>x.id!==z.id);for(const d of k)await del('def',d.id);await touch(insp,['zones']);location.hash='insp-'+insp.id}}
+function compress(file,max=1100,q=.8){return new Promise((res,rej)=>{const img=new Image();const u=URL.createObjectURL(file);img.onload=()=>{const k=Math.min(1,max/Math.max(img.width,img.height));const w=Math.round(img.width*k),h=Math.round(img.height*k);const c=document.createElement('canvas');c.width=w;c.height=h;c.getContext('2d').drawImage(img,0,0,w,h);URL.revokeObjectURL(u);res({d:c.toDataURL('image/jpeg',q),w,h})};img.onerror=()=>{URL.revokeObjectURL(u);rej(new Error('not an image'))};img.src=u})}
+function defectSheet(insp,zone,ex){const f={photos:ex?[...ex.photos||[]]:[],sev:ex?ex.sev:'Minor'};
+ sheet(`<h3>${ex?'Item #'+ex.no:'New item'}</h3><p class="mut" style="margin:-8px 0 12px">${esc(zone.name)}</p><div class="phs" id="phs"></div>
+ <label class="btn2" style="display:inline-flex;margin-bottom:14px">+ Photos<input type="file" accept="image/*" multiple hidden id="pf"></label>
+ <div style="font-size:14px;font-weight:600;margin-bottom:4px">Status</div><div class="chips ichips">${SEV.map(s=>`<button class="chip ${s}" data-s="${s}" aria-pressed="${s===f.sev}">${s}</button>`).join('')}</div>
+ <label>Category<select id="dc">${CATS.map(c=>`<option ${ex&&ex.cat===c?'selected':''}>${esc(c)}</option>`).join('')}</select></label>
+ <label>Description (any language — AI writes the short English caption)<textarea id="dd">${esc(ex?ex.desc:'')}</textarea></label>
+ <div class="row"><button class="btn" id="dsv">Save</button>${ex?'<button class="btn3" id="ddl">Delete</button>':''}<button class="btn3" id="dcx">Cancel</button></div>`);
+ const drawPh=()=>{$('#phs').innerHTML=f.photos.map((p,i)=>`<div style="background-image:url(${p.d})"><button data-i="${i}" aria-label="Remove photo">×</button></div>`).join('');$('#phs').querySelectorAll('button').forEach(b=>b.onclick=()=>{f.photos.splice(+b.dataset.i,1);drawPh()})};drawPh();
+ $('#pf').onchange=async e=>{const fs=[...e.target.files];if(f.photos.length+fs.length>4)toast('Up to 4 photos per item');for(const x of fs.slice(0,4-f.photos.length)){try{f.photos.push(await compress(x))}catch(er){toast('Skipped: '+er.message)}}drawPh();e.target.value=''};
+ $('#shb').querySelectorAll('[data-s]').forEach(b=>b.onclick=()=>{f.sev=b.dataset.s;$('#shb').querySelectorAll('[data-s]').forEach(x=>x.setAttribute('aria-pressed',x===b))});
+ $('#dcx').onclick=close;
+ if(ex)$('#ddl').onclick=async()=>{close();if(await ask('Delete item #'+ex.no+'?','This cannot be undone.','Delete',true)){await del('def',ex.id);await touch(insp)}};
+ $('#dsv').onclick=async()=>{const desc=clean($('#dd').value);if(!desc&&!f.photos.length){toast('Add a photo or a description');return}const sev=SEV.includes(f.sev)?f.sev:'Minor';const cat=CATS.includes($('#dc').value)?$('#dc').value:CATS[0];
+  const o={id:ex?ex.id:uid(),insp:insp.id,zone:zone.id,sev,desc,cat,photos:f.photos,by:st.me||'',ts:ex?ex.ts:Date.now()};close();await put('def',o);await touch(insp);toast(ex?'Item updated':'Item added')}}
+
+// ---------- PDF report ----------
+const ASSET={};
+async function loadAssets(){
+ if(!window.jspdf)await new Promise((r,j)=>{const s=document.createElement('script');s.src='https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js';s.onload=r;s.onerror=()=>j(new Error('PDF library did not load'));document.head.appendChild(s)});
+ if(ASSET.ok)return;const b64=buf=>{const u=new Uint8Array(buf);let s='';for(let i=0;i<u.length;i+=0x8000)s+=String.fromCharCode.apply(null,u.subarray(i,i+0x8000));return btoa(s)};
+ const get=async p=>{const r=await fetch(p);if(!r.ok)throw new Error('Template file missing: '+p);return r.arrayBuffer()};
+ await Promise.all(['cover','info','summary','zone','conclusion','thanks'].map(async n=>{ASSET[n]='data:image/jpeg;base64,'+b64(await get('tpl/'+n+'.jpg'))}));
+ await Promise.all([['light','Lexend_300Light'],['normal','Lexend_400Regular'],['bold','Lexend_600SemiBold']].map(async([k,f])=>{ASSET['f_'+k]=b64(await get('fonts/'+f+'.ttf'))}));ASSET.ok=true}
+function cardImg(p){return new Promise(r=>{const img=new Image();img.onload=()=>{const W=616,H=584,c=document.createElement('canvas');c.width=W;c.height=H;const k=Math.max(W/img.width,H/img.height);const w=img.width*k,h=img.height*k;c.getContext('2d').drawImage(img,(W-w)/2,(H-h)/2,w,h);r(c.toDataURL('image/jpeg',.85))};img.onerror=()=>r(null);img.src=p.d})}
+function prog(stage,extra=''){const L=['AI is writing the report text','Building the branded PDF','Done'];sheet(`<h3>Report</h3><div class="isteps">${L.map((l,k)=>`<div class="${k<stage?'ok':k===stage?'run':''}"><i></i>${l}</div>`).join('')}</div>${extra}`)}
+async function narrative(i,oz){const ds=oz.flatMap(z=>z.defs);const c=sevCount(ds);const nd=ds.filter(isDef).length;const u=`Unit ${i.meta.unit} at ${i.meta.project}`;
+ const fb={source:'template',summary:`${u} was inspected for ${(i.meta.reason||'handover').toLowerCase()} across ${i.zones.length} zones. A total of ${nd} defects were identified: ${c.Critical} critical, ${c.Medium} medium and ${c.Minor} minor. Remedial action is recommended prior to formal handover acceptance.`,
+  general:`The inspection of ${u} covered ${i.zones.length} zones and recorded ${nd} defects alongside ${c.Compliant} compliant observations. Overall, the unit requires targeted remediation before it can be considered handover-ready.`,
+  urgent:c.Critical+c.Medium?`${c.Critical} critical and ${c.Medium} medium items require prompt rectification by the developer before handover acceptance.`:'No urgent items were identified during this inspection.',zones:{},defects:{}};
+ oz.forEach(z=>{const k=sevCount(z.defs);const n=z.defs.length-k.Compliant;fb.zones[z.z.id]=n||k.Compliant?`The ${z.z.name} presents ${n} defect${n===1?'':'s'}${k.Compliant?` and ${k.Compliant} compliant item${k.Compliant===1?'':'s'}`:''}. ${n?'These items should be addressed prior to handover acceptance.':'The area is in satisfactory condition.'}`:`No defects were recorded in the ${z.z.name}.`});
+ try{const sample=window.claude&&window.claude.use?await window.claude.use('sample'):null;if(!sample)return fb;
+  const data={meta:i.meta,kind:i.kind,zones:oz.map(z=>({id:z.z.id,name:z.z.name,items:z.defs.map(d=>({id:d.id,status:d.sev,cat:d.cat,desc:d.desc}))}))};
+  const v=await sample.json(`You write the text of a Snaggit (Dubai) property snagging inspection report. Inspectors may write in Russian; all output is concise professional English with plain ASCII punctuation. Status COMPLIANT means the item was checked and works; others are defects (Critical, Medium, Minor).
+Return ONLY JSON: {"summary": 45-60 words; "general": 55-75 words on general condition and key concerns; "urgent": 40-70 words on items needing prompt action; "zones": {zoneId: 30-55 words}; "defects": {itemId: card caption, 2-7 words, sentence case, no full stop}}
+Inspection data:
+${JSON.stringify(data)}`,{modelTier:'default'});
+  if(v&&typeof v.summary==='string')return{source:'ai',summary:v.summary,general:v.general||fb.general,urgent:v.urgent||fb.urgent,zones:{...fb.zones,...(v.zones||{})},defects:v.defects||{}};
+ }catch(e){toast('AI unavailable — using template text')}return fb}
+const COL={Critical:[229,72,77],Medium:[245,158,0],Minor:[170,191,47],Compliant:[0,126,80]};
+function buildPdf(i,oz,ai,imgs,first,last){const {jsPDF}=window.jspdf;const doc=new jsPDF({unit:'pt',format:'a4',compress:true});const W=595,H=842;
+ [['light','Lexend-Light.ttf'],['normal','Lexend-Regular.ttf'],['bold','Lexend-SemiBold.ttf']].forEach(([k,f])=>{doc.addFileToVFS(f,ASSET['f_'+k]);doc.addFont(f,'Lexend',k)});
+ const T=s=>pdfs(s);const ink=()=>doc.setTextColor(26,26,26);const bg=n=>doc.addImage(ASSET[n],'JPEG',0,0,W,H,n,'FAST');let pg=0;const page=n=>{if(pg++)doc.addPage();bg(n)};
+ const tx=(s,x,top,size,style,o={})=>{doc.setFont('Lexend',style);doc.setFontSize(size);doc.text(s,x,top+size,o)};
+ const para=(s,x,top,size,w,lh,max)=>{doc.setFont('Lexend','normal');doc.setFontSize(size);ink();doc.splitTextToSize(T(s),w).slice(0,max).forEach((t,k)=>doc.text(t,x,top+size+k*lh))};
+ if(first){page('cover');page('info');ink();
+  const P={date:[53,130.5],unit:[312,130.5],project:[52,184],ptype:[312,185],inspector:[53,237.5],address:[312,240],client:[52,427],reason:[312,427],email:[51,503],area:[51,643],furnished:[311,643],floor:[52,698],year:[314,698],rooms:[53,752],developer:[312,752]};
+  Object.entries(P).forEach(([k,[x,y]])=>{let v=i.meta[k];if(!v)return;if(k==='date')v=fmtDate(v);doc.setFont('Lexend','light');doc.setFontSize(13);tx(doc.splitTextToSize(T(v),k==='email'?480:235)[0],x,y,13,'light')});
+  page('summary');const all=oz.flatMap(z=>z.defs);const c=sevCount(all);doc.setTextColor(255);tx(String(all.filter(isDef).length),35,104,20,'bold',{align:'center'});
+  ink();tx(String(c.Critical),176,163.5,12,'bold');tx(String(c.Medium),168,188.5,12,'bold');tx(String(c.Minor),160,214.5,12,'bold');para(ai.summary,343,134,12,226,13,14)}
+ const POS=[[18,133],[210,133],[402,133],[18,432],[210,432],[402,432]];
+ const card=(it,x,y)=>{const col=COL[it.sev]||COL.Minor;doc.setDrawColor(228);doc.setFillColor(255,255,255);doc.setLineWidth(.6);doc.roundedRect(x,y,176,251,5,5,'FD');
+  doc.setFillColor(...col);doc.roundedRect(x,y,176,20,5,5,'F');doc.rect(x,y+10,176,10,'F');doc.setTextColor(255);tx(it.sev.toUpperCase(),x+88,y+7,8,'bold',{align:'center'});
+  doc.setFillColor(222,222,222);doc.rect(x,y+20,176,167,'F');if(it.img){try{doc.addImage(it.img,'JPEG',x,y+20,176,167,undefined,'FAST')}catch(e){}}else{doc.setTextColor(150);tx('No photo',x+88,y+97,9,'normal',{align:'center'})}
+  doc.setDrawColor(228);doc.roundedRect(x,y,176,251,5,5,'S');ink();doc.setFont('Lexend','bold');doc.setFontSize(9);const l=doc.splitTextToSize(T(it.cap),150).slice(0,3);l.forEach((t,k)=>doc.text(t,x+88,y+222.5-(l.length-1)*5.5+k*11,{align:'center'}))};
+ oz.forEach(z=>{const items=z.defs.flatMap(d=>{const cap=ai.defects[d.id]||d.desc||d.cat;const ph=imgs[d.id]||[];return ph.length?ph.map((img,k)=>({sev:d.sev,img,cap:k?cap+' ('+(k+1)+')':cap})):[{sev:d.sev,img:null,cap}]});
+  const pages=Math.max(1,Math.ceil(items.length/6));for(let p=0;p<pages;p++){page('zone');doc.setTextColor(255);tx(String(z.i),39.5,64,16,'bold',{align:'center'});doc.setTextColor(0,126,80);tx(T(z.z.name),70,64,16,'bold');
+   items.slice(p*6,p*6+6).forEach((it,k)=>card(it,...POS[k]));if(p===pages-1)para(ai.zones[z.z.id]||'',24,742,9,520,12,6)}});
+ if(last){page('conclusion');para(ai.general,51,139,13,500,16,9);para(ai.urgent,56,417,13,495,16,9);page('thanks')}return doc}
+async function _old_report(i){if(!defsOf(i.id).length&&!await ask('No items','Build a report with no items?','Build'))return;
+ const oz=ordered(i);prog(0);const ai=await narrative(i,oz);prog(1);
+ try{await loadAssets()}catch(e){prog(1,`<p>${esc(e.message)}</p><div class="row"><button class="btn3" id="cx">Close</button></div>`);$('#cx').onclick=close;return}
+ const imgs={};for(const d of oz.flatMap(z=>z.defs)){imgs[d.id]=(await Promise.all((d.photos||[]).map(cardImg))).filter(Boolean)}
+ const sz=z=>z.defs.reduce((s,d)=>s+(imgs[d.id]||[]).reduce((a,p)=>a+p.length*.75,0),0);
+ const groups=[];let g=[],acc=0;for(const z of oz){const b=sz(z);if(g.length&&acc+b>40e6){groups.push(g);g=[];acc=0}g.push(z);acc+=b}groups.push(g);
+ const files=[];const base=pdfs(`Report_${i.meta.project}_${i.meta.unit}_${fmtDate(i.meta.date)}`).replace(/[^\w.-]+/g,'_');
+ try{groups.forEach((gr,k)=>{const doc=buildPdf(i,gr,ai,imgs,k===0,k===groups.length-1);const blob=doc.output('blob');files.push({name:base+(groups.length>1?'_part'+(k+1):'')+'.pdf',blob,pages:doc.getNumberOfPages()})})}
+ catch(e){prog(1,`<p>PDF error: ${esc(e.message)}</p><div class="row"><button class="btn3" id="cx">Close</button></div>`);$('#cx').onclick=close;return}
+ const dl=window.claude&&window.claude.use?await window.claude.use('downloads').catch(()=>null):null;
+ prog(3,`<p>${ai.source==='ai'?'Text written by AI (Claude).':'Template text — AI was unavailable.'}</p><div class="ilist">${files.map((f,k)=>`<div class="it" style="cursor:default;grid-template-columns:minmax(0,1fr) auto"><span><b>${esc(f.name)}</b><br><span class="s">${f.pages} pages · ${(f.blob.size/1048576).toFixed(1)} MB</span></span>${dl?`<button class="btn" data-f="${k}">Download</button>`:`<a class="btn" href="${URL.createObjectURL(f.blob)}" target="_blank" rel="noopener">Open</a>`}</div>`).join('')}</div>
+ <p class="note">In production the same file is sent to the inspector in Telegram.</p><div class="row"><button class="btn3" id="cx">Close</button></div>`);
+ $('#cx').onclick=close;$('#shb').querySelectorAll('[data-f]').forEach(b=>b.onclick=async()=>{const f=files[+b.dataset.f];try{await dl.save({filename:f.name,data:f.blob});toast('PDF saved')}catch(e){toast('Download cancelled')}})}
+
+
+// ================= zone templates (from 317 past inspections: main + mirror) =================
+const SYS=['Electrical','HVAC','Plumbing','Wall Moisture','Rooftop'];
+const TPL={
+ 'Studio':{n:38,core:['Entrance','Kitchen','Bathroom','Main Room','Balcony','Electrical','HVAC','Plumbing','Wall Moisture'],extra:['Washing Machine Space','Laundry Room','Living Area','Storage Room']},
+ '1BR':{n:131,core:['Entrance','Powder Room','Kitchen','Living Area','Bedroom','Bathroom','Balcony','Electrical','HVAC','Plumbing','Wall Moisture'],extra:['Hallway','Washing Machine Space','Living Area Balcony','Bedroom Balcony','Storage Room','Laundry Room','Foyer']},
+ '2BR':{n:68,core:['Entrance','Powder Room','Kitchen','Hallway','Living Area','Bedroom','Bathroom','Master Bedroom','Master Bathroom','Balcony','Electrical','HVAC','Plumbing','Wall Moisture'],extra:['Washing Machine Space','Laundry Room','Living Area Balcony','Master Bedroom Balcony','Shared Balcony','Storage Room','Walk-in Closet']},
+ '2BR+maids':{n:16,core:['Entrance','Kitchen','Living Area','Hallway','Powder Room','Washing Machine Space','Maid’s Room','Maid’s Bathroom','Bedroom','Bathroom','Master Bedroom','Master Bathroom','Balcony','Electrical','HVAC','Plumbing','Wall Moisture'],extra:['Laundry Room','Living Area Balcony','Storage Room','Walk-in Closet']},
+ '3BR':{n:25,core:['Entrance','Hallway','Powder Room','Kitchen','Living Area','Bedroom 1','Bathroom 1','Maid’s Room','Maid’s Bathroom','Living Area Balcony','Bedroom 2','Bathroom 2','Washing Machine Space','Master Bedroom','Master Bathroom','Master Bedroom Balcony','Electrical','HVAC','Plumbing','Wall Moisture'],extra:['Shared Bathroom','Bedroom 1 Balcony','Storage Room','Walk-in Closet','Laundry Room','Terrace','Balcony']},
+ 'Townhouse':{n:16,core:['GF - Entrance','GF - Hallway','GF - Bathroom','GF - Kitchen','GF - Living Area','GF - Outdoor Spaces','Stairs','1F - Hallway','1F - Bedroom 1','1F - Bathroom 1','1F - Bedroom 2','1F - Bathroom 2','1F - Master Bedroom','1F - Master Bathroom','Rooftop','Electrical','HVAC','Plumbing','Wall Moisture'],extra:['GF - Powder Room','GF - Maid’s Room','GF - Maid’s Bathroom','GF - Laundry Room','GF - Storage Room','GF - Washing Machine Space','1F - Shared Bathroom','1F - Shared Balcony','1F - Balcony','1F - Bedroom 3','1F - Bathroom 3']},
+ 'Villa':{n:18,core:['GF - Entrance','GF - Powder Room','GF - Living Area','GF - Kitchen','GF - Guest Bathroom','GF - Maid’s Room','GF - Maid’s Bathroom','GF - Outdoor Spaces','GF - Electrical','GF - HVAC','GF - Plumbing','Stairs','1F - Hallway','1F - Bedroom 1','1F - Bathroom 1','1F - Bedroom 2','1F - Bathroom 2','1F - Master Bedroom','1F - Master Bathroom','1F - Electrical','1F - HVAC','1F - Plumbing','Rooftop','Wall Moisture'],extra:['GF - Foyer','GF - Guest Room','GF - Storage Room','GF - Hallway','GF - Laundry Room','GF - Dining Area','GF - Majlis','GF - Garage','GF - Pool Area','1F - Bedroom 3','1F - Bathroom 3','1F - Balcony','1F - Family Area','RF - Terrace','Bsmt - Gym']}};
+function guessTpl(ptype,rooms){const t=(ptype||'').toLowerCase(),r=(rooms||'').toLowerCase();
+ if(/villa/.test(t))return 'Villa';if(/town/.test(t))return 'Townhouse';if(/studio/.test(t)||/studio|^\s*0/.test(r))return 'Studio';
+ const n=+((r.match(/\d/)||[])[0]||0);if(n>=3)return '3BR';if(n===2)return /maid/.test(r)?'2BR+maids':'2BR';if(n===1)return '1BR';return null}
+// insert a zone before the closing system zones (Electrical/HVAC/…)
+function smartInsert(list,name){const k=list.findIndex(z=>SYS.includes(z.name)||/^(\w+ - )?(Electrical|HVAC|Plumbing|Wall Moisture)$/.test(z.name)||z.name==='Rooftop');const it={id:uid(),name};if(k<0)list.push(it);else list.splice(k,0,it);return list}
+
+// ---- drag-and-drop zone list (touch + mouse), plus ↑ ↓ buttons and remove ----
+function zoneEditor(box,state,opts={}){
+ const draw=()=>{const ex=(opts.extra||[]).filter(n=>!state.list.some(z=>z.name.toLowerCase()===n.toLowerCase()));
+  box.innerHTML=`<ol class="ze">${state.list.map((z,k)=>`<li class="zr" data-id="${esc(z.id)}"><span class="hdl" aria-hidden="true">⠿</span><span class="zi">${k+1}</span><span class="zn">${esc(z.name)}</span><button type="button" class="zb" data-up="${k}" aria-label="Move up" ${k?'':'disabled'}>↑</button><button type="button" class="zb" data-dn="${k}" aria-label="Move down" ${k<state.list.length-1?'':'disabled'}>↓</button>${opts.lock&&opts.lock(z)?'<span class="zb" title="Has items">•</span>':`<button type="button" class="zb zx" data-rm="${k}" aria-label="Remove ${esc(z.name)}">×</button>`}</li>`).join('')}</ol>
+  ${ex.length?`<div class="sug"><span class="mut sm">Often added:</span>${ex.map(n=>`<button type="button" class="chip sm2" data-add="${esc(n)}">+ ${esc(n)}</button>`).join('')}</div>`:''}
+  <div class="inl" style="margin-top:8px"><input id="zadd" placeholder="Custom zone name"><button type="button" class="btn3" id="zaddb">Add</button></div>`;
+  box.querySelectorAll('[data-up]').forEach(b=>b.onclick=()=>{const k=+b.dataset.up;[state.list[k-1],state.list[k]]=[state.list[k],state.list[k-1]];draw()});
+  box.querySelectorAll('[data-dn]').forEach(b=>b.onclick=()=>{const k=+b.dataset.dn;[state.list[k+1],state.list[k]]=[state.list[k],state.list[k+1]];draw()});
+  box.querySelectorAll('[data-rm]').forEach(b=>b.onclick=()=>{state.list.splice(+b.dataset.rm,1);state.touched=true;draw()});
+  box.querySelectorAll('[data-add]').forEach(b=>b.onclick=()=>{smartInsert(state.list,b.dataset.add);state.touched=true;draw()});
+  const addC=()=>{const v=clean(box.querySelector('#zadd').value,80);if(!v)return;smartInsert(state.list,v);state.touched=true;draw();box.querySelector('#zadd').focus()};
+  box.querySelector('#zaddb').onclick=addC;box.querySelector('#zadd').onkeydown=e=>{if(e.key==='Enter'){e.preventDefault();addC()}};
+  const ol=box.querySelector('.ze');
+  ol.querySelectorAll('.hdl').forEach(h=>h.onpointerdown=e=>{e.preventDefault();const li=h.closest('li');li.classList.add('drag');
+   const mv=ev=>{const y=ev.clientY;const rows=[...ol.children].filter(x=>x!==li);let before=null;for(const r of rows){const b=r.getBoundingClientRect();if(y<b.top+b.height/2){before=r;break}}ol.insertBefore(li,before);
+    const sc=document.getElementById('shb')||document.scrollingElement;const R=(sc.getBoundingClientRect?sc.getBoundingClientRect():{top:0,bottom:innerHeight});if(y<R.top+50)sc.scrollTop-=12;if(y>R.bottom-50)sc.scrollTop+=12};
+   const up=()=>{removeEventListener('pointermove',mv);removeEventListener('pointerup',up);removeEventListener('pointercancel',up);const ids=[...ol.children].map(x=>x.dataset.id);state.list=ids.map(id=>state.list.find(z=>z.id===id));state.touched=true;draw()};
+   addEventListener('pointermove',mv);addEventListener('pointerup',up);addEventListener('pointercancel',up)})};
+ draw();return draw}
+
+function metaSheet(insp){const m=insp?insp.meta:{inspector:st.me,date:isoToday(),reason:'Handover'};
+ sheet(`<h3>${insp?'Edit details':'New inspection'}</h3>${Object.entries(GROUPS).map(([g,t])=>`<h4>${t}</h4><div class="g2">${META.filter(x=>x[2]===g).map(([k,l])=>`<label>${l}<input id="m_${k}" ${k==='date'?'type="date"':k==='email'?'type="email"':''} value="${esc(m[k]||'')}" ${k==='rooms'?'placeholder="e.g. 2 Bedrooms + Maid’s"':''}></label>`).join('')}</div>`).join('')}
+ ${insp?'':`<h4>Zones</h4><div class="chips" id="tpl">${Object.keys(TPL).map(p=>`<button type="button" class="chip" data-t="${esc(p)}">${esc(p)}</button>`).join('')}</div><p class="note" id="tpln" style="margin:-6px 0 10px"></p><div id="zed"></div>`}
+ <div class="row sk"><button class="btn" id="msv">${insp?'Save':'Create inspection'}</button><button class="btn3" id="mcl">Cancel</button></div>`);
+ $('#mcl').onclick=close;
+ let zs=null,draw=null,cur=null;
+ if(!insp){zs={list:[],touched:false};const box=$('#zed');
+  const pick=(t,auto)=>{if(auto&&zs.touched)return;cur=t;zs.list=TPL[t].core.map(name=>({id:uid(),name}));zs.touched=false;$('#tpl').querySelectorAll('[data-t]').forEach(b=>b.setAttribute('aria-pressed',b.dataset.t===t));$('#tpln').textContent=`${t}: ${TPL[t].core.length} zones in walking order · based on ${TPL[t].n} past inspections. Drag ⠿ to reorder.`;draw=zoneEditor(box,zs,{extra:TPL[t].extra})};
+  $('#tpl').querySelectorAll('[data-t]').forEach(b=>b.onclick=()=>{if(zs.touched&&!confirm2())return;pick(b.dataset.t)});
+  const confirm2=()=>true;
+  const auto=()=>{const g=guessTpl($('#m_ptype').value,$('#m_rooms').value);if(g&&g!==cur)pick(g,true)};
+  $('#m_ptype').addEventListener('input',auto);$('#m_rooms').addEventListener('input',auto);pick('1BR')}
+ $('#msv').onclick=async()=>{const meta={};META.forEach(([k])=>{const v=clean($('#m_'+k).value,200);if(v)meta[k]=v});if(!meta.project||!meta.unit){toast('Project and unit are required');return}
+  if(insp){insp.meta=meta;close();await touch(insp,['meta']);toast('Details updated');return}
+  const zones=zs.list.filter(z=>z.name);if(!zones.length){toast('Add at least one zone');return}
+  const me=await needMe();const o={id:uid(),code:newCode(),meta,zones,status:'active',kind:'snag',members:[me],created:Date.now(),updated:Date.now(),n:0,tpl:cur};close();await put('insp',o);openInsp(o.id);toast('Inspection created · code '+o.code)}}
+
+function reorderSheet(i){const st2={list:i.zones.map(z=>({...z}))};const has=z=>defsOf(i.id).some(d=>d.zone===z.id);
+ sheet(`<h3>Arrange zones</h3><p class="note" style="margin:-6px 0 10px">Drag ⠿ or use the arrows. Zones that already have items can't be removed here.</p><div id="zed"></div><div class="row sk"><button class="btn" id="zsave">Save order</button><button class="btn3" id="zcl">Cancel</button></div>`);
+ const g=guessTpl(i.meta.ptype,i.meta.rooms)||i.tpl;zoneEditor($('#zed'),st2,{extra:g&&TPL[g]?TPL[g].extra:[],lock:has});$('#zcl').onclick=close;
+ $('#zsave').onclick=async()=>{const gone=i.zones.filter(z=>!st2.list.some(x=>x.id===z.id));if(gone.some(has)){toast('A zone with items cannot be removed');return}i.zones=st2.list;close();await touch(i,['zones']);toast('Zones updated')}}
+
+// ================= de-snagging: this app + old bots (main + mirror) =================
+let LEG=null;
+async function legacy(){if(LEG)return LEG;try{const r=await fetch('data/legacy.json');LEG=r.ok?await r.json():[]}catch(e){LEG=[]}return LEG}
+function _old_desnagSheet(){sheet(`<h3>De-snagging</h3><p class="mut">Enter the unit number. Searches this app and both old bot databases (main and mirror). Details and zones are copied with today's date, without defects.</p><form class="inl" id="dsf"><input id="du" autocomplete="off"><button class="btn" id="dg">Find</button></form><div id="dr"></div><div class="row"><button class="btn3" id="dx">Cancel</button></div>`);$('#dx').onclick=close;
+ const run=async()=>{const q=clean($('#du').value,40).toLowerCase().replace(/^#/,'');if(!q)return;$('#dr').innerHTML='<p class="mut sm">Searching…</p>';
+  const mine=Object.values(S.insp).map(i=>({src:'app',id:i.id,code:i.code,unit:i.meta.unit||'',project:i.meta.project||'',date:i.meta.date||'',status:i.status,zones:i.zones.map(z=>z.name),meta:i.meta,ts:i.created}));
+  const old=(await legacy()).map(r=>({src:r.src,code:r.code,unit:r.unit,project:r.project,date:r.created,status:r.status,zones:r.zones,ts:+new Date(r.created),meta:{unit:r.unit,project:r.project,ptype:r.ptype,rooms:r.rooms,address:r.address,developer:r.developer,client:r.client,email:r.email,area:r.area,floor:r.floor,year:r.year,furnished:r.furnished}}));
+  const all=[...mine,...old].sort((a,b)=>b.ts-a.ts);
+  let hit=all.filter(x=>x.unit.trim().toLowerCase().replace(/^#/,'')===q);                  // exact unit match first
+  if(!hit.length)hit=all.filter(x=>x.unit.toLowerCase().includes(q));                       // then substring
+  hit=hit.slice(0,20);const lab={app:'This app',main:'Old bot · main',mirror:'Old bot · mirror'};
+  $('#dr').innerHTML=hit.length?`<div class="ilist" style="margin:10px 0">${hit.map((x,k)=>`<button class="it" data-k="${k}"><span class="code">${esc(x.code)}</span><span><span class="t">${esc(x.project)} · ${esc(x.unit)}</span><br><span class="s">${esc(x.meta.client||'—')} · ${esc(x.date)} · ${x.zones.length} zones</span></span><span class="pill ${x.src==='app'?'p-gr':'p-lv'}">${lab[x.src]}</span></button>`).join('')}</div>`:'<p class="mut">Nothing found in this app or the old bots.</p>';
+  $('#dr').querySelectorAll('[data-k]').forEach(b=>b.onclick=async()=>{const x=hit[+b.dataset.k];const me=await needMe();
+   const o={id:uid(),code:newCode(),meta:{...x.meta,date:isoToday(),inspector:me,reason:'De-snagging'},zones:x.zones.map(n=>({id:uid(),name:n})),status:'active',kind:'desnag',parent:x.code,parentSrc:x.src,members:[me],created:Date.now(),updated:Date.now(),n:0};
+   close();await put('insp',o);openInsp(o.id);toast('De-snagging created from '+x.code+(x.src==='app'?'':' ('+lab[x.src]+')'))})};
+ $('#dsf').onsubmit=e=>{e.preventDefault();run()}}
+
+// ================= views =================
+const pl=(n,w)=>n+' '+w+(n===1?'':'s');
+const all=()=>Object.values(S.insp).sort((a,b)=>b.updated-a.updated);
+const dotsH=c=>`<span class="dots">${SEV.map(s=>c[s]?`<i class="${s}" title="${s}">${c[s]}</i>`:'').join('')||'<span class="mut sm">—</span>'}</span>`;
+const stPill=i=>i.status==='active'?'<span class="pill p-gr">Active</span>':i.status==='stopped'?'<span class="pill p-st">Stopped</span>':'<span class="pill p-gy">Complete</span>';
+function inspTable(list,opts={}){return list.length?`<div class="scroll"><table class="stack"><thead><tr><th>Code</th><th>Unit</th><th>Client</th><th>Inspectors</th><th>Date</th><th>Zones</th><th>Findings</th><th>Status</th>${opts.pdf?'<th></th>':''}</tr></thead><tbody>${list.map(i=>`<tr><td data-l="Code"><a class="u code" href="#insp-${esc(i.id)}">${esc(i.code)}</a></td><td data-l="Unit"><a class="u" href="#insp-${esc(i.id)}">${esc(i.meta.project)} · ${esc(i.meta.unit)}</a>${i.kind==='desnag'?`<div class="mut sm">De-snagging of ${esc(i.parent)}</div>`:''}</td><td data-l="Client">${esc(i.meta.client||'—')}</td><td data-l="Inspectors">${esc(i.members.join(', '))}</td><td data-l="Date">${esc(fD(i.meta.date))}</td><td data-l="Zones">${i.zf??0} / ${i.zones.length}</td><td data-l="Findings">${dotsH(cnt(i))}</td><td data-l="Status">${stPill(i)}</td>${opts.pdf?`<td><button class="btn3" data-pdf="${esc(i.id)}">Build PDF</button></td>`:''}</tr>`).join('')}</tbody></table></div>`:`<p class="empty">${opts.empty||'No inspections yet.'}</p>`}
+function attention(){const out=[];
+ all().forEach(i=>{const c=cnt(i);const where=`${i.meta.project} · ${i.meta.unit}`;const sub=`Code ${i.code} · ${i.members.join(', ')} · updated ${ago(i.updated)}`;
+  if(i.status==='active'){
+   if(i.kind==='desnag')out.push({tag:'De-snag',cls:'t-desnag',t:`${where} · re-check of ${i.parent}`,s:sub,act:'Open',id:i.id,p:2});
+   else if(c.Critical)out.push({tag:'Critical',cls:'t-crit',t:`${where} · ${c.Critical} critical defect${c.Critical>1?'s':''} recorded`,s:sub,act:'Open',id:i.id,p:0});
+   else if(!i.zf)out.push({tag:'New',cls:'t-new',t:`${where} · ${i.zones.length} zones, nothing recorded yet`,s:sub,act:'Start',id:i.id,p:3});
+   if(i.u)out.push({tag:'To review',cls:'t-prog',t:`${where} · ${i.u} photo${i.u>1?'s':''} without status`,s:sub,act:'Review',id:i.id,p:1});
+   else if((i.zf||0)>=i.zones.length&&i.zones.length)out.push({tag:'Ready',cls:'t-ready',t:`${where} · all ${i.zones.length} zones covered, ready to finish`,s:sub,act:'Finish',id:i.id,fin:true,p:1});
+   else if(i.zf&&!c.Critical&&i.kind!=='desnag')out.push({tag:'In progress',cls:'t-prog',t:`${where} · ${i.zf} of ${i.zones.length} zones covered, ${i.n||0} defects`,s:sub,act:'Open',id:i.id,p:2})}
+  else if(i.doneAt&&Date.now()-i.doneAt<3*864e5)out.push({tag:'Report',cls:'t-rep',t:`${where} · report built, ${i.n||0} defects`,s:`Code ${i.code} · completed ${ago(i.doneAt)}`,act:'Build PDF',id:i.id,pdf:true,p:4})});
+ return out.sort((a,b)=>a.p-b.p)}
+function vDashboard(){const now=new Date(),L=all(),act=L.filter(i=>i.status==='active'),mo=L.filter(i=>thisMonth(i.created)),done=L.filter(i=>i.status==='complete'&&i.doneAt&&thisMonth(i.doneAt));
+ const sum=(l,k)=>l.reduce((s,i)=>s+(cnt(i)[k]||0),0);const nd=l=>l.reduce((s,i)=>s+(i.n||0),0);const rt=L.filter(i=>i.status==='complete').map(i=>inspTime(i.id)).filter(x=>x>0);const tk=dayKey(Date.now());const TT=Object.values(S.time);const today=TT.reduce((s,t)=>s+(t.days[tk]||0)+(t.last&&dayKey(t.last)===tk?Math.min(Date.now()-t.last,IDLE):0),0);const todayP=new Set(TT.filter(t=>t.days[tk]||(t.last&&dayKey(t.last)===tk)).map(t=>t.name));const nowOn=new Set(TT.filter(t=>Date.now()-t.last<6e5).map(t=>t.name));const live=[...act.sort((x,y)=>y.updated-x.updated),...L.filter(i=>i.status==='complete'&&i.doneAt&&dayKey(i.doneAt)===tk).sort((x,y)=>y.doneAt-x.doneAt)];
+ return `<div class="hd"><div><div class="mut">${now.toLocaleDateString('en-GB',{weekday:'long',day:'numeric',month:'long'})}</div><h1>Inspections overview</h1></div><div class="r"><input id="q" type="search" placeholder="Search code, unit, project, client" autocomplete="off"><div id="qr"></div><button class="btn dk" id="nw">+ New inspection</button></div></div>
+ <div class="mbar"><button class="btn" data-px="nw">+ New inspection</button></div>
+ <div class="kpis"><div class="kpi"><div class="l">Active inspections</div><b>${act.length}</b><div class="s">${act.reduce((s,i)=>s+i.zones.length,0)} zones · ${nd(act)} defects so far</div></div>
+ <div class="kpi"><div class="l">Avg active time per report</div><b>${rt.length?fmtT(rt.reduce((s,x)=>s+x,0)/rt.length):'—'}</b><div class="s">${rt.length?`${pl(rt.length,'report')} timed · fastest ${fmtT(Math.min(...rt))}`:'Shown after the first timed report'}</div></div>
+ <div class="kpi"><div class="l">Reports delivered · month</div><b>${done.length}</b><div class="s">${done.filter(i=>i.kind==='desnag').length} de-snagging</div></div>
+ <div class="kpi"><div class="l">Inspector time today</div><b>${fmtT(today)}</b><div class="s">${nowOn.size?`<em style="color:var(--gt)">${nowOn.size} working now</em> · `:''}${pl(todayP.size,'inspector')} active today</div></div></div>
+ <div class="grid2"><div class="card"><h3>Inspection status <span class="mut sm">live · ${live.length} shown</span></h3>${live.length?live.map(i=>{const tot=i.zones.length||1,zf=Math.min(i.zf||0,tot),pc=i.status==='complete'?100:Math.round(zf/tot*100);const done=i.status==='complete';return `<a class="srow" href="#insp-${esc(i.id)}"><span class="sl"><b>${esc(i.meta.project)} · ${esc(i.meta.unit)}</b><span class="mut sm">${esc(i.code)} · ${esc(i.members.join(', '))}${i.kind==='desnag'?' · de-snag':''}</span></span><span class="sp"><span class="pbar"><i style="width:${pc}%" class="${done?'dn':''}"></i></span><span class="sm">${done?`${pl(i.zones.length,'zone')} · ${pl(i.n||0,'defect')} · <b>${fmtT(inspTime(i.id))} active</b>`:`${zf} of ${pl(i.zones.length,'zone')} · ${pl(i.n||0,'defect')} · ${fmtT(inspTime(i.id))} active${i.u?` · <b style="color:#b86e00">${i.u} to review</b>`:''}`}</span></span><span class="sr"><b class="pc">${pc}%</b>${done?`<span class="pill p-gy">Completed</span><span class="mut sm">${ago(i.doneAt||i.updated)}</span>`:`<span class="pill p-gr">In progress</span><span class="mut sm">updated ${ago(i.updated)}</span>`}</span></a>`}).join(''):'<p class="empty">No inspections yet. Start one or join by code.</p>'}</div>
+ <div class="stackc"><div class="card"><h3>Join by code</h3><form class="inl" id="jf"><input id="jq" maxlength="6" placeholder="7HHTN2" autocapitalize="characters" style="text-transform:uppercase;letter-spacing:.15em;font-weight:600"><button class="btn">Join</button></form><p class="note">Use the 6-character code from the lead inspector.</p></div>
+ <div class="card"><h3>De-snagging</h3><form class="inl" id="df"><input id="dq" placeholder="Unit number, e.g. 506"><button class="btn3">Find</button></form><p class="note">Searches this app and both old bots (main and mirror).</p></div></div></div>
+ <div class="card"><h3>Recent inspections <a href="#inspections">View all</a></h3>${inspTable(L.slice(0,8),{empty:'No inspections yet. Create the first one.'})}</div>`}
+function vInspections(){const f=st.filter;const L=all().filter(i=>f==='all'||(f==='desnag'?i.kind==='desnag':i.status===f));
+ return `<div class="hd"><div><h1>Inspections</h1><div class="mut">${all().length} in total · ${all().filter(i=>i.status==='active').length} active</div></div><div class="r"><button class="btn3" id="jn">Join by code</button><button class="btn3" id="ds">De-snagging</button><button class="btn dk" id="nw">+ New inspection</button></div></div>
+ <div class="mbar"><button class="btn" data-px="nw">+ New inspection</button></div>
+ <div class="chips">${[['active','Active'],['complete','Completed'],['stopped','Stopped'],['desnag','De-snagging'],['all','All']].map(([k,l])=>`<button class="chip" data-f="${k}" aria-pressed="${f===k}">${l}</button>`).join('')}</div>
+ <div class="card">${inspTable(L,{empty:'Nothing here.'})}</div>`}
+function vReports(){const L=all().filter(i=>i.status==='complete').sort((a,b)=>(b.doneAt||0)-(a.doneAt||0));
+ return `<div class="hd"><div><h1>Reports</h1><div class="mut">Completed inspections · build the branded PDF again at any time</div></div></div>
+ <div class="card">${inspTable(L,{pdf:true,empty:'No completed inspections yet. Finish an inspection to get its report.'})}</div>`}
+function vInspectors(){const m={};const tk=dayKey(Date.now());const nowMs=Date.now();
+ const get=n=>m[n]||(m[n]={n,t:0,a:0,d:0,last:0,today:0,total:0,rep:[],on:false});
+ all().forEach(i=>i.members.forEach(n=>{const x=get(n);x.t++;if(i.status==='active')x.a++;x.d+=i.n||0;x.last=Math.max(x.last,i.updated)}));
+ Object.values(S.time).forEach(t=>{const x=get(t.name);const tail=t.last?Math.min(nowMs-t.last,IDLE):0;x.total+=tTot(t);x.today+=(t.days[tk]||0)+(t.last&&dayKey(t.last)===tk?tail:0);x.last=Math.max(x.last,t.last||0);if(nowMs-t.last<6e5)x.on=true;const i=S.insp[t.insp];if(i&&i.status==='complete')x.rep.push(tTot(t))});
+ const L=Object.values(m).sort((a,b)=>(b.on-a.on)||(b.today-a.today)||(b.last-a.last));
+ const team={today:L.reduce((s,x)=>s+x.today,0),on:L.filter(x=>x.on).length,rep:L.flatMap(x=>x.rep)};
+ return `<div class="hd"><div><h1>Inspectors</h1><div class="mut">Active time counts 10 seconds per action; idle time is not counted</div></div></div>
+ <div class="kpis"><div class="kpi"><div class="l">Working now</div><b>${team.on}</b><div class="s">of ${pl(L.length,'inspector')}</div></div><div class="kpi"><div class="l">Team time today</div><b>${fmtT(team.today)}</b><div class="s">${pl(L.filter(x=>x.today).length,'inspector')} active today</div></div><div class="kpi"><div class="l">Avg active time per report</div><b>${team.rep.length?fmtT(team.rep.reduce((s,x)=>s+x,0)/team.rep.length):'—'}</b><div class="s">per inspector, ${pl(team.rep.length,'timed report')}</div></div><div class="kpi"><div class="l">Active inspections</div><b>${all().filter(i=>i.status==='active').length}</b><div class="s">${pl(L.reduce((s,x)=>s+x.a,0),"inspector assignment")}</div></div></div>
+ <div class="card">${L.length?`<div class="scroll"><table class="stack"><thead><tr><th>Inspector</th><th>Status</th><th>Time today</th><th>Avg per report</th><th>Fastest</th><th>Total active</th><th>Inspections</th><th>Active</th><th>Defects</th><th>Last activity</th></tr></thead><tbody>${L.map(x=>`<tr><td data-l="Inspector"><b>${esc(x.n)}</b>${x.n===st.me?' <span class="pill p-lv">You</span>':''}</td><td data-l="Status">${x.on?'<span class="pill p-gr">Working now</span>':x.today?'<span class="pill p-gy">Active today</span>':'<span class="mut sm">Idle</span>'}</td><td data-l="Time today"><b>${fmtT(x.today)}</b></td><td data-l="Avg per report">${x.rep.length?fmtT(x.rep.reduce((s,v)=>s+v,0)/x.rep.length):'—'}</td><td data-l="Fastest">${x.rep.length?fmtT(Math.min(...x.rep)):'—'}</td><td data-l="Total active">${fmtT(x.total)}</td><td data-l="Inspections">${x.t}${x.rep.length?` <span class="mut sm">(${x.rep.length} timed)</span>`:''}</td><td data-l="Active">${x.a}</td><td data-l="Defects">${x.d}</td><td data-l="Last activity">${ago(x.last)}</td></tr>`).join('')}</tbody></table></div>`:'<p class="empty">No inspectors yet.</p>'}</div>`}
+function vInsp(){const i=S.insp[st.arg];if(!i)return '<p class="empty">Inspection not found.</p>';watchDefs(i.id);
+ const oz=ordered(i);const ds=oz.flatMap(z=>z.defs);const c=sevCount(ds);const act=i.status==='active';const t=st.tab;
+ const head=`<button class="back" data-go="inspections">← Inspections</button>
+ <div class="hd"><div><h1>${esc(i.meta.project)} · ${esc(i.meta.unit)}</h1><div class="mut">${i.kind==='desnag'?'De-snagging of '+esc(i.parent)+' · ':''}${[i.meta.ptype,i.meta.address,fD(i.meta.date)].filter(Boolean).map(esc).join(' · ')} · ${stPill(i)}</div></div>
+ <div class="r"><div class="codebox"><span>Join code</span><b>${esc(i.code)}</b></div>${act?`<button class="btn dk" id="fin">Finish and get PDF</button><button class="btn3" id="stop">Stop</button>`:i.status==='stopped'?`<button class="btn dk" id="resume">Resume</button>`:`<button class="btn dk" id="rep">Build PDF</button><button class="btn3" id="ro">Reopen</button>`}<button class="btn3" id="delI" style="color:var(--crit)">Delete</button></div></div>
+ ${i.status==='stopped'?`<div class="card" style="margin-bottom:14px;border-color:#f6b3b7"><b>This inspection is stopped.</b> <span class="mut sm">It is hidden from the live status and read-only. Resume to continue or delete it.</span></div>`:''}
+ <div class="mbar">${act?`<button class="btn" data-px="fin">Finish and get PDF</button>`:i.status==='stopped'?`<button class="btn" data-px="resume">Resume</button>`:`<button class="btn" data-px="rep">Build PDF</button>`}</div>
+ <div class="kpis sv">${SEV.map(s=>`<div class="kpi sev ${s}"><div class="l">${s}</div><b>${c[s]}</b></div>`).join('')}</div>
+ <div class="tabs" role="tablist">${[['zones','Zones'],['details','Details'],['team','Team']].map(([k,l])=>`<button role="tab" data-tab="${k}" aria-selected="${t===k}">${l}</button>`).join('')}</div>`;
+ if(t==='details')return head+`<div class="card"><h3>Inspection details ${act?'<button class="btn3" id="ed">Edit details</button>':''}</h3>${Object.entries(GROUPS).map(([g,tt])=>`<h4 style="color:var(--gt);margin:6px 0 10px;font-size:14px">${tt}</h4><div class="meta" style="margin-bottom:16px">${META.filter(x=>x[2]===g).map(([k,l])=>`<div><b>${l}</b>${esc(k==='date'?fmtDate(i.meta[k]):i.meta[k])||'<span class="mut">—</span>'}</div>`).join('')}</div>`).join('')}</div>`;
+ if(t==='team')return head+`<div class="grid2" style="grid-template-columns:repeat(auto-fit,minmax(280px,1fr))"><div class="card"><h3>Inspectors on this unit</h3>${i.members.map(n=>{const t=S.time[i.id+'-'+hname(n)];return `<p style="margin:0 0 8px;display:flex;justify-content:space-between;gap:10px"><span><b>${esc(n)}</b>${n===i.members[0]?' <span class="mut sm">· lead</span>':''}</span><span>${t?fmtT(tTot(t)):'0m'} active</span></p>`}).join('')}<p style="margin:10px 0 0;padding-top:10px;border-top:1px solid var(--line);display:flex;justify-content:space-between"><b>Total active time</b><b>${fmtT(inspTime(i.id))}</b></p><p class="note">Each action (photo, status, text, zone change) counts 10 seconds; idle time is not counted.</p></div><div class="card"><h3>Invite a colleague</h3><p class="sm" style="margin:0 0 10px">They open this app, choose <b>Join by code</b> and enter:</p><div class="codebox" style="display:inline-block"><b>${esc(i.code)}</b></div><div class="row"><button class="btn3" id="cp">Copy code</button></div></div></div>`;
+ return head+`<div class="card"><h3>Zones <span class="mut sm">${i.zf??0} of ${i.zones.length} done</span>${act?'<span style="display:flex;gap:6px"><button class="btn3" id="reo">Arrange</button><button class="btn3" id="az">+ Zone</button></span>':''}</h3><div class="zl">${oz.map(({z,i:n,defs})=>{const k=sevCount(defs);return `<button class="z" data-z="${esc(z.id)}"><span class="badge">${n}</span><span><b>${esc(z.name)}</b><br><span class="mut sm">${pl(defs.filter(isDef).length,'defect')}${k.Compliant?` · ${k.Compliant} compliant`:''}${defs.filter(pending).length?` · <b style="color:#b86e00">${defs.filter(pending).length} to review</b>`:''}</span></span>${dotsH(k)}<span class="go">›</span></button>`}).join('')}</div></div>`}
+function vZone(){const i=S.insp[st.arg];if(!i)return '<p class="empty">Inspection not found.</p>';watchDefs(i.id);const oz=ordered(i).find(x=>x.z.id===st.arg2);if(!oz)return `<button class="back" data-go="insp-${esc(i.id)}">← Back</button><p class="empty">Zone not found.</p>`;
+ const act=i.status==='active';const nd=oz.defs.filter(isDef).length,np=oz.defs.filter(pending).length,k=sevCount(oz.defs);
+ return `<button class="back" data-go="insp-${esc(i.id)}">← ${esc(i.meta.project)} · ${esc(i.meta.unit)}</button>
+ <div class="hd"><div style="display:flex;gap:12px;align-items:center"><span class="badge" style="width:38px;height:44px;font-size:18px">${oz.i}</span><div><h1 style="color:var(--gt)">${esc(oz.z.name)}</h1><div class="mut">${pl(oz.defs.length,'item')} · ${pl(nd,'defect')} · ${k.Compliant} compliant${np?` · <b style="color:#b86e00">${np} to review</b>`:''}</div></div></div><div class="r">${act?`<button class="btn3" id="rz">Rename / delete zone</button>`:''}${np&&act?`<button class="btn dk" id="nx">Review next</button>`:''}</div></div>
+ ${act?`<div class="mbar"><label class="btn">+ Add photos<input type="file" accept="image/*" multiple hidden id="bulk2"></label>${np?`<button class="btn2" data-px="nx">Review ${np}</button>`:''}</div>`:''}
+ ${act?`<div class="drop" id="drop"><label class="btn" style="min-height:48px">+ Add photos<input type="file" accept="image/*" multiple hidden id="bulk"></label> <button class="btn3" id="nop" style="min-height:48px">Item without photo</button><p class="note">Select all photos for this zone at once — each becomes a tile. Tap a tile to set the status and description.</p><div id="up"></div></div>`:''}
+ ${oz.defs.length?`<div class="tiles">${oz.defs.map(d=>{const p=pending(d);const ph=d.photos&&d.photos[0];return `<button class="tile ${p?'pend':esc(d.sev)} ${ph?'':'np'}" data-t="${esc(d.id)}" ${ph?`style="background-image:url(${ph.d})"`:''} aria-label="Item ${d.no}: ${p?'needs status':esc(d.sev)}">${ph?'':'No photo'}${d.desc?`<span class="tx">${esc(d.desc)}</span>`:''}<span class="bar"><span>${p?'Set status':esc(d.sev)}</span><span>#${d.no}</span></span></button>`}).join('')}</div>`:`<p class="empty">No items yet.${act?' Add all photos for this zone in one go.':''}</p>`}`}
+async function _old_bulkAdd(i,z,files){files=[...files].filter(f=>/^image\//.test(f.type)||/\.(jpe?g|png|heic|webp)$/i.test(f.name));if(!files.length)return;const me=await needMe();
+ const up=$('#up');const base=Date.now();let ok=0;
+ for(let k=0;k<files.length;k++){if(up)up.innerHTML=`<p class="note">Uploading ${k+1} of ${files.length}…</p><div class="prog"><i style="width:${Math.round(k/files.length*100)}%"></i></div>`;
+  try{tick(i);const ph=await compress(files[k]);const o={id:uid(),insp:i.id,zone:z.id,sev:'',desc:'',cat:'',photos:[ph],by:me,ts:base+k};S.def[o.id]=o;if(db)await db.doc('def/'+o.id).set(o);ok++}catch(e){toast('Skipped '+files[k].name+': '+(e.message||'error'))}}
+ saveLocal();await touch(i);toast(`${ok} photo${ok===1?'':'s'} added · tap a tile to set its status`)}
+function nextPending(i,zid,after){const L=ordered(i).find(x=>x.z.id===zid).defs.filter(pending);return L.find(d=>d.ts>after)||L[0]}
+function tileSheet(i,zid,id){const z=i.zones.find(x=>x.id===zid);const d=ordered(i).flatMap(x=>x.defs).find(x=>x.id===id);if(!d)return;let sev=d.sev;const ph=d.photos&&d.photos[0];const left=ordered(i).find(x=>x.z.id===zid).defs.filter(pending).filter(x=>x.id!==d.id).length;
+ sheet(`<h3>#${d.no} · ${esc(z.name)}</h3>${ph?`<img class="big" src="${ph.d}" alt="">`:''}
+ <div class="sevbtn">${SEV.map(s=>`<button class="${s}" data-sv="${s}" aria-pressed="${s===sev}">${s}</button>`).join('')}</div>
+ <label>Description<textarea id="tdesc" placeholder="e.g. Chipped tile, grout colour mismatch">${esc(d.desc)}</textarea></label>
+ <div class="row sk"><button class="btn" id="tsn" style="min-height:48px">${left?`Save &amp; next (${left} left)`:'Save'}</button><button class="btn3" id="tsc" style="min-height:48px">Close</button><button class="btn3" id="tdl" style="min-height:48px;margin-left:auto;color:var(--crit)">Delete</button></div>`);
+ $('#shb').querySelectorAll('[data-sv]').forEach(b=>b.onclick=()=>{sev=b.dataset.sv;$('#shb').querySelectorAll('[data-sv]').forEach(x=>x.setAttribute('aria-pressed',x===b));$('#tdesc').focus()});
+ const save=async()=>{const desc=clean($('#tdesc').value);if(!SEV.includes(sev)){toast('Choose a status');return false}const o={...S.def[d.id],sev,desc};delete o.no;await put('def',o);await touch(i);return true};
+ $('#tsn').onclick=async()=>{if(!await save())return;const n=nextPending(i,zid,d.ts);if(n)tileSheet(i,zid,n.id);else{close();toast('All items in this zone have a status')}};
+ $('#tsc').onclick=async()=>{const changed=sev!==d.sev||clean($('#tdesc').value)!==d.desc;if(changed&&SEV.includes(sev))await save();close()};
+ $('#tdl').onclick=async()=>{close();if(await ask('Delete item #'+d.no+'?','The photo and its notes are removed. This cannot be undone.','Delete',true)){await del('def',d.id);await touch(i)}}}
+
+// ================= render & events =================
+function parseRoute(){const h=location.hash.slice(1)||'dashboard';let m;if(m=/^insp-([A-Za-z0-9]+)$/.exec(h)){st.route='insp';st.arg=m[1]}else if(m=/^zone-([A-Za-z0-9]+)-([A-Za-z0-9]+)$/.exec(h)){st.route='zone';st.arg=m[1];st.arg2=m[2]}else{st.route=['dashboard','inspections','reports','inspectors'].includes(h)?h:'dashboard'}}
+function render(){
+ $('#me-n').textContent=st.me||'Set your name';const L=all();const na=L.filter(i=>i.status==='active').length,nr=L.filter(i=>i.status==='complete').length;
+ $('#n-act').textContent=na;$('#t-act').textContent=na||'';$('#n-act').style.display=na?'':'none';$('#n-rep').textContent=nr;$('#n-rep').style.display=nr?'':'none';
+ const r=st.route;document.querySelectorAll('#side a,#tabs a').forEach(a=>a.setAttribute('aria-current',a.dataset.r===r||((r==='insp'||r==='zone')&&a.dataset.r==='inspections')?'page':'false'));
+ if(!st.ready){$('#main').innerHTML='<p class="mut">Loading inspections…</p>';return}
+ const ae=document.activeElement,aid=ae&&ae.id,av=ae&&ae.value;
+ const m=$('#main');m.innerHTML=({dashboard:vDashboard,inspections:vInspections,reports:vReports,inspectors:vInspectors,insp:vInsp,zone:vZone}[r]||vDashboard)();
+ if(aid&&m.querySelector('#'+aid)){const e=document.getElementById(aid);e.value=av;e.focus()}
+ bind(m)}
+function bind(m){const on=(s,f)=>{const e=m.querySelector(s);if(e)e.onclick=f};
+ m.querySelectorAll('[data-px]').forEach(b=>b.onclick=()=>{const t=m.querySelector('#'+b.dataset.px);t&&t.click()});const each=(s,f)=>m.querySelectorAll(s).forEach(e=>e.onclick=()=>f(e));
+ each('[data-go]',e=>location.hash=e.dataset.go);
+ on('#nw',()=>metaSheet());on('#jn',joinSheet);on('#ds',desnagSheet);
+ each('[data-f]',e=>{st.filter=e.dataset.f;render()});
+ each('[data-pdf]',e=>{const i=S.insp[e.dataset.pdf];watchDefs(i.id);location.hash='insp-'+i.id;setTimeout(()=>report(i),700)});
+
+ const jf=m.querySelector('#jf');if(jf)jf.onsubmit=async e=>{e.preventDefault();const c=clean($('#jq').value,6).toUpperCase();const i=inspByCode(c);if(!i){toast('Code not found');return}if(i.status!=='active'){toast(i.status==='stopped'?'This inspection is stopped — ask the lead to resume it':'This inspection is already complete');return}const me=await needMe();if(!i.members.includes(me)){i.members=[...i.members,me];await touch(i,['members'])}openInsp(i.id);toast('Joined '+c)};
+ const df=m.querySelector('#df');if(df)df.onsubmit=e=>{e.preventDefault();const v=$('#dq').value;desnagSheet();$('#du').value=v;$('#dsf').requestSubmit()};
+ const q=m.querySelector('#q');if(q){const go=()=>{const s=q.value.trim().toLowerCase();const box=$('#qr');if(!s){box.style.display='none';return}
+  const hits=all().filter(i=>[i.code,i.meta.project,i.meta.unit,i.meta.client,i.meta.address,...i.members].join(' ').toLowerCase().includes(s)).slice(0,8);
+  box.innerHTML=hits.length?hits.map(i=>`<button data-h="insp-${esc(i.id)}"><b>${esc(i.meta.project)} · ${esc(i.meta.unit)}</b><br><span class="mut sm">${esc(i.code)} · ${esc(i.meta.client||'—')} · ${i.status}</span></button>`).join(''):'<p class="mut sm" style="padding:10px 12px;margin:0">No matches</p>';box.style.display='block';box.querySelectorAll('[data-h]').forEach(b=>b.onclick=()=>location.hash=b.dataset.h)};
+  q.oninput=go;q.onkeydown=e=>{if(e.key==='Enter'){const b=$('#qr [data-h]');b&&b.click()}if(e.key==='Escape'){q.value='';go()}}}
+ const i=S.insp[st.arg];if(!i||(st.route!=='insp'&&st.route!=='zone'))return;
+ each('[data-tab]',e=>{st.tab=e.dataset.tab;render()});
+ on('#ed',()=>metaSheet(i));on('#az',()=>zoneSheet(i));on('#reo',()=>reorderSheet(i));on('#fin',()=>finish(i));on('#rep',()=>report(i));
+ on('#ro',async()=>{i.status='active';i.doneAt=null;await touch(i,['status','doneAt'])});
+ on('#stop',async()=>{if(!await ask('Stop this inspection?',`${i.meta.project} · ${i.meta.unit} (${i.code}) leaves the live status and becomes read-only. Nothing is deleted; you can resume it later.`,'Stop'))return;i.status='stopped';i.stoppedAt=Date.now();await touch(i,['status','stoppedAt']);toast('Inspection stopped')});
+ on('#resume',async()=>{i.status='active';i.stoppedAt=null;await touch(i,['status','stoppedAt']);toast('Inspection resumed')});
+ on('#delI',()=>deleteInsp(i));
+ on('#cp',async()=>{try{await navigator.clipboard.writeText(i.code);toast('Code copied')}catch(e){toast('Copy blocked — the code is '+i.code)}});
+ each('[data-z]',e=>location.hash='zone-'+i.id+'-'+e.dataset.z);
+ const z=i.zones.find(x=>x.id===st.arg2);on('#rz',()=>zoneSheet(i,z));
+ each('[data-t]',e=>tileSheet(i,z.id,e.dataset.t));
+ on('#nx',()=>{const n=nextPending(i,z.id,0);n&&tileSheet(i,z.id,n.id)});
+ ['#bulk','#bulk2'].forEach(q=>{const bk=m.querySelector(q);if(bk)bk.onchange=e=>{bulkAdd(i,z,e.target.files);e.target.value=''}});
+ on('#nop',async()=>{const me=await needMe();const o={id:uid(),insp:i.id,zone:z.id,sev:'',desc:'',cat:'',photos:[],by:me,ts:Date.now()};await put('def',o);await touch(i);tileSheet(i,z.id,o.id)});
+ const dr=m.querySelector('#drop');if(dr){dr.ondragover=e=>{e.preventDefault();dr.classList.add('on')};dr.ondragleave=()=>dr.classList.remove('on');dr.ondrop=e=>{e.preventDefault();dr.classList.remove('on');bulkAdd(i,z,e.dataTransfer.files)}}}
+async function _old_deleteInsp(i){const n=defsOf(i.id).length;
+ if(!await ask('Delete this inspection?',`${i.meta.project} · ${i.meta.unit} (${i.code}) will be removed with ${n} item${n===1?'':'s'}, their photos and timing. This cannot be undone.`,'Delete inspection',true))return;
+ toast('Deleting…');let ids=defsOf(i.id).map(d=>d.id);
+ if(db){try{const s=await db.collection('def').where('insp','==',i.id).get();ids=[...new Set([...ids,...s.docs.map(d=>d.data().id||d.id)])]}catch(e){}}
+ for(const id of ids){delete S.def[id];if(db){try{await db.doc('def/'+id).delete()}catch(e){}}}
+ for(const t of Object.values(S.time).filter(t=>t.insp===i.id)){delete S.time[t.id];if(db){try{await db.doc('time/'+t.id).delete()}catch(e){}}}
+ location.hash='inspections';await del('insp',i.id);toast('Inspection deleted')}
+async function finish(i){const ds=defsOf(i.id);const pn=ds.filter(pending);if(pn.length){const z=i.zones.find(x=>x.id===pn[0].zone);if(await ask('Items without status',`${pn.length} item${pn.length>1?'s':''} still need a status (first in ${z?z.name:'a zone'}). Set them before finishing.`,'Review now'))location.hash='zone-'+i.id+'-'+pn[0].zone;return}const empty=i.zones.filter(z=>!ds.some(d=>d.zone===z.id)).length;
+ if(!await ask('Finish this inspection?',`${ds.filter(isDef).length} defects and ${ds.length-ds.filter(isDef).length} compliant items across ${i.zones.length} zones${empty?`, ${empty} zone${empty>1?'s':''} empty`:''}. All zones will be closed, then AI writes the text and the PDF is built.`,'Finish'))return;
+ i.status='complete';await touch(i,['status']);report(i)}
+const actI=()=>{const i=(st.route==='insp'||st.route==='zone')&&S.insp[st.arg];return i&&i.members.includes(st.me)?i:null};
+document.addEventListener('click',()=>tick(actI()),true);document.addEventListener('input',()=>tick(actI()),true);document.addEventListener('change',()=>tick(actI()),true);
+$('#me').onclick=()=>{st.me='';needMe()};
+document.addEventListener('click',e=>{const b=$('#qr');if(b&&!e.target.closest('.hd .r'))b.style.display='none'});
+addEventListener('hashchange',()=>{const prev=st.arg;parseRoute();if(st.route==='insp'&&st.arg!==prev)st.tab='zones';render();scrollTo(0,0)});
+
+setInterval(()=>{if((st.route==='dashboard'||st.route==='inspectors')&&!$('#sh').classList.contains('on')&&!(document.activeElement&&document.activeElement.id==='q'))render()},30000);
+// ================= API layer: Telegram Mini App + Snaggit server =================
+const TG=window.Telegram&&window.Telegram.WebApp;if(TG){try{TG.ready();TG.expand()}catch(e){}}
+const INIT=TG?TG.initData:'';
+async function api(path,opt={}){const h={'x-init-data':INIT};if(opt.body&&!(opt.body instanceof FormData))h['content-type']='application/json';
+ const r=await fetch(path,{...opt,headers:h});if(!r.ok){let m='Error '+r.status;try{const j=await r.json();m=j.detail||m}catch(e){}throw new Error(m)}return r.json()}
+const J=(m,b)=>({method:m,body:JSON.stringify(b)});
+const keyT=l=>{const o={};l.forEach(t=>{const id=t.insp+'-'+hname(t.name);o[id]={...t,id}});return o};
+async function refreshState(){const s=await api('/api/state');st.me=s.me.name;st.role=s.me.role;const keep=S.insp;S.insp={};s.insp.forEach(i=>S.insp[i.id]=i);S.time={...S.time,...keyT(s.time)};st.ready=true}
+async function refreshInsp(id){const s=await api('/api/inspections/'+id);S.insp[id]=s.insp;for(const k in S.def)if(S.def[k].insp===id)delete S.def[k];s.defs.forEach(d=>S.def[d.id]=d);S.time={...S.time,...keyT(s.time)}}
+function saveLocal(){}
+function watchDefs(id){if(watching===id)return;watching=id;refreshInsp(id).then(render).catch(e=>toast(e.message))}
+async function put(col,o){
+ if(col==='def'){const isNew=!S.def[o.id];S.def[o.id]=o;render();
+  try{if(isNew)await api(`/api/inspections/${o.insp}/items`,J('POST',{id:o.id,zone_id:o.zone}));if(SEV.includes(o.sev))await api('/api/items/'+o.id,J('PATCH',{sev:o.sev,desc:o.desc||''}))}catch(e){toast('Not saved: '+e.message)}return}
+ if(col==='insp'){const r=await api('/api/inspections',J('POST',{meta:o.meta,zones:o.zones.map(z=>z.name),tpl:o.tpl,kind:o.kind,parent:o.parent}));o.id=r.id;o.code=r.code;await refreshState().catch(()=>{});watching=null;return}}
+async function del(col,id){if(col==='def'){delete S.def[id];render();try{await api('/api/items/'+id,{method:'DELETE'})}catch(e){toast('Not deleted: '+e.message)}}}
+async function touch(insp,keys=[]){const b={};for(const k of keys){if(k==='meta')b.meta=insp.meta;if(k==='status')b.status=insp.status;if(k==='zones')b.zones=insp.zones.map(z=>({id:z.id,name:z.name}))}
+ try{if(keys.includes('members'))await api('/api/join',J('POST',{code:insp.code}));if(Object.keys(b).length)await api('/api/inspections/'+insp.id,J('PATCH',b))}catch(e){toast(e.message)}
+ try{await refreshInsp(insp.id);await refreshState()}catch(e){}render()}
+const lastTick={};
+function tick(i){if(!i||i.status!=='active')return;const now=Date.now();if(now-(lastTick[i.id]||0)<3000)return;lastTick[i.id]=now;api('/api/activity',J('POST',{inspection_id:i.id})).catch(()=>{})}
+async function bulkAdd(i,z,files){files=[...files].filter(f=>/^image\//.test(f.type)||/\.(jpe?g|png|heic|webp)$/i.test(f.name));if(!files.length)return;
+ const up=$('#up');let ok=0;const batch=4;
+ for(let k=0;k<files.length;k+=batch){if(up)up.innerHTML=`<p class="note">Uploading ${Math.min(k+batch,files.length)} of ${files.length}…</p><div class="prog"><i style="width:${Math.round(k/files.length*100)}%"></i></div>`;
+  const fd=new FormData();fd.append('zone_id',z.id);
+  for(const f of files.slice(k,k+batch)){tick(i);try{const p=await compress(f,1600,.85);const b=await (await fetch(p.d)).blob();fd.append('files',b,'p.jpg')}catch(e){toast('Skipped '+f.name)}}
+  try{const r=await api(`/api/inspections/${i.id}/photos`,{method:'POST',body:fd});ok+=r.items.length}catch(e){toast('Upload failed: '+e.message)}}
+ if(up)up.innerHTML='';await refreshInsp(i.id).catch(()=>{});render();toast(`${ok} photo${ok===1?'':'s'} added · tap a tile to set its status`)}
+async function deleteInsp(i){const n=defsOf(i.id).length;
+ if(!await ask('Delete this inspection?',`${i.meta.project} · ${i.meta.unit} (${i.code}) will be removed with ${n} item${n===1?'':'s'}, their photos and timing. This cannot be undone.`,'Delete inspection',true))return;
+ try{await api('/api/inspections/'+i.id,{method:'DELETE'});delete S.insp[i.id];location.hash='inspections';await refreshState();render();toast('Inspection deleted')}catch(e){toast(e.message)}}
+async function report(i){try{const r=await api(`/api/inspections/${i.id}/report`,{method:'POST'});
+ sheet(`<h3>Report queued</h3><p>The PDF is built with the standard Snaggit template and sent in Telegram to every inspector on this unit${r.position>1?` (${r.position} reports in the queue)`:''}. It usually takes 1–3 minutes.</p><div class="row"><button class="btn" id="cx">OK</button></div>`);$('#cx').onclick=close;
+ if(TG&&TG.HapticFeedback)TG.HapticFeedback.notificationOccurred('success')}catch(e){toast('Report failed: '+e.message)}}
+function desnagSheet(){sheet(`<h3>De-snagging</h3><p class="mut">Enter the unit number. Searches this app and both old bots (main and mirror). Details and zones are copied with today's date, without defects.</p><form class="inl" id="dsf"><input id="du" autocomplete="off"><button class="btn" id="dg">Find</button></form><div id="dr"></div><div class="row"><button class="btn3" id="dx">Cancel</button></div>`);$('#dx').onclick=close;
+ const lab={app:'This app',main:'Old bot · main',mirror:'Old bot · mirror'};
+ const run=async()=>{const q=clean($('#du').value,40);if(!q)return;$('#dr').innerHTML='<p class="mut sm">Searching…</p>';let hit=[];
+  try{hit=(await api('/api/desnag?unit='+encodeURIComponent(q))).hits}catch(e){$('#dr').innerHTML=`<p class="mut">${esc(e.message)}</p>`;return}
+  $('#dr').innerHTML=hit.length?`<div class="ilist" style="margin:10px 0">${hit.map((x,k)=>`<button class="it" data-k="${k}"><span class="code">${esc(x.code)}</span><span><span class="t">${esc(x.meta.project||'')} · ${esc(x.meta.unit||'')}</span><br><span class="s">${esc(x.meta.client||'—')} · ${esc(x.date)} · ${x.zones.length} zones</span></span><span class="pill ${x.src==='app'?'p-gr':'p-lv'}">${lab[x.src]}</span></button>`).join('')}</div>`:'<p class="mut">Nothing found in this app or the old bots.</p>';
+  $('#dr').querySelectorAll('[data-k]').forEach(b=>b.onclick=async()=>{const x=hit[+b.dataset.k];const m={...x.meta};if(m.type&&!m.ptype){m.ptype=m.type;delete m.type}
+   const o={meta:{...m,date:isoToday(),inspector:st.me,reason:'De-snagging'},zones:x.zones.map(n=>({id:uid(),name:n})),kind:'desnag',parent:x.code};
+   close();try{await put('insp',o);openInsp(o.id);toast('De-snagging created from '+x.code+(x.src==='app'?'':' ('+lab[x.src]+')'))}catch(e){toast(e.message)}})};
+ $('#dsf').onsubmit=e=>{e.preventDefault();run()}}
+
+// ================= boot =================
+$('#me').onclick=null;
+render();
+(async()=>{
+ try{await refreshState();parseRoute();if((st.route==='insp'||st.route==='zone')&&st.arg){watching=st.arg;await refreshInsp(st.arg)}render()}
+ catch(e){st.ready=true;$('#main').innerHTML=`<div class="card"><h3>Open Snaggit AI from the Telegram bot</h3><p class="mut">${esc(e.message)}</p></div>`;return}
+ setInterval(async()=>{if(document.hidden)return;try{await refreshState();if((st.route==='insp'||st.route==='zone')&&st.arg)await refreshInsp(st.arg);render()}catch(e){}},5000);
+})();
+}
+
+</script>
+</body>
+</html>
