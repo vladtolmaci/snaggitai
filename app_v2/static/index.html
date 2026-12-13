@@ -155,8 +155,8 @@ td .code{font-size:14px}
 </div>
 
 <style>
-#sh{position:fixed;inset:0;background:#0000;display:flex;align-items:flex-end;justify-content:center;z-index:9;pointer-events:none;visibility:hidden;transition:background .35s ease,visibility 0s linear .45s}
-#sh.on{pointer-events:auto;visibility:visible;background:#0007;transition:background .3s ease,visibility 0s}
+#sh{position:fixed;inset:0;background:#0000;display:flex;align-items:flex-end;justify-content:center;z-index:9;pointer-events:none;visibility:hidden;transition:background .35s ease,visibility 0s linear .45s,height .32s cubic-bezier(.32,.72,0,1),top .32s cubic-bezier(.32,.72,0,1)}
+#sh.on{pointer-events:auto;visibility:visible;background:#0007;transition:background .3s ease,visibility 0s,height .32s cubic-bezier(.32,.72,0,1),top .32s cubic-bezier(.32,.72,0,1)}
 #shb{background:var(--card);width:min(660px,100%);max-height:92vh;overflow:auto;overscroll-behavior:contain;-webkit-overflow-scrolling:touch;border-radius:16px 16px 0 0;padding:22px 18px 28px;border-top:6px solid var(--g);transform:translateY(105%);transition:transform .45s cubic-bezier(.32,.72,0,1);will-change:transform}
 #sh.on #shb{transform:none}
 #shb.swap>*{animation:swapIn .26s cubic-bezier(.32,.72,0,1) both}
@@ -246,6 +246,11 @@ textarea.wipe{opacity:.15;transition:opacity .16s}
 #tpl .chip[aria-pressed=true]{animation:qpop .34s cubic-bezier(.34,1.45,.64,1)}
 @media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
 #shb .sk{position:sticky;z-index:5}
+
+/* keyboard: bottom bars slide away while typing, page behind an open sheet stays still */
+#tabs,.mbar{transition:transform .32s cubic-bezier(.32,.72,0,1),opacity .2s}
+html.kb #tabs,html.kb .mbar{transform:translateY(130%);opacity:0;pointer-events:none}
+html.lock,html.lock body{overflow:hidden}
 </style>
 <div id="sh" role="dialog" aria-modal="true"><div id="shb"></div></div>
 <div id="toast" role="status"></div>
@@ -320,14 +325,15 @@ function openInsp(id){location.hash='insp-'+id}
 const cnt=i=>i.c||{Critical:0,Medium:0,Minor:0,Compliant:0};
 
 let shT=null;
-function sheet(html){clearTimeout(shT);const b=$('#shb'),open=$('#sh').classList.contains('on');b.innerHTML=html;b.classList.remove('swap');if(open){void b.offsetWidth;b.classList.add('swap')}else b.scrollTop=0;$('#sh').classList.add('on');const f=b.querySelector('input,textarea,select');if(f&&!matchMedia('(max-width:700px)').matches)f.focus({preventScroll:true})}
-// keep a focused field visible above the keyboard and the sticky Save bar (smooth, iOS-like)
-function reveal(el){const go=()=>{const sc=$('#shb');if(!sc||!el.isConnected)return;const vv=window.visualViewport;const vh=vv?vv.height+vv.offsetTop:innerHeight;
-  const bar=sc.querySelector('.sk');const barH=bar?bar.getBoundingClientRect().height:0;const r=el.getBoundingClientRect();
-  const limit=Math.min(vh,sc.getBoundingClientRect().bottom)-barH-16;const top=sc.getBoundingClientRect().top+12;
-  let d=0;if(r.bottom>limit)d=r.bottom-limit;else if(r.top<top)d=r.top-top;if(Math.abs(d)>2)sc.scrollBy({top:d,behavior:'smooth'})};
- requestAnimationFrame(go);setTimeout(go,280);setTimeout(go,520)}
-function close(){$('#sh').classList.remove('on');clearTimeout(shT);shT=setTimeout(()=>{if(!$('#sh').classList.contains('on'))$('#shb').innerHTML=''},450)}
+function sheet(html){clearTimeout(shT);const b=$('#shb'),open=$('#sh').classList.contains('on');b.innerHTML=html;b.classList.remove('swap');if(open){void b.offsetWidth;b.classList.add('swap')}else b.scrollTop=0;$('#sh').classList.add('on');document.documentElement.classList.add('lock');if(window._fit)window._fit();const f=b.querySelector('input,textarea,select');if(f&&!matchMedia('(max-width:700px)').matches)f.focus({preventScroll:true})}
+// one smooth scroll per focus, after the keyboard has settled: the field ends up above the keyboard and any bottom buttons
+let revT=0;
+function reveal(el,now){clearTimeout(revT);revT=setTimeout(()=>{if(!el||!el.isConnected||document.activeElement!==el)return;
+  const vv=window.visualViewport,vTop=vv?vv.offsetTop:0,vBot=vv?vv.offsetTop+vv.height:innerHeight;const r=el.getBoundingClientRect();const sc=el.closest('#shb');
+  if(sc){const R=sc.getBoundingClientRect(),bar=sc.querySelector('.sk');const low=Math.min(bar&&bar.getBoundingClientRect().top>R.top+40?bar.getBoundingClientRect().top:R.bottom,vBot)-16,high=R.top+16;
+   let d=0;if(r.bottom>low)d=r.bottom-low;else if(r.top<high)d=r.top-high;if(Math.abs(d)>2)sc.scrollBy({top:d,behavior:'smooth'})}
+  else{const low=vBot-(document.documentElement.classList.contains('kb')?16:150),high=vTop+70;if(r.bottom>low||r.top<high)window.scrollBy({top:r.top-(vTop+(vBot-vTop)*.28),behavior:'smooth'})}},now?0:140)}
+function close(){const a=document.activeElement;if(a&&a.blur&&$('#shb').contains(a))a.blur();clearTimeout(revT);$('#sh').classList.remove('on');document.documentElement.classList.remove('lock');clearTimeout(shT);shT=setTimeout(()=>{const sh=$('#sh');if(!sh.classList.contains('on')){$('#shb').innerHTML='';sh.style.transition='none';sh.style.top=sh.style.height='';sh.style.bottom='';void sh.offsetHeight;sh.style.transition=''}},460)}
 $('#sh').addEventListener('click',e=>{if(e.target.id==='sh')close()});
 document.addEventListener('keydown',e=>{if(e.key==='Escape'&&$('#sh').classList.contains('on'))close()});
 function ask(t,txt,ok='Yes',danger){return new Promise(r=>{sheet(`<h3>${esc(t)}</h3><p>${esc(txt)}</p><div class="row"><button class="btn" id="y" ${danger?'style="background:var(--crit)"':''}>${esc(ok)}</button><button class="btn3" id="n">Cancel</button></div>`);$('#y').onclick=()=>{close();r(true)};$('#n').onclick=()=>{close();r(false)}})}
@@ -475,6 +481,8 @@ function metaSheet(insp){const m=insp?insp.meta:{inspector:st.me,date:isoToday()
  ${insp?'':`<h4>Zones</h4><div class="chips" id="tpl">${Object.keys(TPL).map(p=>`<button type="button" class="chip" data-t="${esc(p)}">${esc(p)}</button>`).join('')}</div><p class="note" id="tpln" style="margin:-6px 0 10px"></p><div id="zed"></div>`}
  <div class="row sk"><button class="btn" id="msv">${insp?'Save':'Create inspection'}</button><button class="btn3" id="mcl">Cancel</button></div>`);
  $('#mcl').onclick=close;
+ {const ins=META.map(([k])=>$('#m_'+k)).filter(Boolean);ins.forEach((x,k)=>{x.setAttribute('enterkeyhint',k<ins.length-1?'next':'done');
+  x.addEventListener('keydown',e=>{if(e.key!=='Enter')return;e.preventDefault();const n=ins[k+1];if(n&&n.type!=='date'){n.focus({preventScroll:true});reveal(n,true)}else if(n){x.blur();reveal(n,true)}else x.blur()})})}
  let zs=null,draw=null,cur=null;
  if(!insp){zs={list:[],touched:false};const box=$('#zed');
   const pick=(t,auto)=>{if(auto&&zs.touched)return;cur=t;zs.list=TPL[t].core.map(name=>({id:uid(),name}));zs.touched=false;$('#tpl').querySelectorAll('[data-t]').forEach(b=>b.setAttribute('aria-pressed',b.dataset.t===t));$('#tpln').textContent=`${t}: ${TPL[t].core.length} zones in walking order · based on ${TPL[t].n} past inspections. Drag ⠿ to reorder, tap a name to rename.`;draw=zoneEditor(box,zs,{extra:TPL[t].extra})};
@@ -603,13 +611,12 @@ function tileSheet(i,zid,id){const z=i.zones.find(x=>x.id===zid);const d=ordered
  $('#shb').querySelectorAll('[data-sv]').forEach(b=>b.onclick=()=>{sev=b.dataset.sv;$('#shb').querySelectorAll('[data-sv]').forEach(x=>x.setAttribute('aria-pressed',x===b));
   if(onlySug())ta.value=sugs()[0]||'';drawSug();
   if(sev==='Compliant'||ta.value){$('#tsn').scrollIntoView({block:'end',behavior:'smooth'})}else{ta.focus({preventScroll:true});reveal(ta)}});
- ta.addEventListener('focus',()=>reveal(ta));
  {const im=$('#shb .big');if(im&&im.dataset.full&&im.dataset.full!==im.getAttribute('src')){const f=new Image();f.onload=()=>{if(im.isConnected)im.src=f.src};f.src=im.dataset.full}
   const nx=nextPending(i,zid,d.ts);if(nx&&nx.id!==d.id&&nx.photos&&nx.photos[0]){const a=new Image();a.src=nx.photos[0].t||nx.photos[0].d;const b2=new Image();b2.src=nx.photos[0].d}}
  // optimistic: local state changes now, the server write runs in the background
  const save=async()=>{const desc=clean($('#tdesc').value);if(!SEV.includes(sev)){toast('Choose a status');return false}const o={...S.def[d.id],sev,desc};delete o.no;put('def',o);touch(i);return true};
  $('#tsn').onclick=async()=>{if(!await save())return;const n=nextPending(i,zid,d.ts);if(n)tileSheet(i,zid,n.id);else{close();toast('All items in this zone have a status')}};
- $('#tsc').onclick=async()=>{const changed=sev!==d.sev||clean($('#tdesc').value)!==d.desc;if(changed&&SEV.includes(sev))await save();close()};
+ $('#tsc').onclick=()=>{const changed=sev!==d.sev||clean($('#tdesc').value)!==d.desc;const go=changed&&SEV.includes(sev);const desc=clean($('#tdesc').value);close();if(go)setTimeout(()=>{const o={...S.def[d.id],sev,desc};delete o.no;put('def',o);touch(i)},460)};
  $('#tdl').onclick=async()=>{close();if(await ask('Delete item #'+d.no+'?','The photo and its notes are removed. This cannot be undone.','Delete',true)){await del('def',d.id);await touch(i)}}}
 
 // ================= render & events =================
@@ -670,8 +677,14 @@ addEventListener('hashchange',()=>{if($('#sh').classList.contains('on'))close();
 setInterval(()=>{if((st.route==='dashboard'||st.route==='inspectors')&&!$('#sh').classList.contains('on')&&!(document.activeElement&&document.activeElement.id==='q'))render()},30000);
 // ================= API layer: Telegram Mini App + Snaggit server =================
 const TG=window.Telegram&&window.Telegram.WebApp;if(TG){try{TG.ready();TG.expand();if(TG.isVersionAtLeast&&TG.isVersionAtLeast('7.7'))TG.disableVerticalSwipes()}catch(e){}}
-// sheet follows the visible area when the keyboard opens (Telegram iOS/Android)
-if(window.visualViewport){const fit=()=>{const vv=visualViewport,sh=document.getElementById('sh');if(!sh)return;sh.style.top=vv.offsetTop+'px';sh.style.height=vv.height+'px';sh.style.bottom='auto'};visualViewport.addEventListener('resize',fit);visualViewport.addEventListener('scroll',fit);fit()}
+// sheet follows the visible area while the keyboard moves (CSS animates top/height); bars hide while typing
+{const vv=window.visualViewport,H=document.documentElement,touch=matchMedia('(pointer:coarse)').matches;let t=0;
+ window._fit=()=>{const sh=document.getElementById('sh');if(!sh||!vv)return;if(!sh.classList.contains('on')&&sh.style.height)return;sh.style.top=vv.offsetTop+'px';sh.style.height=vv.height+'px';sh.style.bottom='auto'};
+ const typing=e=>e&&e.matches&&e.matches('input:not([type=file]):not([type=checkbox]),textarea,select');
+ if(vv){const on=()=>{const sh=document.getElementById('sh');if(sh&&sh.classList.contains('on'))window._fit();clearTimeout(t);t=setTimeout(()=>{const a=document.activeElement;if(typing(a))reveal(a,true)},160)};vv.addEventListener('resize',on);vv.addEventListener('scroll',on)}
+ if(touch){document.addEventListener('focusin',e=>{if(typing(e.target)){clearTimeout(H._kb);H.classList.add('kb');reveal(e.target)}});
+  document.addEventListener('focusout',e=>{if(typing(e.target)){clearTimeout(H._kb);H._kb=setTimeout(()=>{if(!typing(document.activeElement))H.classList.remove('kb')},120)}})}
+ else document.addEventListener('focusin',e=>{if(typing(e.target))reveal(e.target)})}
 const INIT=TG?TG.initData:'';
 async function api(path,opt={}){const h={'x-init-data':INIT};if(opt.body&&!(opt.body instanceof FormData))h['content-type']='application/json';
  const r=await fetch(path,{...opt,headers:h});if(!r.ok){let m='Error '+r.status;try{const j=await r.json();m=j.detail||m}catch(e){}throw new Error(m)}return r.json()}
