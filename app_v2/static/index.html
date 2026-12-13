@@ -329,7 +329,13 @@ let shT=null;
 function sheet(html){clearTimeout(shT);const b=$('#shb'),open=$('#sh').classList.contains('on');b.innerHTML=html;b.classList.remove('swap');if(open){void b.offsetWidth;b.classList.add('swap')}else b.scrollTop=0;$('#sh').classList.add('on');document.documentElement.classList.add('lock');const f=b.querySelector('input,textarea,select');if(f&&!matchMedia('(max-width:700px)').matches)f.focus({preventScroll:true})}
 // one smooth scroll per focus, after the keyboard has settled: the field ends up above the keyboard and any bottom buttons
 let revT=0;
-function reveal(el,now,kb){clearTimeout(revT);revT=setTimeout(()=>{if(!el||!el.isConnected||document.activeElement!==el)return;
+// open the keyboard from a tap without iOS jumping: a 1px field pinned at the top of the sheet takes focus first (keyboard starts rising),
+// the sheet glides the real field above the keyboard at the same time, then focus moves to it — one motion, no native jump
+function focusSmooth(el){const sc=el.closest('#shb');if(!sc){el.focus();return}let px=sc.querySelector('#kbproxy');
+ if(!px){px=document.createElement('input');px.id='kbproxy';px.tabIndex=-1;px.setAttribute('aria-hidden','true');px.autocomplete='off';px.style.cssText='position:sticky;top:0;display:block;width:1px;height:1px;margin:0 0 -1px;opacity:0;border:0;padding:0;font-size:16px;caret-color:transparent';sc.prepend(px)}
+ window._kbTarget=el;px.focus({preventScroll:true});
+ setTimeout(()=>{if(document.activeElement===px)el.focus({preventScroll:true});window._kbTarget=null},400)}
+function reveal(el,now,kb){clearTimeout(revT);revT=setTimeout(()=>{const ae=document.activeElement;if(!el||!el.isConnected||(ae!==el&&!(ae&&ae.id==='kbproxy')))return;
   const vv=window.visualViewport;const vTop=kb!=null?0:(vv?vv.offsetTop:0),vBot=kb!=null?innerHeight-kb:(vv?vv.offsetTop+vv.height:innerHeight);const r=el.getBoundingClientRect();const sc=el.closest('#shb');
   if(sc){const R=sc.getBoundingClientRect(),bar=sc.querySelector('.sk');const barH=bar?bar.getBoundingClientRect().height:0;
    const low=Math.min(vBot,R.bottom)-barH-14,high=Math.max(R.top,vTop)+14;
@@ -612,7 +618,7 @@ function tileSheet(i,zid,id){const z=i.zones.find(x=>x.id===zid);const d=ordered
  clr.onclick=()=>{ta.classList.add('wipe');setTimeout(()=>{ta.value='';ta.classList.remove('wipe');sync();if(sev&&sev!=='Compliant')ta.focus()},160)};
  $('#shb').querySelectorAll('[data-sv]').forEach(b=>b.onclick=()=>{sev=b.dataset.sv;$('#shb').querySelectorAll('[data-sv]').forEach(x=>x.setAttribute('aria-pressed',x===b));
   if(onlySug())ta.value=sugs()[0]||'';drawSug();
-  if(sev==='Compliant'||ta.value){$('#tsn').scrollIntoView({block:'end',behavior:'smooth'})}else{ta.focus({preventScroll:true})}});
+  if(sev==='Compliant'||ta.value){$('#tsn').scrollIntoView({block:'end',behavior:'smooth'})}else{focusSmooth(ta)}});
  {const im=$('#shb .big');if(im&&im.dataset.full&&im.dataset.full!==im.getAttribute('src')){const f=new Image();f.onload=()=>{if(im.isConnected)im.src=f.src};f.src=im.dataset.full}
   const nx=nextPending(i,zid,d.ts);if(nx&&nx.id!==d.id&&nx.photos&&nx.photos[0]){const a=new Image();a.src=nx.photos[0].t||nx.photos[0].d;const b2=new Image();b2.src=nx.photos[0].d}}
  // optimistic: local state changes now, the server write runs in the background
@@ -688,10 +694,10 @@ const TG=window.Telegram&&window.Telegram.WebApp;if(TG){try{TG.ready();TG.expand
  const setKb=v=>{const b=box();if(b)b.style.setProperty('--kb',Math.max(0,v)+'px')};
  const measure=()=>vv?Math.max(0,Math.round(innerHeight-(vv.offsetTop+vv.height))):0;
  if(touch){
-  document.addEventListener('focusin',e=>{const x=e.target;if(!typing(x))return;clearTimeout(tOut);H.classList.add('kb');
+  document.addEventListener('focusin',e=>{let x=e.target;if(!typing(x))return;if(x.id==='kbproxy'&&window._kbTarget)x=window._kbTarget;clearTimeout(tOut);H.classList.add('kb');
    if(inSheet(x)&&x.type!=='date'){const m=measure();const k=m>80?m:innerHeight<maxIH-80?0:kbH;setKb(k);reveal(x,true,k)}else reveal(x)});
   document.addEventListener('focusout',e=>{if(!typing(e.target))return;clearTimeout(tOut);tOut=setTimeout(()=>{if(!typing(document.activeElement)){H.classList.remove('kb');setKb(0)}},120)});
-  if(vv)vv.addEventListener('resize',()=>{clearTimeout(t);t=setTimeout(()=>{const a=document.activeElement;if(!typing(a))return;const m=measure();
+  if(vv)vv.addEventListener('resize',()=>{clearTimeout(t);t=setTimeout(()=>{let a=document.activeElement;if(!typing(a))return;if(a.id==='kbproxy'&&window._kbTarget)a=window._kbTarget;const m=measure();
    if(inSheet(a)){const learn=m>80?m:innerHeight<maxIH-80?0:null;if(learn!=null&&Math.abs(learn-kbH)>6){kbH=learn;ls.set('kbH',String(learn))}const k=m>80?m:0;setKb(k);reveal(a,true,k)}else reveal(a,true)},120)})}
  else document.addEventListener('focusin',e=>{if(typing(e.target))reveal(e.target)})}
 const INIT=TG?TG.initData:'';
