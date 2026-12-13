@@ -252,6 +252,12 @@ textarea.wipe{opacity:.15;transition:opacity .16s}
 #tabs,.mbar{transition:transform .32s cubic-bezier(.32,.72,0,1),opacity .2s}
 html.kb #tabs,html.kb .mbar{transform:translateY(130%);opacity:0;pointer-events:none}
 html.lock,html.lock body{overflow:hidden}
+
+/* the sheet keeps the full screen height even when Telegram shrinks the web view for the keyboard,
+   so nothing jumps when that resize lands; the keyboard simply covers the bottom */
+#sh{inset:auto;top:0;left:0;right:0;height:var(--fullH,100vh)}
+#shb{max-height:calc(var(--fullH,100vh) * .92)}
+@media(max-width:700px){#shb{max-height:calc(var(--fullH,100vh) * .94)}}
 </style>
 <div id="sh" role="dialog" aria-modal="true"><div id="shb"></div></div>
 <div id="toast" role="status"></div>
@@ -326,7 +332,7 @@ function openInsp(id){location.hash='insp-'+id}
 const cnt=i=>i.c||{Critical:0,Medium:0,Minor:0,Compliant:0};
 
 let shT=null;
-function sheet(html){clearTimeout(shT);const b=$('#shb'),open=$('#sh').classList.contains('on');b.innerHTML=html;b.classList.remove('swap');if(open){void b.offsetWidth;b.classList.add('swap')}else b.scrollTop=0;$('#sh').classList.add('on');document.documentElement.classList.add('lock');const f=b.querySelector('input,textarea,select');if(f&&!matchMedia('(max-width:700px)').matches)f.focus({preventScroll:true})}
+function sheet(html){clearTimeout(shT);const b=$('#shb'),open=$('#sh').classList.contains('on');b.innerHTML=html;b.classList.remove('swap');if(!b.contains(document.activeElement)){b.style.height='';b.style.setProperty('--kb','0px')}if(open){void b.offsetWidth;b.classList.add('swap')}else b.scrollTop=0;$('#sh').classList.add('on');document.documentElement.classList.add('lock');const f=b.querySelector('input,textarea,select');if(f&&!matchMedia('(max-width:700px)').matches)f.focus({preventScroll:true})}
 // one smooth scroll per focus, after the keyboard has settled: the field ends up above the keyboard and any bottom buttons
 let revT=0;
 // open the keyboard from a tap without iOS jumping: a 1px field pinned at the top of the sheet takes focus first (keyboard starts rising),
@@ -337,9 +343,9 @@ function focusSmooth(el){const sc=el.closest('#shb');if(!sc){el.focus();return}l
  setTimeout(()=>{if(document.activeElement===px)el.focus({preventScroll:true});window._kbTarget=null},400)}
 // scroll animated in JS with the keyboard's own timing (≈0.28 s, fast start, soft stop) — starts in the same frame as the keyboard
 function animScroll(sc,d,dur=280){if(Math.abs(d)<2)return;cancelAnimationFrame(sc._a);const s0=sc.scrollTop,max=sc.scrollHeight-sc.clientHeight,to=Math.max(0,Math.min(max,s0+d));if(Math.abs(to-s0)<2)return;
- const t0=performance.now();const st=n=>{const t=Math.min(1,(n-t0)/dur);sc.scrollTop=s0+(to-s0)*(1-Math.pow(1-t,3));if(t<1)sc._a=requestAnimationFrame(st)};sc.scrollTop=s0+(to-s0)*0.04;sc._a=requestAnimationFrame(st)}
+ const t0=performance.now();const st=()=>{const t=Math.max(0,Math.min(1,(performance.now()-t0)/dur));sc.scrollTop=s0+(to-s0)*(1-Math.pow(1-t,3));if(t<1)sc._a=requestAnimationFrame(st)};sc._a=requestAnimationFrame(st)}
 function reveal(el,now,kb){clearTimeout(revT);const run=()=>{const ae=document.activeElement;if(!el||!el.isConnected||(ae!==el&&!(ae&&ae.id==='kbproxy')))return;
-  const vv=window.visualViewport;const vTop=kb!=null?0:(vv?vv.offsetTop:0),vBot=kb!=null?innerHeight-kb:(vv?vv.offsetTop+vv.height:innerHeight);const r=el.getBoundingClientRect();const sc=el.closest('#shb');
+  const vv=window.visualViewport;const vTop=kb!=null?0:(vv?vv.offsetTop:0),vBot=kb!=null?(window._fullH||innerHeight)-kb:(vv?vv.offsetTop+vv.height:innerHeight);const r=el.getBoundingClientRect();const sc=el.closest('#shb');
   if(sc){const R=sc.getBoundingClientRect(),bar=sc.querySelector('.sk');const barH=bar?bar.getBoundingClientRect().height:0;
    const low=Math.min(vBot,R.bottom)-barH-14,high=Math.max(R.top,vTop)+14;
    let d=0;if(r.bottom>low)d=r.bottom-low;else if(r.top<high)d=r.top-high;animScroll(sc,d)}
@@ -691,18 +697,21 @@ setInterval(()=>{if((st.route==='dashboard'||st.route==='inspectors')&&!$('#sh')
 const TG=window.Telegram&&window.Telegram.WebApp;if(TG){try{TG.ready();TG.expand();if(TG.isVersionAtLeast&&TG.isVersionAtLeast('7.7'))TG.disableVerticalSwipes()}catch(e){}}
 // keyboard: the sheet does not resize. Its Save bar rises with the keyboard and the field scrolls above it in ONE motion,
 // using the keyboard height measured last time (first guess on iPhone ~43% of the screen; Android resizes the page itself).
-{const vv=window.visualViewport,H=document.documentElement,touch=matchMedia('(pointer:coarse)').matches,android=/Android/i.test(navigator.userAgent);
- let kbH=+(ls.get('kbH')||0)||(android?0:Math.round(innerHeight*.43));let t=0,tOut=0,maxIH=innerHeight;addEventListener('resize',()=>{if(!typing(document.activeElement))maxIH=Math.max(maxIH,innerHeight)});
+{const vv=window.visualViewport,H=document.documentElement,touch=matchMedia('(pointer:coarse)').matches;
  const typing=e=>e&&e.matches&&e.matches('input:not([type=file]):not([type=checkbox]),textarea,select');
+ // full height = the web view without keyboard (Telegram on iPhone shrinks the view AFTER the keyboard is up)
+ window._fullH=innerHeight;const setFull=()=>{window._fullH=innerHeight;H.style.setProperty('--fullH',innerHeight+'px')};setFull();
+ let kbH=+(ls.get('kbH')||0)||Math.round(innerHeight*.42),t=0,tOut=0,tFull=0;
+ addEventListener('resize',()=>{clearTimeout(tFull);tFull=setTimeout(()=>{if(!typing(document.activeElement)&&!H.classList.contains('kb'))setFull()},350)});
  const box=()=>document.getElementById('shb');const inSheet=e=>!!(e&&e.closest&&e.closest('#shb'));
- const setKb=v=>{const b=box();if(b)b.style.setProperty('--kb',Math.max(0,v)+'px')};
- const measure=()=>vv?Math.max(0,Math.round(innerHeight-(vv.offsetTop+vv.height))):0;
+ const setKb=v=>{const b=box();if(!b)return;if(v>0&&!b.style.height)b.style.height=b.getBoundingClientRect().height+'px';if(v<=0)b.style.height='';b.style.setProperty('--kb',Math.max(0,v)+'px')};  // lock the sheet height so the keyboard room never makes the sheet grow
+ const measure=()=>vv?Math.max(0,Math.round(window._fullH-(vv.offsetTop+vv.height))):0;  // works whether the view shrinks or the keyboard overlays
  if(touch){
   document.addEventListener('focusin',e=>{let x=e.target;if(!typing(x))return;if(x.id==='kbproxy'&&window._kbTarget)x=window._kbTarget;clearTimeout(tOut);H.classList.add('kb');
-   if(inSheet(x)&&x.type!=='date'){const m=measure();const k=m>80?m:innerHeight<maxIH-80?0:kbH;setKb(k);reveal(x,true,k)}else reveal(x)});
+   if(inSheet(x)&&x.type!=='date'){const m=measure();const k=m>80?m:kbH;setKb(k);reveal(x,true,k)}else reveal(x)});
   document.addEventListener('focusout',e=>{if(!typing(e.target))return;clearTimeout(tOut);tOut=setTimeout(()=>{if(!typing(document.activeElement)){H.classList.remove('kb');setKb(0)}},120)});
   if(vv)vv.addEventListener('resize',()=>{clearTimeout(t);t=setTimeout(()=>{let a=document.activeElement;if(!typing(a))return;if(a.id==='kbproxy'&&window._kbTarget)a=window._kbTarget;const m=measure();
-   if(inSheet(a)){const learn=m>80?m:innerHeight<maxIH-80?0:null;if(learn!=null&&Math.abs(learn-kbH)>6){kbH=learn;ls.set('kbH',String(learn))}const k=m>80?m:0;setKb(k);reveal(a,true,k)}else reveal(a,true)},120)})}
+   if(inSheet(a)&&m>80){if(Math.abs(m-kbH)>6){kbH=m;ls.set('kbH',String(m));setKb(m);reveal(a,true,m)}}else if(!inSheet(a))reveal(a,true)},120)})}
  else document.addEventListener('focusin',e=>{if(typing(e.target))reveal(e.target)})}
 const INIT=TG?TG.initData:'';
 async function api(path,opt={}){const h={'x-init-data':INIT};if(opt.body&&!(opt.body instanceof FormData))h['content-type']='application/json';
