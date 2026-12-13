@@ -33,6 +33,7 @@ DB_URL      = os.environ["DATABASE_URL"]
 WEBAPP_URL  = os.environ.get("WEBAPP_URL", "")
 MANAGERS    = {int(x) for x in os.environ.get("MANAGER_IDS", "").replace(" ", "").split(",") if x}
 PHOTOS_BKT  = os.environ.get("PHOTOS_BUCKET", "inspection-photos")
+LEGACY_TOKENS = [t.strip() for t in os.environ.get("LEGACY_BOT_TOKENS", "").split(",") if t.strip()]  # old bots: their Telegram file ids
 STATIC      = os.path.join(os.path.dirname(__file__), "static")
 SEV         = ("Critical", "Medium", "Minor", "Compliant")
 IDLE_MS     = 10_000
@@ -104,7 +105,7 @@ async def insp_rows(where: str, *args, me_id=None):
                (select coalesce(json_agg(json_build_object('id', z.id, 'name', z.name) order by z.position), '[]') from app.zones z where z.inspection_id = i.id) zones,
                (select coalesce(json_agg(x.name order by m.joined_at), '[]') from app.members m join app.inspectors x on x.id = m.inspector_id where m.inspection_id = i.id) members
         from app.inspections i join app.inspection_stats s on s.inspection_id = i.id
-        where {where} order by i.updated_at desc limit 300""", *args)
+        where {where} order by i.updated_at desc limit 1000""", *args)
     out = []
     for r in rows:
         out.append({
@@ -131,11 +132,52 @@ async def activity_rows(where: str, *args):
     return list(acc.values())
 
 
+# ─────────────────────────────── old-bot photos (Telegram file ids) ───────────────────────────────
+_tg_cache: dict = {}
+
+
+def tg_sig(fid: str) -> str:
+    return hmac.new(BOT_TOKEN.encode(), fid.encode(), hashlib.sha256).hexdigest()[:20]
+
+
+async def fetch_tg_file(fid: str) -> bytes | None:
+    if fid in _tg_cache:
+        return _tg_cache[fid]
+    import httpx
+    async with httpx.AsyncClient(timeout=30) as h:
+        for tok in LEGACY_TOKENS:  # a file id only works with the bot that received it
+            try:
+                r = await h.get(f"https://api.telegram.org/bot{tok}/getFile", params={"file_id": fid})
+                j = r.json()
+                if not j.get("ok"):
+                    continue
+                f = await h.get(f"https://api.telegram.org/file/bot{tok}/{j['result']['file_path']}")
+                if f.status_code == 200:
+                    if len(_tg_cache) > 300:
+                        _tg_cache.pop(next(iter(_tg_cache)))
+                    _tg_cache[fid] = f.content
+                    return f.content
+            except Exception as e:
+                log.warning(f"tg file fetch failed: {type(e).__name__}")
+    return None
+
+
+@app.get("/api/tgphoto/{fid}")
+async def tg_photo(fid: str, s: str = ""):
+    if not hmac.compare_digest(tg_sig(fid), s):
+        raise HTTPException(403)
+    raw = await fetch_tg_file(fid)
+    if not raw:
+        raise HTTPException(404)
+    from fastapi.responses import Response
+    return Response(raw, media_type="image/jpeg", headers={"Cache-Control": "private, max-age=86400"})
+
+
 # ─────────────────────────────── API ───────────────────────────────
 @app.get("/api/state")
-async def state(req: Request):
+async def state(req: Request, all: int = 0):
     u = await me(req)
-    insp = await insp_rows("i.source = 'app'")
+    insp = await insp_rows("true" if all else "i.source = 'app'")
     act = await activity_rows("a.inspection_id in (select id from app.inspections where source='app')")
     return {"me": {"name": u["name"], "role": u["role"]}, "insp": insp, "time": act, "now": int(time.time() * 1000)}
 
@@ -150,7 +192,9 @@ async def get_insp(iid: uuid.UUID, req: Request):
                                 where t.inspection_id = $1 order by t.created_at""", iid)
     urls = await signed_urls([p for r in items for p in r["photos"]])
     defs = [{"id": str(r["id"]), "insp": str(iid), "zone": str(r["zone_id"]), "sev": r["sev"], "desc": r["desc"],
-             "photos": [{"d": urls.get(p), "path": p} for p in r["photos"] if urls.get(p)], "by": r["by_name"] or "",
+             "photos": [{"d": urls.get(p), "path": p} for p in r["photos"] if urls.get(p)]
+                       + [{"d": f"/api/tgphoto/{p[3:]}?s={tg_sig(p[3:])}", "path": p} for p in r["photos"] if p.startswith("tg:") and LEGACY_TOKENS],
+             "by": r["by_name"] or "",
              "ts": ms(r["created_at"])} for r in items]
     return {"insp": rows[0], "defs": defs, "time": await activity_rows("a.inspection_id = $1", iid)}
 
@@ -369,6 +413,12 @@ async def build_and_send(rep):
             local = ""
             for p in t["photos"]:
                 if p.startswith("tg:"):
+                    raw = await fetch_tg_file(p[3:])
+                    if raw:
+                        local = os.path.join(work, f"{t['id']}.jpg")
+                        with open(local, "wb") as fh:
+                            fh.write(raw)
+                        break
                     continue
                 try:
                     raw = await asyncio.to_thread(lambda: sb().storage.from_(PHOTOS_BKT).download(p))
