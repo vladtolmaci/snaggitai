@@ -117,6 +117,50 @@ def sb():
     return legacy._sb()
 
 
+# Photos go through our own async HTTP/1.1 client. The SDK client is one shared HTTP/2 connection used from many threads:
+# when the storage edge drops it, every photo in flight fails at once ("Broken pipe" / "Connection reset by peer").
+import httpx
+_SUPA = os.environ.get("SUPABASE_URL", "").rstrip("/")
+_SKEY = os.environ.get("SUPABASE_KEY", "")
+_http: httpx.AsyncClient | None = None
+
+
+def http() -> httpx.AsyncClient:
+    global _http
+    if _http is None:
+        _http = httpx.AsyncClient(http2=False, timeout=httpx.Timeout(60, connect=10),
+                                  limits=httpx.Limits(max_connections=24, max_keepalive_connections=12, keepalive_expiry=8),
+                                  headers={"Authorization": f"Bearer {_SKEY}", "apikey": _SKEY})
+    return _http
+
+
+async def storage_call(method: str, url: str, tries: int = 5, **kw) -> httpx.Response:
+    for attempt in range(tries):
+        try:
+            r = await http().request(method, f"{_SUPA}/storage/v1/{url}", **kw)
+            if r.status_code < 500 and r.status_code not in (408, 429):
+                return r
+            err = f"HTTP {r.status_code} {r.text[:120]}"
+        except httpx.TransportError as e:   # broken/stale connection: httpx drops it, next try opens a fresh one
+            err = repr(e)
+        if attempt == tries - 1:
+            raise RuntimeError(err)
+        log.warning(f"storage {method} retry {attempt + 1}: {err}")
+        await asyncio.sleep(min(0.4 * 2 ** attempt, 4) + random.random() * 0.3)
+
+
+async def put_photo(path: str, raw: bytes):
+    r = await storage_call("POST", f"object/{PHOTOS_BKT}/{path}", content=raw,
+                           headers={"content-type": "image/jpeg", "x-upsert": "true", "cache-control": "max-age=31536000"})
+    if r.status_code >= 300:
+        raise RuntimeError(f"upload HTTP {r.status_code} {r.text[:120]}")
+
+
+async def remove_photos(paths: list[str]):
+    for k in range(0, len(paths), 500):
+        await storage_call("DELETE", f"object/{PHOTOS_BKT}", json={"prefixes": paths[k:k + 500]})
+
+
 _url_cache: dict = {}  # path -> (url, expires_at): stable URLs so phones keep photos in their cache
 
 
@@ -125,14 +169,13 @@ async def signed_urls(paths: list[str]) -> dict:
     now = time.time()
     need = [p for p in paths if p not in _url_cache or _url_cache[p][1] < now + 600]
     if need:
-        def run(chunk):
-            return sb().storage.from_(PHOTOS_BKT).create_signed_urls(chunk, 86400)
         try:
             for k in range(0, len(need), 200):
-                for r in await asyncio.to_thread(run, need[k:k + 200]):
-                    u = r.get("signedURL") or r.get("signedUrl")
-                    if u and r.get("path"):
-                        _url_cache[r["path"]] = (u, now + 86400)
+                r = await storage_call("POST", f"object/sign/{PHOTOS_BKT}", json={"expiresIn": 86400, "paths": need[k:k + 200]})
+                for x in (r.json() if r.status_code < 300 else []):
+                    u = x.get("signedURL") or x.get("signedUrl")
+                    if u and x.get("path") and not x.get("error"):
+                        _url_cache[x["path"]] = (u if u.startswith("http") else f"{_SUPA}/storage/v1{u}", now + 86400)
         except Exception as e:
             log.warning(f"signed urls failed: {e!r}")
     return {p: _url_cache[p][0] for p in paths if p in _url_cache}
@@ -333,7 +376,7 @@ async def delete_insp(iid: uuid.UUID, req: Request):
     await pool.execute("delete from app.inspections where id=$1 and source='app'", iid)
     if paths:
         try:
-            await asyncio.to_thread(lambda: sb().storage.from_(PHOTOS_BKT).remove(paths))
+            await remove_photos(paths)
         except Exception as e:
             log.warning(f"photo cleanup failed: {e!r}")
     return {"ok": True}
@@ -368,26 +411,21 @@ async def add_photos(iid: uuid.UUID, req: Request, zone_id: str = Form(...), fil
             return None
         item_id = uuid.uuid4()
         path = f"app/{iid.hex}/{item_id.hex}/1.jpg"
-        st = sb().storage.from_(PHOTOS_BKT)
-        for attempt in range(3):
-            try:
-                await asyncio.to_thread(lambda: st.upload(path, raw, {"content-type": "image/jpeg", "upsert": "true"}))
-                break
-            except Exception as e:
-                log.warning(f"photo upload attempt {attempt + 1}: {e!r}")
-                if attempt == 2:
-                    return None
-                await asyncio.sleep(1 + attempt)
+        try:
+            await put_photo(path, raw)
+        except Exception as e:
+            log.warning(f"photo upload failed after retries: {e}")
+            return None
         if k < len(traws) and traws[k]:
             try:
-                await asyncio.to_thread(lambda: st.upload(thumb_path(path), traws[k], {"content-type": "image/jpeg", "upsert": "true"}))
+                await put_photo(thumb_path(path), traws[k])
             except Exception as e:
-                log.warning(f"thumb upload failed: {e!r}")
+                log.warning(f"thumb upload failed: {e}")  # tile falls back to the full photo
         try:
             await pool.execute("""insert into app.items (id, inspection_id, zone_id, sev, "desc", photos, created_by, created_at)
                                   values ($1,$2,$3,'','',$4,$5, to_timestamp($6))""", item_id, iid, zid, [path], u["id"], base + k / 1000)
         except asyncpg.ForeignKeyViolationError:  # zone or inspection deleted meanwhile
-            await asyncio.to_thread(lambda: st.remove([path, thumb_path(path)]))
+            await remove_photos([path, thumb_path(path)])
             return "gone"
         return item_id.hex
 
@@ -432,7 +470,7 @@ async def delete_item(item_id: uuid.UUID, req: Request):
     paths = [p for p in (r["photos"] if r else []) if not p.startswith("tg:")]
     if paths:
         try:
-            await asyncio.to_thread(lambda: sb().storage.from_(PHOTOS_BKT).remove(paths))
+            await remove_photos(paths)
         except Exception:
             pass
     return {"ok": True}
@@ -540,7 +578,10 @@ async def build_and_send(rep):
                         break
                     continue
                 try:
-                    raw = await asyncio.to_thread(lambda: sb().storage.from_(PHOTOS_BKT).download(p))
+                    rr = await storage_call("GET", f"object/authenticated/{PHOTOS_BKT}/{p}")
+                    if rr.status_code >= 300:
+                        raise RuntimeError(f"download HTTP {rr.status_code}")
+                    raw = rr.content
                     local = os.path.join(work, f"{t['id']}.jpg")
                     with open(local, "wb") as fh:
                         fh.write(raw)
