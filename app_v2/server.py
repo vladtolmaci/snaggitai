@@ -213,6 +213,7 @@ async def insp_rows(where: str, *args, me_id=None):
             "created": ms(r["created_at"]), "updated": ms(r["updated_at"]), "doneAt": ms(r["done_at"]),
             "n": r["defects"], "c": {"Critical": r["critical"], "Medium": r["medium"], "Minor": r["minor"], "Compliant": r["compliant"]},
             "u": r["to_review"], "zf": r["zones_done"], "ph": r["photos"], "activeMs": r["active_ms"], "tpl": r["template"],
+            "rep": PROG[r["id"].hex].public() if r["id"].hex in PROG else None,
         })
     return out
 
@@ -520,10 +521,20 @@ async def desnag(unit: str, req: Request):
 @app.post("/api/inspections/{iid}/report")
 async def request_report(iid: uuid.UUID, req: Request):
     u = await me(req)
-    await pool.execute("""insert into app.reports (inspection_id, requested_by) values ($1,$2)
-                          on conflict (inspection_id) where status in ('queued','running') do nothing""", iid, u["id"])
+    new = await pool.fetchval("""insert into app.reports (inspection_id, requested_by) values ($1,$2)
+                          on conflict (inspection_id) where status in ('queued','running') do nothing returning id""", iid, u["id"])
+    pr = PROG.get(iid.hex)
+    if new and not (pr and pr.state in ("queued", "running")):
+        i = await pool.fetchrow("select meta from app.inspections where id=$1", iid)
+        meta = dict(i["meta"]) if not isinstance(i["meta"], str) else json.loads(i["meta"])
+        pr = Prog(iid, f"{meta.get('project', '?')} {meta.get('unit', '')}".strip(), u["name"])
+        pr.total = await pool.fetchval("select count(*) from app.items where inspection_id=$1 and sev<>''", iid) or 0
+        pr.recipients = await prog_recipients(iid)
+        PROG[iid.hex] = pr
+        asyncio.create_task(prog_push(pr, force=True))
+        asyncio.create_task(prog_ticker(pr))
     pos = await pool.fetchval("select count(*) from app.reports where status in ('queued','running')")
-    return {"queued": True, "position": pos}
+    return {"queued": True, "position": pos, "rep": pr.public() if pr else None}
 
 
 @app.get("/api/inspectors")
@@ -545,6 +556,98 @@ async def assets(path: str):
     return FileResponse(full)
 
 
+# ─────────────────────────────── report progress (in memory; one process) ───────────────────────────────
+import html as _html
+STAGES = [("In queue", 0, 5), ("Preparing photos", 5, 55), ("Writing summary (AI)", 55, 75), ("Building PDF", 75, 92), ("Sending to team", 92, 100)]
+PROG: dict = {}   # inspection hex -> Prog
+
+
+class Prog:
+    def __init__(self, iid: uuid.UUID, title: str, by: str):
+        self.iid, self.title, self.by = iid, title, by
+        self.state, self.k, self.t0, self.exp = "queued", 0, time.time(), 20.0
+        self.n, self.total, self.parts, self.size = 0, 0, 0, 0
+        self.msgs: dict = {}          # chat id -> telegram message id
+        self.last_text, self.last_edit, self.started, self.ended = "", 0.0, time.time(), None
+        self.recipients: list = []
+        self.error = ""
+
+    def stage(self, k: int, exp: float):
+        self.k, self.t0, self.exp, self.state = k, time.time(), max(exp, 1.0), "running"
+
+    def pct(self) -> int:
+        if self.state == "done":
+            return 100
+        lo, hi = STAGES[self.k][1], STAGES[self.k][2]
+        if self.k == 1 and self.total:
+            f = self.n / self.total
+        else:
+            f = min(0.95, (time.time() - self.t0) / self.exp)
+        return int(round(lo + (hi - lo) * f))
+
+    def eta(self) -> int:
+        if self.state in ("done", "failed"):
+            return 0
+        left = max(0.0, self.exp - (time.time() - self.t0))
+        if self.k == 1 and self.total and self.n:
+            left = (time.time() - self.t0) / self.n * (self.total - self.n)
+        tot = self.total or 120
+        exp = [10, 0.6 * tot, 60, 0.9 * tot, 20]          # rough seconds per stage
+        later = exp[self.k + 1:]
+        return int(left + sum(later))
+
+    def public(self) -> dict:
+        return {"state": self.state, "k": self.k, "pct": self.pct(), "n": self.n, "total": self.total, "eta": self.eta(),
+                "by": self.by, "error": self.error[:200], "started": int(self.started * 1000),
+                "ended": int(self.ended * 1000) if self.ended else None, "to": len(self.recipients), "size": self.size}
+
+    def text(self) -> str:
+        t = _html.escape(self.title)
+        if self.state == "failed":
+            return f"❌ <b>PDF failed</b>\n{t}\n{_html.escape(self.error[:200])}\nYour data is safe — tap Build PDF to retry."
+        if self.state == "done":
+            return f"✅ <b>PDF ready — sent below</b>\n{t} · started by {_html.escape(self.by)}\n<code>■■■■■■■■■■</code> 100%"
+        p = self.pct(); n = p // 10
+        lines = []
+        for i, (name, _, _) in enumerate(STAGES):
+            label = f"Photos {self.n}/{self.total}" if i == 1 and self.total else name
+            mark = "✓" if i < self.k else ("›" if i == self.k else "·")
+            lines.append(f"{mark} {label}" if i != self.k else f"{mark} <b>{label}</b>")
+        mins = max(1, round(self.eta() / 60))
+        return (f"⏳ <b>Building PDF…</b>\n{t} · started by {_html.escape(self.by)}\n<code>{'■' * n}{'□' * (10 - n)}</code> {p}%\n\n"
+                + "\n".join(lines) + f"\n\nAbout {mins} min left · you can keep working")
+
+
+async def prog_recipients(iid: uuid.UUID) -> list:
+    rows = await pool.fetch("""select distinct x.telegram_id from app.members m join app.inspectors x on x.id=m.inspector_id
+                               where m.inspection_id=$1 and x.telegram_id is not null""", iid)
+    return list(dict.fromkeys([r["telegram_id"] for r in rows] + sorted(MANAGERS)))
+
+
+async def prog_push(pr: Prog, force: bool = False):
+    """One Telegram message per person, edited in place (throttled: Telegram limits edits)."""
+    txt = pr.text()
+    if not force and (txt == pr.last_text or time.time() - pr.last_edit < 4):
+        return
+    pr.last_text, pr.last_edit = txt, time.time()
+    for chat in pr.recipients:
+        try:
+            if chat in pr.msgs:
+                await tg.bot.edit_message_text(chat_id=chat, message_id=pr.msgs[chat], text=txt, parse_mode="HTML")
+            else:
+                m = await tg.bot.send_message(chat_id=chat, text=txt, parse_mode="HTML", disable_notification=False)
+                pr.msgs[chat] = m.message_id
+        except Exception as e:
+            if "not modified" not in str(e).lower():
+                log.warning(f"progress message to {chat}: {e!r}")
+
+
+async def prog_ticker(pr: Prog):
+    while pr.state in ("queued", "running"):
+        await asyncio.sleep(5)
+        await prog_push(pr)
+
+
 # ─────────────────────────────── PDF worker ───────────────────────────────
 def fmt_date(s: str) -> str:
     m = re.match(r"^(\d{4})-(\d\d)-(\d\d)$", s or "")
@@ -563,43 +666,61 @@ async def build_and_send(rep):
     zones = await pool.fetch("select * from app.zones where inspection_id=$1 order by position", iid)
     items = await pool.fetch("select * from app.items where inspection_id=$1 and sev <> '' order by created_at", iid)
     work = tempfile.mkdtemp(prefix=f"rep_{iid}_")
-    zones_bot = []
-    for k, z in enumerate(zones, 1):
-        defects = []
-        for t in [t for t in items if t["zone_id"] == z["id"]]:
+    pr = PROG.get(iid.hex)
+    if not pr:   # queued before a restart: rebuild the progress card
+        by = await pool.fetchval("select name from app.inspectors where id=$1", rep["requested_by"]) or "—"
+        pr = Prog(iid, f"{meta.get('project', '?')} {meta.get('unit', '')}".strip(), by)
+        pr.recipients = await prog_recipients(iid)
+        PROG[iid.hex] = pr
+        asyncio.create_task(prog_ticker(pr))
+    pr.total, pr.n = len(items), 0
+    pr.stage(1, 0.6 * max(1, len(items)))
+    await prog_push(pr, force=True)
+    sem = asyncio.Semaphore(8)   # 8 photos at a time instead of one by one
+
+    async def fetch(t):
+        async with sem:
             local = ""
             for p in t["photos"]:
-                if p.startswith("tg:"):
-                    raw = await fetch_tg_file(p[3:])
-                    if raw:
-                        local = os.path.join(work, f"{t['id']}.jpg")
-                        with open(local, "wb") as fh:
-                            fh.write(raw)
-                        break
-                    continue
                 try:
-                    rr = await storage_call("GET", f"object/authenticated/{PHOTOS_BKT}/{p}")
-                    if rr.status_code >= 300:
-                        raise RuntimeError(f"download HTTP {rr.status_code}")
-                    raw = rr.content
+                    if p.startswith("tg:"):
+                        raw = await fetch_tg_file(p[3:])
+                        if not raw:
+                            continue
+                    else:
+                        rr = await storage_call("GET", f"object/authenticated/{PHOTOS_BKT}/{p}")
+                        if rr.status_code >= 300:
+                            raise RuntimeError(f"download HTTP {rr.status_code}")
+                        raw = rr.content
                     local = os.path.join(work, f"{t['id']}.jpg")
                     with open(local, "wb") as fh:
                         fh.write(raw)
                     break
                 except Exception as e:
                     log.warning(f"photo download failed {p}: {e!r}")
-            defects.append({"severity": t["sev"].lower(), "description": legacy.trunc(t["desc"], 100), "photo_path": local})
+            pr.n += 1
+            return t["id"], local
+
+    local_of = dict(await asyncio.gather(*(fetch(t) for t in items)))
+    zones_bot = []
+    for k, z in enumerate(zones, 1):
+        defects = [{"severity": t["sev"].lower(), "description": legacy.trunc(t["desc"], 100), "photo_path": local_of.get(t["id"], "")}
+                   for t in items if t["zone_id"] == z["id"]]
         zones_bot.append({"zone_number": k, "name": z["name"], "type": "regular", "defects": defects})
     counts = {s: sum(1 for z in zones_bot for d in z["defects"] if d["severity"] == s) for s in ("critical", "medium", "minor", "compliant")}
     total = counts["critical"] + counts["medium"] + counts["minor"]
+    pr.stage(2, 60); await prog_push(pr, force=True)
     ai = await legacy.generate_ai_texts(meta_bot, zones_bot)
+    pr.stage(3, 0.9 * max(1, len(items))); await prog_push(pr, force=True)
     pdf = await legacy._build_pdf(meta_bot, zones_bot, counts, total, ai)
     size_mb = os.path.getsize(pdf) / 1048576
     parts = await asyncio.to_thread(legacy.split_pdf_by_size, pdf, max_bytes=42 * 1024 * 1024) if size_mb >= 48 else [pdf]
     urls = [await asyncio.to_thread(legacy.upload_pdf_to_storage, p, str(iid), f"{meta.get('unit', 'report')}_part{n}of{len(parts)}" if len(parts) > 1 else meta.get("unit", "report"))
             for n, p in enumerate(parts, 1)]
-    members = await pool.fetch("""select x.telegram_id from app.members m join app.inspectors x on x.id=m.inspector_id
-                                  where m.inspection_id=$1 and x.telegram_id is not null""", iid)
+    pr.size = os.path.getsize(pdf)
+    pr.recipients = await prog_recipients(iid)   # anyone who joined meanwhile, plus managers
+    pr.stage(4, 12 * len(pr.recipients) * len(parts)); await prog_push(pr, force=True)
+    members = [{"telegram_id": c} for c in pr.recipients]
     caption = (f"✅ <b>Inspection report</b>\n\n🏗 {legacy.trunc(meta.get('project', '?'), 60)} — Unit {legacy.trunc(meta.get('unit', '?'), 20)}\n"
                f"📊 {counts['critical']} critical | {counts['medium']} medium | {counts['minor']} minor | {counts['compliant']} compliant")
     for m in members:
@@ -609,7 +730,8 @@ async def build_and_send(rep):
                 try:
                     with open(p, "rb") as fh:
                         await tg.bot.send_document(chat_id=m["telegram_id"], document=fh, filename=os.path.basename(p), caption=cap,
-                                                   parse_mode="HTML", read_timeout=120, write_timeout=120, connect_timeout=30)
+                                                   parse_mode="HTML", read_timeout=180, write_timeout=180, connect_timeout=30)
+                    log.info(f"report {iid.hex[:8]}: part {n}/{len(parts)} sent to {m['telegram_id']}")
                     break
                 except Exception as e:
                     log.warning(f"send part {n} to {m['telegram_id']} attempt {attempt + 1}: {e!r}")
@@ -632,11 +754,19 @@ async def worker():
             try:
                 urls = await build_and_send(rep)
                 await pool.execute("update app.reports set status='done', parts=$2, finished_at=now() where id=$1", rep["id"], urls)
+                pr = PROG.get(rep["inspection_id"].hex)
+                if pr:
+                    pr.state, pr.ended = "done", time.time()
+                    await prog_push(pr, force=True)
             except Exception as e:
                 log.error(f"report {rep['id']} failed: {e!r}", exc_info=True)
+                pr = PROG.get(rep["inspection_id"].hex)
+                if pr:
+                    pr.state, pr.ended, pr.error = "failed", time.time(), str(e)
+                    await prog_push(pr, force=True)
                 await pool.execute("update app.reports set status='failed', error=$2, finished_at=now() where id=$1", rep["id"], str(e)[:500])
                 req = await pool.fetchval("select x.telegram_id from app.inspectors x where x.id=$1", rep["requested_by"])
-                if req:
+                if req and not pr:
                     msg = str(e).replace("<", "&lt;").replace(">", "&gt;")[:300]  # regression rule 8
                     await tg.bot.send_message(chat_id=req, text=f"❌ PDF failed: {msg}\nYour data is safe; tap Build PDF to retry.")
         except Exception as e:
