@@ -605,6 +605,109 @@ async def ics_feed(token: str):
                     headers={"Cache-Control": "no-cache"})
 
 
+# ─────────────────────────────── Google Calendar connect (owner) ───────────────────────────────
+_oauth_states: dict = {}
+GSCOPE = "openid email https://www.googleapis.com/auth/calendar"
+AUTH_URL = os.environ.get("GCAL_AUTH_URL", "https://accounts.google.com/o/oauth2/v2/auth")
+
+
+def _redirect_uri(req: Request):
+    base = (S.WEBAPP_URL or str(req.base_url)).rstrip("/")
+    return f"{base}/api/crm/gcal/callback"
+
+
+@router.get("/api/crm/gcal/status")
+async def gcal_status(req: Request):
+    await who(req)
+    return {"ready": gcal.oauth_ready() or bool(gcal.SA), "connected": gcal.enabled(), "signedIn": bool(gcal.CFG["rt"]) or bool(gcal.SA),
+            "account": gcal.CFG["account"] or gcal.sa_email(), "calendar": gcal.CFG["name"] or gcal.calendar_id(),
+            "redirect": _redirect_uri(req)}
+
+
+@router.post("/api/crm/gcal/connect")
+async def gcal_connect(req: Request):
+    u = await who(req); need(u, "owner")
+    if not gcal.oauth_ready():
+        raise HTTPException(400, "Google sign-in is not set up yet (GCAL_CLIENT_ID / GCAL_CLIENT_SECRET)")
+    st = secrets.token_urlsafe(24)
+    _oauth_states[st] = (u["id"], time.time() + 900)
+    from urllib.parse import urlencode
+    q = urlencode({"client_id": gcal.CLIENT_ID, "redirect_uri": _redirect_uri(req), "response_type": "code", "scope": GSCOPE,
+                   "access_type": "offline", "prompt": "consent", "include_granted_scopes": "true", "state": st})
+    return {"url": f"{AUTH_URL}?{q}"}
+
+
+@router.get("/api/crm/gcal/callback")
+async def gcal_callback(req: Request, state: str = "", code: str = "", error: str = ""):
+    """Google sends the browser back here after sign-in. The state proves it was the owner who started it."""
+    from fastapi.responses import HTMLResponse
+    s = _oauth_states.pop(state, None)
+    def page(msg, ok):
+        return HTMLResponse(f"""<!doctype html><meta name=viewport content="width=device-width,initial-scale=1">
+        <body style="font-family:system-ui;padding:40px;text-align:center"><h2 style="color:{'#007E50' if ok else '#C62A2F'}">{S._html.escape(msg)}</h2>
+        <p><a href="/crm#calendar">Back to Snaggit CRM</a></p><script>setTimeout(()=>location.href='/crm#calendar',{1500 if ok else 8000})</script>""")
+    if error or not code or not s or s[1] < time.time():
+        return page("Google sign-in was cancelled or expired. Try Connect again.", False)
+    import httpx
+    async with httpx.AsyncClient(timeout=20) as c:
+        r = await c.post(gcal.TOKEN_URL, data={"code": code, "client_id": gcal.CLIENT_ID, "client_secret": gcal.CLIENT_SECRET,
+                                                "redirect_uri": _redirect_uri(req), "grant_type": "authorization_code"})
+    if r.status_code >= 300 or not r.json().get("refresh_token"):
+        S.log.warning(f"gcal oauth: HTTP {r.status_code} {r.text[:200]}")
+        return page("Google did not give access. Try Connect again.", False)
+    j = r.json()
+    acct = ""
+    try:
+        import base64
+        p = j.get("id_token", "").split(".")[1]
+        acct = json.loads(base64.urlsafe_b64decode(p + "=" * (-len(p) % 4))).get("email", "")
+    except Exception:
+        pass
+    await S.pool.execute("""insert into app.crm_gcal_state (id, refresh_token, account, sync_token) values (1,$1,$2,null)
+                            on conflict (id) do update set refresh_token=excluded.refresh_token, account=excluded.account, sync_token=null""",
+                         j["refresh_token"], acct)
+    gcal.CFG.update(rt=j["refresh_token"], account=acct)
+    gcal._tok = ("", 0.0)
+    return page(f"Google Calendar connected ({acct}). Now pick the team calendar in the CRM.", True)
+
+
+@router.get("/api/crm/gcal/calendars")
+async def gcal_calendars(req: Request):
+    u = await who(req); need(u, "owner")
+    if not gcal.CFG["rt"]:
+        raise HTTPException(400, "Connect Google first")
+    try:
+        return {"calendars": await gcal.calendars()}
+    except Exception as e:
+        raise HTTPException(502, f"Google: {e}")
+
+
+@router.post("/api/crm/gcal/calendar")
+async def gcal_pick(req: Request):
+    u = await who(req); need(u, "owner")
+    b = await req.json()
+    cid, name = clean(b.get("id"), 300), clean(b.get("name"), 200)
+    if not cid:
+        raise HTTPException(400, "pick a calendar")
+    changed = cid != gcal.CFG["cal"]
+    await S.pool.execute("update app.crm_gcal_state set calendar_id=$1, calendar_name=$2, sync_token=case when $3 then null else sync_token end where id=1",
+                         cid, name, changed)
+    if changed:
+        await S.pool.execute("delete from app.crm_gcal")
+    gcal.CFG.update(cal=cid, name=name)
+    asyncio.create_task(gcal.resync_all())
+    return {"ok": True}
+
+
+@router.post("/api/crm/gcal/disconnect")
+async def gcal_disconnect(req: Request):
+    u = await who(req); need(u, "owner")
+    await S.pool.execute("update app.crm_gcal_state set refresh_token=null, calendar_id=null, calendar_name=null, account=null, sync_token=null where id=1")
+    await S.pool.execute("delete from app.crm_gcal")
+    gcal.CFG.update(rt="", cal="", name="", account="")
+    return {"ok": True}
+
+
 # ─────────────────────────────── dashboard ───────────────────────────────
 @router.get("/api/crm/dashboard")
 async def dashboard(req: Request):

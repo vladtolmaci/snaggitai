@@ -381,14 +381,15 @@ async function calendar() {
   const base = state.calBase ? new Date(state.calBase) : new Date();
   const mon = new Date(base); mon.setDate(mon.getDate() - ((mon.getDay() + 6) % 7));
   const days = [...Array(14)].map((_, i) => { const x = new Date(mon); x.setDate(mon.getDate() + i); return x.toISOString().slice(0, 10); });
-  const d = await api(`/api/crm/calendar?start=${days[0]}&end=${days[13]}`);
+  const [d, gs] = await Promise.all([api(`/api/crm/calendar?start=${days[0]}&end=${days[13]}`), api('/api/crm/gcal/status')]);
   const t = todayISO();
   const shift = (n) => { const x = new Date(mon); x.setDate(x.getDate() + n); state.calBase = x.toISOString(); route(); };
   window.calShift = shift;
-  $('#main').innerHTML = `<div class="row"><h1>Calendar</h1><div class="sp"></div>${CFG.gcal ? '<span class="chip">✓ Synced with the team Google Calendar</span>' : '<button class="btn sm gh" onclick="gcal()">Connect Google Calendar</button>'}<button class="btn sm" onclick="calShift(-7)">←</button><button class="btn sm" onclick="state.calBase=null;route()">Today</button><button class="btn sm" onclick="calShift(7)">→</button></div>
+  $('#main').innerHTML = `<div class="row"><h1>Calendar</h1><div class="sp"></div><span id="gst"></span><button class="btn sm" onclick="calShift(-7)">←</button><button class="btn sm" onclick="state.calBase=null;route()">Today</button><button class="btn sm" onclick="calShift(7)">→</button></div>
   <div class="row sub" style="gap:14px"><span><span class="chip">Inspection</span></span><span><span class="chip amb">Developer follow-up</span></span><span><span class="chip" style="background:#EEF0FF;color:#3B3F9A">Task</span></span></div>
   <div class="cal">${days.map((x) => `<div class="${x === t ? 'today' : ''} ${x < t ? 'out' : ''}"><div class="h">${new Date(x + 'T00:00:00').toLocaleDateString('en-GB', {weekday: 'short'})} ${dfmt(x)}</div>
     ${d.events.filter((e) => e.date === x).map((e) => `<a class="e ${e.type}" href="${e.objectId ? '#object/' + e.objectId : '#tasks'}" title="${esc(e.title)}">${esc(e.title)}${e.who ? ' · ' + esc(e.who) : ''}</a>${e.type === 'inspection' && TG ? `<a class="e" style="background:var(--g);color:#fff" href="/?crm=${e.objectId}&k=${e.kind}">▶ Start</a>` : ''}`).join('')}</div>`).join('')}</div>`;
+  drawGcal(gs);
 }
 
 window.gcal = async (rotate) => {
@@ -402,6 +403,31 @@ window.gcal = async (rotate) => {
     <p class="sub" style="margin:12px 0 0">Google refreshes subscribed calendars on its own schedule, usually within a few hours, so a new date shows up there with a delay. The CRM calendar and Telegram messages are instant.</p>
     <div class="row" style="margin-top:14px"><button class="btn sm" onclick="if(confirm('Make a new link? The old one stops working.'))gcal(true)">Reset link</button><div class="sp"></div><button class="btn" onclick="closeModal()">Done</button></div>`);
 };
+
+function drawGcal(gs) {
+  const el = $('#gst'); if (!el) return;
+  const own = ME.role === 'owner';
+  if (gs.connected) el.innerHTML = `<span class="chip">✓ Synced with Google Calendar · ${esc(gs.calendar)}</span>${own ? ' <a href="#" onclick="gcalPick();return false" class="sub">change</a>' : ''}`;
+  else if (own) el.innerHTML = `<button class="btn sm pri" onclick="gcalConnect()">Connect Google Calendar</button>`;
+  else el.innerHTML = `<button class="btn sm gh" onclick="gcal()">Add to my calendar</button>`;
+  if (own && gs.signedIn && !gs.connected && !state.pickShown) { state.pickShown = true; gcalPick(); }
+}
+window.gcalConnect = async () => {
+  const gs = await api('/api/crm/gcal/status');
+  if (!gs.ready) return modal(`<h2 style="margin-bottom:10px">One-time setup in Google Cloud</h2><p class="sub">Google needs to know the CRM before the Connect button can open Google sign-in. Ask Claude to walk you through it, or do it yourself:</p>
+    <ol class="sub" style="line-height:1.6"><li>console.cloud.google.com → APIs &amp; Services → Library → enable <b>Google Calendar API</b>.</li><li>OAuth consent screen → type <b>Internal</b> → app name “Snaggit CRM”.</li><li>Credentials → Create credentials → OAuth client ID → <b>Web application</b> → Authorized redirect URI:<br><input readonly value="${esc(gs.redirect)}" onclick="this.select()" style="width:100%;height:36px;border:1px solid #CFD8D3;border-radius:8px;padding:0 8px;margin-top:4px"></li><li>Put the Client ID and Client secret into Railway → snaggit-app-v2 → Variables as <b>GCAL_CLIENT_ID</b> and <b>GCAL_CLIENT_SECRET</b>.</li></ol>
+    <div class="row"><div class="sp"></div><button class="btn" onclick="closeModal()">OK</button></div>`);
+  try { const r = await api('/api/crm/gcal/connect', {method: 'POST', json: {}}); if (TG && TG.openLink) { TG.openLink(r.url); toast('Finish the sign-in in the browser, then come back here.'); } else location.href = r.url; }
+  catch (e) { toast(e.message); }
+};
+window.gcalPick = async () => {
+  let cs; try { cs = (await api('/api/crm/gcal/calendars')).calendars; } catch (e) { return toast(e.message); }
+  modal(`<h2 style="margin-bottom:10px">Which calendar does the team use?</h2><p class="sub" style="margin:0 0 12px">Inspections and re-inspections from the CRM go into this calendar, and moves made there come back to the CRM.</p>
+    <div id="cl">${cs.map((c, i) => `<label class="li" style="cursor:pointer"><span><input type="radio" name="cal" value="${i}" ${i === 0 ? 'checked' : ''}> ${esc(c.name)}${c.primary ? ' <span class="sub">(your own)</span>' : ''}</span></label>`).join('') || '<div class="sub">No calendars you can edit.</div>'}</div>
+    <div class="row" style="margin-top:14px"><button class="btn sm" onclick="gcalOff()">Disconnect Google</button><div class="sp"></div><button class="btn" onclick="closeModal()">Cancel</button><button class="btn pri" id="cpk">Use this calendar</button></div>`,
+  () => { $('#cpk').onclick = async () => { const c = cs[+($('#cl input:checked') || {}).value]; if (!c) return; try { await api('/api/crm/gcal/calendar', {method: 'POST', json: c}); closeModal(); toast('Synced with ' + c.name); route(); } catch (e) { toast(e.message); } }; });
+};
+window.gcalOff = async () => { if (!confirm('Stop syncing with Google Calendar?')) return; await api('/api/crm/gcal/disconnect', {method: 'POST', json: {}}); closeModal(); route(); };
 
 // ───────── metrics (owner)
 async function metrics() {

@@ -19,6 +19,10 @@ from . import server as S
 
 SA = os.environ.get("GOOGLE_SA_JSON", "")
 CAL = os.environ.get("GCAL_ID", "")
+CLIENT_ID = os.environ.get("GCAL_CLIENT_ID", "")
+CLIENT_SECRET = os.environ.get("GCAL_CLIENT_SECRET", "")
+TOKEN_URL = os.environ.get("GCAL_TOKEN_URL", "https://oauth2.googleapis.com/token")
+CFG = {"rt": "", "cal": "", "name": "", "account": ""}  # set by "Connect Google Calendar" (stored in app.crm_gcal_state)
 API = os.environ.get("GCAL_API", "https://www.googleapis.com/calendar/v3").rstrip("/")
 DUBAI = timezone(timedelta(hours=4))
 VISIT_HOURS = 2
@@ -26,8 +30,22 @@ _tok = ("", 0.0)
 _locks: dict = {}
 
 
+def oauth_ready() -> bool:
+    return bool(CLIENT_ID and CLIENT_SECRET)
+
+
+def calendar_id() -> str:
+    return CAL if SA else CFG["cal"]
+
+
 def enabled() -> bool:
-    return bool(SA and CAL)
+    return bool(SA and CAL) or bool(oauth_ready() and CFG["rt"] and CFG["cal"])
+
+
+async def load():
+    r = await S.pool.fetchrow("select refresh_token, calendar_id, calendar_name, account from app.crm_gcal_state where id=1")
+    if r:
+        CFG.update(rt=r["refresh_token"] or "", cal=r["calendar_id"] or "", name=r["calendar_name"] or "", account=r["account"] or "")
 
 
 def sa_email() -> str:
@@ -44,6 +62,15 @@ async def _token() -> str:
     if os.environ.get("GCAL_FAKE_TOKEN"):  # local tests against a fake Calendar API
         _tok = ("fake", time.time() + 3600)
         return _tok[0]
+    if not SA:  # signed in with Google: refresh token -> access token
+        async with httpx.AsyncClient(timeout=20) as c:
+            r = await c.post(TOKEN_URL, data={"client_id": CLIENT_ID, "client_secret": CLIENT_SECRET,
+                                               "refresh_token": CFG["rt"], "grant_type": "refresh_token"})
+        if r.status_code >= 300:
+            raise RuntimeError(f"token HTTP {r.status_code} {r.text[:200]}")
+        j = r.json()
+        _tok = (j["access_token"], time.time() + int(j.get("expires_in", 3600)))
+        return _tok[0]
     from google.oauth2 import service_account
     import google.auth.transport.requests as gr
     cr = service_account.Credentials.from_service_account_info(json.loads(SA), scopes=["https://www.googleapis.com/auth/calendar"])
@@ -57,7 +84,7 @@ async def _call(method, path, **kw) -> httpx.Response:
     for attempt in range(4):
         try:
             async with httpx.AsyncClient(timeout=30) as c:
-                r = await c.request(method, f"{API}/calendars/{_q(CAL)}{path}",
+                r = await c.request(method, path if path.startswith("http") else f"{API}/calendars/{_q(calendar_id())}{path}",
                                     headers={"Authorization": f"Bearer {await _token()}"}, **kw)
             if r.status_code in (429, 500, 502, 503) or (r.status_code == 403 and "rateLimit" in r.text):
                 raise RuntimeError(f"HTTP {r.status_code}")
@@ -209,19 +236,32 @@ async def _apply(ev, oid, k):
 
 
 async def loop():
-    if not enabled():
-        return
-    S.log.info(f"Google Calendar sync on as {sa_email()}")
     try:
-        await resync_all()
+        await load()
     except Exception as e:
-        S.log.warning(f"gcal resync: {e!r}")
-    while True:
+        S.log.warning(f"gcal load: {e!r}")
+    if enabled():
+        S.log.info("Google Calendar sync on")
         try:
-            await pull_once()
+            await resync_all()
         except Exception as e:
-            S.log.warning(f"gcal pull: {e!r}")
+            S.log.warning(f"gcal resync: {e!r}")
+    while True:
+        if enabled():
+            try:
+                await pull_once()
+            except Exception as e:
+                S.log.warning(f"gcal pull: {e!r}")
         await asyncio.sleep(120)
+
+
+async def calendars():
+    """Calendars the signed-in account can write to."""
+    r = await _call("GET", f"{API}/users/me/calendarList", params={"minAccessRole": "writer", "maxResults": 250})
+    if r.status_code >= 300:
+        raise RuntimeError(f"calendarList HTTP {r.status_code} {r.text[:200]}")
+    return [{"id": c["id"], "name": c.get("summaryOverride") or c.get("summary") or c["id"], "primary": bool(c.get("primary"))}
+            for c in r.json().get("items", [])]
 
 
 async def resync_all():
