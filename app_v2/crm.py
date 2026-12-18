@@ -515,6 +515,85 @@ async def calendar(req: Request, start: str, end: str):
     return {"events": sorted(ev, key=lambda e: e["date"])}
 
 
+# ─────────────────────────────── calendar feed (Google / Apple Calendar subscription) ───────────────────────────────
+import secrets
+from fastapi.responses import Response
+
+
+@router.post("/api/crm/ics-token")
+async def ics_token(req: Request):
+    """Private feed link for the signed-in person; rotate=true makes the old link stop working."""
+    u = await who(req)
+    b = await req.json() if req.headers.get("content-type", "").startswith("application/json") else {}
+    tok = None if b.get("rotate") else await S.pool.fetchval("select token from app.crm_cal_tokens where inspector_id=$1", u["id"])
+    if not tok:
+        tok = secrets.token_urlsafe(24)
+        await S.pool.execute("""insert into app.crm_cal_tokens (inspector_id, token) values ($1,$2)
+                                on conflict (inspector_id) do update set token=excluded.token, created_at=now()""", u["id"], tok)
+    base = (S.WEBAPP_URL or str(req.base_url)).rstrip("/")
+    return {"url": f"{base}/api/crm/ics/{tok}.ics"}
+
+
+def _ics_text(s):
+    return str(s or "").replace("\\", "\\\\").replace(";", "\\;").replace(",", "\\,").replace("\n", "\\n")
+
+
+@router.get("/api/crm/ics/{token}.ics")
+async def ics_feed(token: str):
+    row = await S.pool.fetchrow("""select x.id, x.telegram_id, x.role, x.approved from app.crm_cal_tokens t
+                                   join app.inspectors x on x.id=t.inspector_id where t.token=$1""", token)
+    if not row or not row["approved"]:
+        raise HTTPException(404, "unknown calendar")
+    role = "owner" if row["telegram_id"] and int(row["telegram_id"]) in OWNERS else ("admin" if row["role"] == "manager" else "inspector")
+    insp = role == "inspector"
+    vis = "and (o.owner_id=$1 or o.inspector_id=$1 or exists (select 1 from app.crm_tasks t where t.object_id=o.id and t.assignee_id=$1))" if insp else ""
+    a = [row["id"]] if insp else []
+    since = today() - timedelta(days=60)
+    ev = []
+    for col, k, label in (("inspection_date", "snag", "Inspection"), ("reinspection_date", "desnag", "Re-inspection")):
+        for r in await S.pool.fetch(f"""select o.id, o.building, o.unit, o.ptype, o.client_name, o.client_phone, o.{col} d, x.name insp
+                                        from app.crm_objects o left join app.inspectors x on x.id=o.inspector_id
+                                        where o.{col} >= '{since}' and o.status<>'cancelled' {vis}""", *a):
+            ev.append((f"{k}-{r['id'].hex}@snaggit", r["d"], f"{label} · {r['building']} {r['unit']}",
+                       f"{r['ptype']} · client {r['client_name']} {r['client_phone']}\nInspector: {r['insp'] or 'not assigned'}\n"
+                       f"Start in Snaggit AI: {start_link(r['id'], k)}\nCRM: {crm_link()}#object/{r['id'].hex}"))
+    for r in await S.pool.fetch(f"""select o.id, o.building, o.unit, o.next_followup d from app.crm_objects o
+                                    where o.status='active' and o.next_followup is not null {vis}""", *a):
+        ev.append((f"fu-{r['id'].hex}@snaggit", r["d"], f"Developer follow-up · {r['building']} {r['unit']}",
+                   f"Call / email the developer and log it in the CRM: {crm_link()}#object/{r['id'].hex}"))
+    tv = "and t.assignee_id=$1" if insp else ""
+    for r in await S.pool.fetch(f"""select t.id, t.title, t.due, t.object_id, x.name, o.building, o.unit from app.crm_tasks t
+                                    left join app.inspectors x on x.id=t.assignee_id left join app.crm_objects o on o.id=t.object_id
+                                    where t.done_at is null {tv}""", *a):
+        ev.append((f"task-{r['id'].hex}@snaggit", r["due"], f"Task · {r['title']}" + (f" · {r['building']} {r['unit']}" if r["building"] else ""),
+                   f"Assignee: {r['name'] or '—'}\n{crm_link()}" + (f"#object/{r['object_id'].hex}" if r["object_id"] else "#tasks")))
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    out = ["BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//Snaggit//CRM//EN", "CALSCALE:GREGORIAN", "METHOD:PUBLISH",
+           "X-WR-CALNAME:Snaggit CRM", "X-WR-TIMEZONE:Asia/Dubai", "REFRESH-INTERVAL;VALUE=DURATION:PT1H", "X-PUBLISHED-TTL:PT1H"]
+    for uid, d, title, desc in ev:
+        if not d:
+            continue
+        out += ["BEGIN:VEVENT", f"UID:{uid}", f"DTSTAMP:{stamp}", f"DTSTART;VALUE=DATE:{d.strftime('%Y%m%d')}",
+                f"DTEND;VALUE=DATE:{(d + timedelta(days=1)).strftime('%Y%m%d')}", f"SUMMARY:{_ics_text(title)}",
+                f"DESCRIPTION:{_ics_text(desc)}", "TRANSP:TRANSPARENT", "END:VEVENT"]
+    out.append("END:VCALENDAR")
+    # RFC 5545: CRLF line ends, lines folded at 75 octets
+    def fold(line):
+        b = line.encode()
+        if len(b) <= 75:
+            return line
+        parts, cur = [], b""
+        for ch in line:
+            e = ch.encode()
+            if len(cur) + len(e) > (75 if not parts else 74):
+                parts.append(cur.decode()); cur = b""
+            cur += e
+        parts.append(cur.decode())
+        return "\r\n ".join(parts)
+    return Response("\r\n".join(fold(x) for x in out) + "\r\n", media_type="text/calendar; charset=utf-8",
+                    headers={"Cache-Control": "no-cache"})
+
+
 # ─────────────────────────────── dashboard ───────────────────────────────
 @router.get("/api/crm/dashboard")
 async def dashboard(req: Request):

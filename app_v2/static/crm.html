@@ -385,11 +385,23 @@ async function calendar() {
   const t = todayISO();
   const shift = (n) => { const x = new Date(mon); x.setDate(x.getDate() + n); state.calBase = x.toISOString(); route(); };
   window.calShift = shift;
-  $('#main').innerHTML = `<div class="row"><h1>Calendar</h1><div class="sp"></div><button class="btn sm" onclick="calShift(-7)">←</button><button class="btn sm" onclick="state.calBase=null;route()">Today</button><button class="btn sm" onclick="calShift(7)">→</button></div>
-  <div class="row sub" style="gap:14px"><span><span class="chip">Inspection</span></span><span><span class="chip amb">Developer follow-up</span></span><span><span class="chip" style="background:#EEF0FF;color:#3B3F9A">Task</span></span><span>Google Calendar sync comes next.</span></div>
+  $('#main').innerHTML = `<div class="row"><h1>Calendar</h1><div class="sp"></div><button class="btn sm gh" onclick="gcal()">Connect Google Calendar</button><button class="btn sm" onclick="calShift(-7)">←</button><button class="btn sm" onclick="state.calBase=null;route()">Today</button><button class="btn sm" onclick="calShift(7)">→</button></div>
+  <div class="row sub" style="gap:14px"><span><span class="chip">Inspection</span></span><span><span class="chip amb">Developer follow-up</span></span><span><span class="chip" style="background:#EEF0FF;color:#3B3F9A">Task</span></span></div>
   <div class="cal">${days.map((x) => `<div class="${x === t ? 'today' : ''} ${x < t ? 'out' : ''}"><div class="h">${new Date(x + 'T00:00:00').toLocaleDateString('en-GB', {weekday: 'short'})} ${dfmt(x)}</div>
     ${d.events.filter((e) => e.date === x).map((e) => `<a class="e ${e.type}" href="${e.objectId ? '#object/' + e.objectId : '#tasks'}" title="${esc(e.title)}">${esc(e.title)}${e.who ? ' · ' + esc(e.who) : ''}</a>${e.type === 'inspection' && TG ? `<a class="e" style="background:var(--g);color:#fff" href="/?crm=${e.objectId}&k=${e.kind}">▶ Start</a>` : ''}`).join('')}</div>`).join('')}</div>`;
 }
+
+window.gcal = async (rotate) => {
+  let r; try { r = await api('/api/crm/ics-token', {method: 'POST', json: {rotate: !!rotate}}); } catch (e) { return toast(e.message); }
+  closeModal();
+  const g = 'https://calendar.google.com/calendar/render?cid=' + encodeURIComponent(r.url.replace(/^https?:/, 'webcal:'));
+  modal(`<h2 style="margin-bottom:10px">Your calendar in Google Calendar</h2>
+    <p class="sub" style="margin:0 0 14px">Inspections, re-inspections, developer follow-ups and your tasks appear in Google Calendar as a separate calendar “Snaggit CRM”. The link is personal: it shows only what you can see in the CRM. Don’t share it.</p>
+    <div class="row" style="gap:8px"><a class="btn pri" style="display:flex;align-items:center" href="${g}" target="_blank" rel="noopener">Add to Google Calendar</a><a class="btn" style="display:flex;align-items:center" href="${r.url.replace(/^https?:/, 'webcal:')}">Apple Calendar / iPhone</a></div>
+    <label class="f" style="margin-top:14px">Or paste this link in Google Calendar → Other calendars → From URL<input readonly value="${esc(r.url)}" onclick="this.select()"></label>
+    <p class="sub" style="margin:12px 0 0">Google refreshes subscribed calendars on its own schedule, usually within a few hours, so a new date shows up there with a delay. The CRM calendar and Telegram messages are instant.</p>
+    <div class="row" style="margin-top:14px"><button class="btn sm" onclick="if(confirm('Make a new link? The old one stops working.'))gcal(true)">Reset link</button><div class="sp"></div><button class="btn" onclick="closeModal()">Done</button></div>`);
+};
 
 // ───────── metrics (owner)
 async function metrics() {
