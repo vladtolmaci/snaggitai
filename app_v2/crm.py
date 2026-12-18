@@ -375,6 +375,7 @@ async def move_stage(oid: uuid.UUID, req: Request):
 
 # ─────────────────────────────── documents ───────────────────────────────
 MAX_FILE = 25 * 1024 * 1024
+DOC_BKT = os.environ.get("CRM_BUCKET", "crm-documents")  # private bucket: passports, contracts, receipts
 
 
 @router.post("/api/crm/objects/{oid}/docs/{kind}")
@@ -392,12 +393,14 @@ async def set_doc(oid: uuid.UUID, kind: str, req: Request):
             raise HTTPException(400, "empty file")
         if len(raw) > MAX_FILE:
             raise HTTPException(413, "file over 25 MB")
-        fname = re.sub(r"[^\w.\- ]+", "_", f.filename or "file")[-120:]
-        path = f"crm/{oid.hex}/{kind}/{uuid.uuid4().hex[:8]}-{fname}"
-        r = await S.storage_call("POST", f"object/{S.PHOTOS_BKT}/{path}", content=raw,
+        fname = re.sub(r"[\x00-\x1f/\\]+", "_", f.filename or "file").strip()[-120:] or "file"
+        ext = re.sub(r"[^a-z0-9]", "", os.path.splitext(fname)[1].lower())[:8]
+        path = f"{oid.hex}/{kind}/{uuid.uuid4().hex}" + (f".{ext}" if ext else "")  # storage keys must be plain ASCII
+        r = await S.storage_call("POST", f"object/{DOC_BKT}/{path}", content=raw,
                                  headers={"content-type": f.content_type or "application/octet-stream", "x-upsert": "true"})
         if r.status_code >= 300:
-            raise HTTPException(502, f"upload failed ({r.status_code})")
+            S.log.warning(f"crm upload {oid} {kind}: HTTP {r.status_code} {r.text[:200]}")
+            raise HTTPException(502, f"Upload failed, try again ({r.status_code})")
         done = True
     else:
         done = bool((await req.json()).get("done"))
@@ -420,10 +423,12 @@ async def get_doc(oid: uuid.UUID, kind: str, req: Request):
     p = await S.pool.fetchval("select path from app.crm_docs where object_id=$1 and kind=$2", oid, kind)
     if not p:
         raise HTTPException(404, "no file")
-    url = (await S.signed_urls([p])).get(p)
+    r = await S.storage_call("POST", f"object/sign/{DOC_BKT}", json={"expiresIn": 600, "paths": [p]})
+    x = (r.json() or [{}])[0] if r.status_code < 300 else {}
+    url = x.get("signedURL") or x.get("signedUrl")
     if not url:
         raise HTTPException(502, "storage")
-    return {"url": url}
+    return {"url": url if url.startswith("http") else f"{S._SUPA}/storage/v1{url}"}
 
 
 # ─────────────────────────────── activity ───────────────────────────────
@@ -777,7 +782,7 @@ async def export(req: Request, month: str):
     safe = lambda s: re.sub(r"[^\w .\-]+", "_", s).strip()[:80]
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
         for r in rows:
-            got = await S.storage_call("GET", f"object/authenticated/{S.PHOTOS_BKT}/{r['path']}")
+            got = await S.storage_call("GET", f"object/authenticated/{DOC_BKT}/{r['path']}")
             if got.status_code >= 300:
                 continue
             ext = os.path.splitext(r["filename"] or "")[1][:10]
