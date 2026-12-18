@@ -95,7 +95,7 @@ let state = {view: 'dashboard', id: null};
 function toast(t) { const d = document.createElement('div'); d.className = 'toast'; d.textContent = t; document.body.append(d); setTimeout(() => d.remove(), 3200); }
 async function api(path, opt = {}) {
   const h = opt.headers || {};
-  if (TG) h['x-init-data'] = TG.initData; else if (LOGIN) h['x-tg-login'] = LOGIN;
+  if (TG) h['x-init-data'] = TG.initData; else if (LOGIN) h['x-tg-login'] = encodeURIComponent(LOGIN);
   if (opt.json !== undefined) { h['content-type'] = 'application/json'; opt.body = JSON.stringify(opt.json); }
   const r = await fetch(path, {...opt, headers: h});
   if (r.status === 401 && !TG) { localStorage.removeItem('crmLogin'); LOGIN = null; showLogin(); throw new Error('sign in'); }

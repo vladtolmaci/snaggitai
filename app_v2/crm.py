@@ -8,7 +8,7 @@ Roles: owner   = Telegram ids in OWNER_IDS (falls back to MANAGER_IDS) — every
        admin   = app.inspectors.role 'manager' — all objects, stages, documents, tasks
        inspector = only objects they own or have tasks on; no prices
 """
-import asyncio, hashlib, hmac, io, json, os, re, time, uuid, zipfile
+import asyncio, hashlib, hmac, io, json, os, re, time, urllib.parse, uuid, zipfile
 from datetime import date, datetime, timedelta, timezone
 
 from fastapi import APIRouter, Request, HTTPException, UploadFile, File
@@ -51,7 +51,7 @@ PACKAGES = ["Economy", "Care", "Care+"]
 # ─────────────────────────────── auth ───────────────────────────────
 def _verify_login_widget(raw: str) -> dict:
     try:
-        data = json.loads(raw)
+        data = json.loads(raw if raw.lstrip().startswith("{") else urllib.parse.unquote(raw))
     except Exception:
         raise HTTPException(401, "bad login")
     got = str(data.pop("hash", ""))
