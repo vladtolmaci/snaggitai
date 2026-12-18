@@ -334,6 +334,7 @@ async def create_insp(req: Request):
         await c.executemany("insert into app.zones (inspection_id, position, name) values ($1,$2,$3)",
                             [(iid, k + 1, n) for k, n in enumerate(zones)])
         await c.execute("insert into app.members (inspection_id, inspector_id, role) values ($1,$2,'lead')", iid, u["id"])
+    await _crm.on_inspection_created(iid, meta, kind, code, u["id"])
     return {"id": iid.hex, "code": code}
 
 
@@ -364,6 +365,8 @@ async def patch_insp(iid: uuid.UUID, req: Request):
                 else:
                     await c.execute("insert into app.zones (inspection_id, position, name) values ($1,$2,$3)", iid, pos, name)
             await c.execute("update app.inspections set updated_at=now() where id=$1", iid)
+    if b.get("status") == "complete":
+        await _crm.on_inspection_status(iid, "complete", (await me(req))["id"])
     return {"ok": True}
 
 

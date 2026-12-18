@@ -531,8 +531,8 @@ function zoneEditor(box,state,opts={}){
    addEventListener('pointermove',mv,{passive:false});addEventListener('pointerup',up);addEventListener('pointercancel',up)})};
  draw('fresh');return draw}
 
-function metaSheet(insp){const m=insp?insp.meta:{inspector:st.me,date:isoToday(),reason:'Handover'};
- sheet(`<h3>${insp?'Edit details':'New inspection'}</h3>${Object.entries(GROUPS).map(([g,t])=>`<h4>${t}</h4><div class="g2">${META.filter(x=>x[2]===g).map(([k,l])=>`<label>${l}<input id="m_${k}" ${k==='date'?'type="date"':k==='email'?'type="email"':''} value="${esc(m[k]||'')}" ${k==='rooms'?'placeholder="e.g. 2 Bedrooms + Maid’s"':''}></label>`).join('')}</div>`).join('')}
+function metaSheet(insp,pre){const m=insp?insp.meta:pre?{...pre.meta,inspector:st.me||pre.meta.inspector}:{inspector:st.me,date:isoToday(),reason:'Handover'};
+ sheet(`<h3>${insp?'Edit details':pre?(pre.kind==='desnag'?'Re-inspection':'New inspection')+' · from CRM':'New inspection'}</h3>${pre?`<p class="note" style="margin:-4px 0 10px">Details come from the CRM project. Check the zones and start.</p>`:''}${Object.entries(GROUPS).map(([g,t])=>`<h4>${t}</h4><div class="g2">${META.filter(x=>x[2]===g).map(([k,l])=>`<label>${l}<input id="m_${k}" ${k==='date'?'type="date"':k==='email'?'type="email"':''} value="${esc(m[k]||'')}" ${k==='rooms'?'placeholder="e.g. 2 Bedrooms + Maid’s"':''}></label>`).join('')}</div>`).join('')}
  ${insp?'':`<h4>Zones</h4><div class="chips" id="tpl">${Object.keys(TPL).map(p=>`<button type="button" class="chip" data-t="${esc(p)}">${esc(p)}</button>`).join('')}</div><p class="note" id="tpln" style="margin:-6px 0 10px"></p><div id="zed"></div>`}
  <div class="row sk"><button class="btn" id="msv">${insp?'Save':'Create inspection'}</button><button class="btn3" id="mcl">Cancel</button></div>`);
  $('#mcl').onclick=close;
@@ -545,11 +545,14 @@ function metaSheet(insp){const m=insp?insp.meta:{inspector:st.me,date:isoToday()
   $('#tpl').querySelectorAll('[data-t]').forEach(b=>b.onclick=()=>{if(zs.touched&&!confirm2())return;pick(b.dataset.t);const [ty,ro]=ROOMS[b.dataset.t];$('#m_ptype').value=ty;$('#m_rooms').value=ro;cur=b.dataset.t});
   const confirm2=()=>true;
   const auto=()=>{const g=guessTpl($('#m_ptype').value,$('#m_rooms').value);if(g&&g!==cur)pick(g,true)};
-  $('#m_ptype').addEventListener('input',auto);$('#m_rooms').addEventListener('input',auto);pick('1BR')}
+  $('#m_ptype').addEventListener('input',auto);$('#m_rooms').addEventListener('input',auto);
+  if(pre&&pre.zones&&pre.zones.length){cur=pre.tpl||null;zs.list=pre.zones.map(name=>({id:uid(),name}));$('#tpln').textContent=`${pre.zones.length} zones copied from ${pre.parent||'the last inspection'}. Drag ⠿ to reorder, tap a name to rename.`;draw=zoneEditor(box,zs,{extra:cur&&TPL[cur]?TPL[cur].extra:[]})}
+  else pick(pre&&pre.tpl&&TPL[pre.tpl]?pre.tpl:(guessTpl(m.ptype,m.rooms)||'1BR'))}
  $('#msv').onclick=async()=>{const meta={};META.forEach(([k])=>{const v=clean($('#m_'+k).value,200);if(v)meta[k]=v});if(!meta.project||!meta.unit){toast('Project and unit are required');return}
   if(insp){insp.meta=meta;close();await touch(insp,['meta']);toast('Details updated');return}
   const zones=zs.list.filter(z=>z.name);if(!zones.length){toast('Add at least one zone');return}
-  const me=await needMe();const o={id:uid(),code:newCode(),meta,zones,status:'active',kind:'snag',members:[me],created:Date.now(),updated:Date.now(),n:0,tpl:cur};close();await put('insp',o);openInsp(o.id);toast('Inspection created · code '+o.code)}}
+  if(pre&&pre.meta.crm)meta.crm=pre.meta.crm;
+  const me=await needMe();const o={id:uid(),code:newCode(),meta,zones,status:'active',kind:pre&&pre.kind==='desnag'?'desnag':'snag',parent:pre&&pre.parent||undefined,members:[me],created:Date.now(),updated:Date.now(),n:0,tpl:cur};close();await put('insp',o);openInsp(o.id);toast('Inspection created · code '+o.code)}}
 
 function reorderSheet(i){const st2={list:i.zones.map(z=>({...z}))};const has=z=>defsOf(i.id).some(d=>d.zone===z.id);
  sheet(`<h3>Arrange zones</h3><p class="note" style="margin:-6px 0 10px">Drag ⠿ or use the arrows. Tap a name to rename it. Zones with items can't be removed.</p><div id="zed"></div><div class="row sk"><button class="btn" id="zsave">Save zones</button><button class="btn3" id="zcl">Cancel</button></div>`);
@@ -850,6 +853,12 @@ render();
 (async()=>{
  try{await refreshState(true);parseRoute();if((st.route==='insp'||st.route==='zone')&&st.arg){watching=st.arg;await refreshInsp(st.arg)}render()}
  catch(e){st.ready=true;$('#main').innerHTML=`<div class="card"><h3>${/pending/i.test(e.message)?'Almost there':'Open Snaggit AI from the Telegram bot'}</h3><p class="mut">${esc(e.message)}</p></div>`;return}
+ // opened from the CRM (calendar, Telegram button): pre-filled inspection for that project
+ try{const qp=new URLSearchParams(location.search);const sp=(TG&&TG.initDataUnsafe&&TG.initDataUnsafe.start_param)||'';const m=/^crm_([a-f0-9]{32})_(snag|desnag)$/.exec(sp);
+  const cid=qp.get('crm')||(m&&m[1]),kind=qp.get('k')||(m&&m[2])||'snag';
+  if(cid&&/^[a-f0-9]{32}$/.test(cid)){history.replaceState(null,'',location.pathname+location.hash);const p=await api('/api/crm/prefill/'+cid+'?k='+kind);
+   if(p.open){openInsp(p.open);toast('Opened the inspection already started for '+p.title)}else metaSheet(null,p)}}
+ catch(e){toast('CRM: '+e.message)}
  let n=0;setInterval(async()=>{if(document.hidden)return;try{let ch=await refreshState(++n%12===0);if((st.route==='insp'||st.route==='zone')&&st.arg)ch=(await refreshInsp(st.arg))||ch;if(ch&&!$('#sh').classList.contains('on'))render();updatePill();if(repOpen)fillRepSheet()}catch(e){}},3000);
 })();
 }

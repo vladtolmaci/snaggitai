@@ -105,7 +105,7 @@ def iso(d):
 async def can_see(u, oid, c=None):
     if u["crm"] != "inspector":
         return
-    ok = await (c or S.pool).fetchval("""select 1 from app.crm_objects o where o.id=$1 and (o.owner_id=$2
+    ok = await (c or S.pool).fetchval("""select 1 from app.crm_objects o where o.id=$1 and (o.owner_id=$2 or o.inspector_id=$2
                                          or exists (select 1 from app.crm_tasks t where t.object_id=o.id and t.assignee_id=$2))""", oid, u["id"])
     if not ok:
         raise HTTPException(404, "object not found")
@@ -138,12 +138,13 @@ async def me(req: Request):
 
 # ─────────────────────────────── objects ───────────────────────────────
 OBJ_SQL = """
-select o.*, p.name partner, x.name owner_name,
+select o.*, p.name partner, x.name owner_name, xi.name inspector_name,
        (select max(e.created_at) from app.crm_events e where e.object_id=o.id) last_event,
        (select coalesce(json_object_agg(d.kind, d.done), '{}') from app.crm_docs d where d.object_id=o.id) docs
 from app.crm_objects o
 left join app.crm_partners p on p.id=o.partner_id
 left join app.inspectors x on x.id=o.owner_id
+left join app.inspectors xi on xi.id=o.inspector_id
 """
 
 
@@ -174,7 +175,8 @@ def ser(o, u) -> dict:
         "building": o["building"], "unit": o["unit"], "ptype": o["ptype"], "area": float(o["area"]), "areaUnit": o["area_unit"],
         "developer": o["developer"], "package": o["package"], "channel": o["channel"], "partner": o["partner"],
         "owner": o["owner_name"], "ownerId": o["owner_id"].hex if o["owner_id"] else None,
-        "inspectionDate": iso(o["inspection_date"]), "nextFollowup": iso(o["next_followup"]),
+        "inspectionDate": iso(o["inspection_date"]), "reinspectionDate": iso(o["reinspection_date"]), "nextFollowup": iso(o["next_followup"]),
+        "inspector": o["inspector_name"], "inspectorId": o["inspector_id"].hex if o["inspector_id"] else None,
         "docs": docs, "missing": missing({**o, "docs": docs}),
         "created": iso(o["created_at"].astimezone(DUBAI).date()), "lastActivity": iso(last.astimezone(DUBAI).date()),
         "idleDays": (today() - last.astimezone(DUBAI).date()).days,
@@ -190,7 +192,7 @@ async def list_objects(req: Request, status: str = "active"):
     where, args = ["o.status = $1"], [status if status in ("active", "closed", "cancelled") else "active"]
     if u["crm"] == "inspector":
         args.append(u["id"])
-        where.append(f"(o.owner_id=${len(args)} or exists (select 1 from app.crm_tasks t where t.object_id=o.id and t.assignee_id=${len(args)}))")
+        where.append(f"(o.owner_id=${len(args)} or o.inspector_id=${len(args)} or exists (select 1 from app.crm_tasks t where t.object_id=o.id and t.assignee_id=${len(args)}))")
     rows = await S.pool.fetch(OBJ_SQL + " where " + " and ".join(where) + " order by o.updated_at desc limit 2000", *args)
     return {"objects": [ser(r, u) for r in rows]}
 
@@ -256,7 +258,8 @@ async def get_object(oid: uuid.UUID, req: Request):
                                where t.object_id=$1 order by t.done_at nulls first, t.due""", oid)
     o["tasks"] = [task_ser(t) for t in tk]
     ins = await S.pool.fetch("""select id, code, kind, status, created_at, done_at from app.inspections
-                                where lower(meta->>'unit') = lower($1) order by created_at desc limit 20""", r["unit"])
+                                where meta->>'crm' = $2 or (lower(meta->>'unit') = lower($1) and lower(meta->>'project') = lower($3))
+                                order by created_at desc limit 20""", r["unit"], oid.hex, r["building"])
     o["inspections"] = [{"id": i["id"].hex, "code": i["code"], "kind": i["kind"], "status": i["status"],
                          "date": iso(i["created_at"].astimezone(DUBAI).date())} for i in ins]
     return o
@@ -307,11 +310,13 @@ async def patch_object(oid: uuid.UUID, req: Request):
         sets.append(f"package_price=${len(args)}")
     if "paid" in b:
         args.append(bool(b["paid"])); sets.append(f"paid=${len(args)}")
-    for k, col in (("inspectionDate", "inspection_date"), ("nextFollowup", "next_followup")):
+    for k, col in (("inspectionDate", "inspection_date"), ("reinspectionDate", "reinspection_date"), ("nextFollowup", "next_followup")):
         if k in b:
             args.append(date.fromisoformat(b[k]) if b[k] else None); sets.append(f"{col}=${len(args)}")
     if "ownerId" in b:
         args.append(uuid.UUID(b["ownerId"]) if b["ownerId"] else None); sets.append(f"owner_id=${len(args)}")
+    if "inspectorId" in b:
+        args.append(uuid.UUID(b["inspectorId"]) if b["inspectorId"] else None); sets.append(f"inspector_id=${len(args)}")
     async with S.pool.acquire() as c, c.transaction():
         if "partner" in b:
             args.append(await partner_id(c, b["partner"])); sets.append(f"partner_id=${len(args)}")
@@ -324,6 +329,8 @@ async def patch_object(oid: uuid.UUID, req: Request):
         if "inspectionDate" in b:
             await c.execute("""insert into app.crm_docs (object_id, kind, done, updated_by) values ($1,'inspection_date',$2,$3)
                                on conflict (object_id, kind) do update set done=excluded.done, updated_at=now()""", oid, bool(b["inspectionDate"]), u["id"])
+    if b.get("inspectorId") or b.get("inspectionDate") or b.get("reinspectionDate"):
+        asyncio.create_task(notify_visit(oid))
     return {"ok": True}
 
 
@@ -488,12 +495,15 @@ async def calendar(req: Request, start: str, end: str):
     u = await who(req)
     a, z = date.fromisoformat(start), date.fromisoformat(end)
     insp = u["crm"] == "inspector"
-    vis = "and (o.owner_id=$3 or exists (select 1 from app.crm_tasks t where t.object_id=o.id and t.assignee_id=$3))" if insp else ""
+    vis = "and (o.owner_id=$3 or o.inspector_id=$3 or exists (select 1 from app.crm_tasks t where t.object_id=o.id and t.assignee_id=$3))" if insp else ""
     args = [a, z] + ([u["id"]] if insp else [])
     ev = []
-    for r in await S.pool.fetch(f"""select o.id, o.building, o.unit, o.inspection_date d, o.kind, o.stage from app.crm_objects o
-                                    where o.inspection_date between $1 and $2 {vis}""", *args):
-        ev.append({"date": iso(r["d"]), "type": "inspection", "title": f"Inspection · {r['building']} {r['unit']}", "objectId": r["id"].hex})
+    for col, k, label in (("inspection_date", "snag", "Inspection"), ("reinspection_date", "desnag", "Re-inspection")):
+        for r in await S.pool.fetch(f"""select o.id, o.building, o.unit, o.{col} d, o.ptype, x.name insp from app.crm_objects o
+                                        left join app.inspectors x on x.id=o.inspector_id
+                                        where o.{col} between $1 and $2 and o.status='active' {vis}""", *args):
+            ev.append({"date": iso(r["d"]), "type": "inspection", "title": f"{label} · {r['building']} {r['unit']} · {r['ptype']}",
+                       "who": r["insp"], "objectId": r["id"].hex, "kind": k})
     for r in await S.pool.fetch(f"""select o.id, o.building, o.unit, o.next_followup d from app.crm_objects o
                                     where o.status='active' and o.next_followup between $1 and $2 {vis}""", *args):
         ev.append({"date": iso(r["d"]), "type": "followup", "title": f"Developer follow-up · {r['building']} {r['unit']}", "objectId": r["id"].hex})
@@ -614,6 +624,106 @@ async def partners(req: Request):
     return {"partners": [r["name"] for r in await S.pool.fetch("select name from app.crm_partners order by name")]}
 
 
+# ─────────────────────────────── Snaggit AI hand-off ───────────────────────────────
+TPL_OF = {"Studio": ("Studio", "Studio", "Studio"), "1BR": ("1BR", "Apartment", "1 Bedroom"), "2BR": ("2BR", "Apartment", "2 Bedrooms"),
+          "2BR + maids": ("2BR+maids", "Apartment", "2 Bedrooms + Maid\u2019s"), "3BR": ("3BR", "Apartment", "3 Bedrooms"),
+          "4BR+": ("3BR", "Apartment", "4 Bedrooms"), "Townhouse": ("Townhouse", "Townhouse", ""), "Villa": ("Villa", "Villa", "")}
+
+
+@router.get("/api/crm/prefill/{oid}")
+async def prefill(oid: uuid.UUID, req: Request, k: str = "snag"):
+    """Everything the inspection app needs to start an inspection for a CRM project without typing."""
+    u = await who(req); await can_see(u, oid)
+    o = await S.pool.fetchrow("select * from app.crm_objects where id=$1", oid)
+    if not o:
+        raise HTTPException(404, "project not found")
+    tpl, ptype, rooms = TPL_OF.get(o["ptype"], (None, o["ptype"], ""))
+    area = f"{float(o['area']):,.0f} {'m²' if o['area_unit'] == 'm2' else 'sq ft'}"
+    meta = {"date": today().isoformat(), "unit": o["unit"], "project": o["building"], "ptype": ptype, "rooms": rooms, "inspector": u["name"],
+            "client": o["client_name"], "email": o["client_email"], "area": area, "developer": o["developer"],
+            "reason": "De-snagging" if k == "desnag" else "Handover", "crm": oid.hex}
+    meta = {a: b for a, b in meta.items() if b}
+    # an inspection already started for this project and kind: open it instead of making a second one
+    open_ = await S.pool.fetchrow("""select id from app.inspections where meta->>'crm'=$1 and kind=$2 and status='active'
+                                     order by created_at desc limit 1""", oid.hex, "desnag" if k == "desnag" else "snag")
+    out = {"meta": meta, "tpl": tpl, "kind": "desnag" if k == "desnag" else "snag", "open": open_["id"].hex if open_ else None,
+           "title": f"{o['building']} · {o['unit']}"}
+    if k == "desnag":  # de-snag copies zones of the last primary inspection of this project
+        p = await S.pool.fetchrow("""select i.id, i.code from app.inspections i where i.kind='snag'
+                                     and (i.meta->>'crm'=$1 or (lower(i.meta->>'unit')=lower($2) and lower(i.meta->>'project')=lower($3)))
+                                     order by i.created_at desc limit 1""", oid.hex, o["unit"], o["building"])
+        if p:
+            out["parent"] = p["code"]
+            out["zones"] = [r["name"] for r in await S.pool.fetch("select name from app.zones where inspection_id=$1 order by position", p["id"])]
+    return out
+
+
+def start_link(oid, k="snag"):
+    base = S.WEBAPP_URL.rstrip("/")
+    return f"{base}/?crm={oid.hex if hasattr(oid, 'hex') else oid}&k={k}" if base else ""
+
+
+@router.post("/api/crm/objects/{oid}/send-visit")
+async def send_visit(oid: uuid.UUID, req: Request):
+    """Sends the assigned inspector a Telegram message with a button that opens the inspection, pre-filled."""
+    u = await who(req); need(u, "owner", "admin")
+    b = await req.json()
+    ok = await notify_visit(oid, "desnag" if b.get("k") == "desnag" else "snag", force=True)
+    if not ok:
+        raise HTTPException(400, "Assign an inspector first")
+    return {"ok": True}
+
+
+async def notify_visit(oid, k=None, force=False):
+    o = await S.pool.fetchrow("""select o.*, x.telegram_id from app.crm_objects o join app.inspectors x on x.id=o.inspector_id
+                                 where o.id=$1""", oid)
+    if not o or not o["telegram_id"]:
+        return False
+    if k is None:
+        k = "desnag" if o["reinspection_date"] and o["reinspection_date"] >= today() and (o["kind"] == "handover" and o["stage"] >= 5) else "snag"
+    d = o["reinspection_date"] if k == "desnag" else o["inspection_date"]
+    if not d and not force:
+        return False
+    esc = S._html.escape
+    what = "Re-inspection" if k == "desnag" else "Inspection"
+    text = (f"🏠 <b>{what}</b> · {d.strftime('%a %d %b') if d else 'date not set'}\n{esc(o['building'])} · {esc(o['unit'])} · {esc(o['ptype'])}"
+            f"\nClient: {esc(o['client_name'])}\nTap the button: details and zones are already filled in.")
+    await send(o["telegram_id"], text, button=(f"Start {what.lower()}", start_link(oid, k)))
+    return True
+
+
+async def on_inspection_created(iid, meta, kind, code, uid):
+    """An inspection started from a CRM project: note it on the project."""
+    oid = (meta or {}).get("crm")
+    if not oid:
+        return
+    try:
+        async with S.pool.acquire() as c:
+            if await c.fetchval("select 1 from app.crm_objects where id=$1", uuid.UUID(oid)):
+                await log_event(c, uuid.UUID(oid), "system", f"{'Re-inspection' if kind == 'desnag' else 'Inspection'} started in Snaggit AI · {code}", uid)
+    except Exception as e:
+        S.log.warning(f"crm link {iid}: {e!r}")
+
+
+async def on_inspection_status(iid, status, uid):
+    """Inspection completed in the app: tick the report on the CRM project."""
+    if status != "complete":
+        return
+    try:
+        r = await S.pool.fetchrow("select kind, code, meta->>'crm' crm from app.inspections where id=$1", iid)
+        if not r or not r["crm"]:
+            return
+        oid, kind = uuid.UUID(r["crm"]), ("report_desnag" if r["kind"] == "desnag" else "report_primary")
+        async with S.pool.acquire() as c, c.transaction():
+            if not await c.fetchval("select 1 from app.crm_objects where id=$1", oid):
+                return
+            await c.execute("""insert into app.crm_docs (object_id, kind, done, updated_by) values ($1,$2,true,$3)
+                               on conflict (object_id, kind) do update set done=true, updated_at=now()""", oid, kind, uid)
+            await log_event(c, oid, "doc", f"{DOCS[kind]}: completed in Snaggit AI · {r['code']}", uid)
+    except Exception as e:
+        S.log.warning(f"crm status {iid}: {e!r}")
+
+
 # ─────────────────────────────── Telegram notifications ───────────────────────────────
 async def cmd_crm(update, ctx):
     from telegram import InlineKeyboardButton, InlineKeyboardMarkup, WebAppInfo
@@ -628,9 +738,13 @@ def crm_link():
     return f"{base}/crm" if base else ""
 
 
-async def send(tg_id, text):
+async def send(tg_id, text, button=None):
     try:
-        await S.tg.bot.send_message(chat_id=int(tg_id), text=text, parse_mode="HTML", disable_web_page_preview=True)
+        kb = None
+        if button and button[1]:
+            from telegram import InlineKeyboardButton, InlineKeyboardMarkup, WebAppInfo
+            kb = InlineKeyboardMarkup([[InlineKeyboardButton(button[0], web_app=WebAppInfo(url=button[1]))]])
+        await S.tg.bot.send_message(chat_id=int(tg_id), text=text, parse_mode="HTML", disable_web_page_preview=True, reply_markup=kb)
     except Exception as e:
         S.log.warning(f"crm notify {tg_id}: {e!r}")
 
@@ -663,6 +777,9 @@ async def digest_once():
                       (f" <i>(late {(t - r['next_followup']).days}d)</i>" if r["next_followup"] < t else "") for r in fol]
         if lines:
             await send(p["telegram_id"], "☀️ <b>Today in Snaggit CRM</b>\n" + "\n".join(lines[:40]) + f"\n{crm_link()}")
+    for v in await S.pool.fetch("""select id, inspection_date = $1 snag, reinspection_date = $1 desnag from app.crm_objects
+                                   where status='active' and inspector_id is not null and (inspection_date=$1 or reinspection_date=$1)""", t):
+        await notify_visit(v["id"], "desnag" if v["desnag"] else "snag")
 
 
 async def digest_loop():

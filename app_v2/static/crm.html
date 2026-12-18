@@ -277,7 +277,8 @@ async function newObject() {
 
 // ───────── object card
 async function objectView(id) {
-  const o = await api('/api/crm/objects/' + id);
+  const [o, us] = await Promise.all([api('/api/crm/objects/' + id), api('/api/crm/users')]);
+  const people = us.users.filter((x) => x.approved);
   const boss = ME.role !== 'inspector', stages = CFG.stages[o.kind];
   const miss = o.missing.map((k) => k === 'date' ? 'Inspection date' : CFG.docs[k]);
   const docRow = (k) => {
@@ -306,12 +307,19 @@ async function objectView(id) {
           <div><div class="lab">Package</div>${esc(o.package)}</div>
           ${boss ? `<div><div class="lab">Package price</div><b style="font-weight:600">${fmt(o.price)} AED</b> · <a href="#" onclick="setPaid(${!o.paid});return false">${o.paid ? 'paid' : 'not paid'}</a></div>` : '<div></div>'}
           <div><div class="lab">Inspection date</div>${boss ? `<input type="date" value="${o.inspectionDate || ''}" onchange="patch({inspectionDate:this.value||null})" style="border:1px solid #CFD8D3;border-radius:8px;height:34px;padding:0 8px">` : dfmt(o.inspectionDate)}</div>
+          <div><div class="lab">Inspector</div>${boss ? `<select onchange="patch({inspectorId:this.value||null})" style="border:1px solid #CFD8D3;border-radius:8px;height:34px;padding:0 8px;max-width:100%"><option value="">— not assigned —</option>${people.map((p) => `<option value="${p.id}" ${p.id === o.inspectorId ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}</select>` : esc(o.inspector || '—')}</div>
+          ${o.kind === 'handover' ? `<div><div class="lab">Re-inspection date</div>${boss ? `<input type="date" value="${o.reinspectionDate || ''}" onchange="patch({reinspectionDate:this.value||null})" style="border:1px solid #CFD8D3;border-radius:8px;height:34px;padding:0 8px">` : dfmt(o.reinspectionDate)}</div>` : ''}
           <div><div class="lab">Next developer follow-up</div>${boss ? `<input type="date" value="${o.nextFollowup || ''}" onchange="patch({nextFollowup:this.value||null})" style="border:1px solid #CFD8D3;border-radius:8px;height:34px;padding:0 8px">` : dfmt(o.nextFollowup)}</div>
         </div></section>
       ${CFG.groups[o.kind].map(([g, ks]) => `<section class="card"><div class="row"><h2>${esc(g)}</h2><div class="sp"></div><span class="sub">${total(ks)} of ${ks.length}</span></div>${ks.map(docRow).join('')}</section>`).join('')}
     </div>
     <div style="display:flex;flex-direction:column;gap:16px">
       <section class="card"><h2 style="margin-bottom:8px">Inspections in Snaggit AI</h2>
+        <div class="row" style="gap:8px;margin-bottom:8px">
+          ${TG ? `<button class="btn sm pri" onclick="location.href='/?crm=${o.id}&k=snag'">Start inspection</button>${o.kind === 'handover' ? `<button class="btn sm gh" onclick="location.href='/?crm=${o.id}&k=desnag'">Start re-inspection</button>` : ''}` : ''}
+          ${boss ? `<button class="btn sm" onclick="sendVisit('snag')">Send inspection to ${esc(o.inspector || 'inspector')}</button>${o.kind === 'handover' ? `<button class="btn sm" onclick="sendVisit('desnag')">Send re-inspection</button>` : ''}` : ''}
+        </div>
+        <div class="sub" style="margin-bottom:6px">The inspector gets a Telegram button that opens the inspection with client, unit, type and zones already filled in.</div>
         ${o.inspections.length ? o.inspections.map((i) => `<div class="li"><span>${i.kind === 'desnag' ? 'De-snag' : 'Snagging'} · ${dfmt(i.date)} · ${esc(i.code)}</span><span class="chip ${i.status === 'complete' ? '' : 'gray'}">${esc(i.status)}</span></div>`).join('') : `<div class="sub">No inspections for unit ${esc(o.unit)} yet. They appear here automatically.</div>`}</section>
       <section class="card"><div class="row" style="margin-bottom:10px"><h2>Developer follow-ups</h2><div class="sp"></div><span class="sub">every ${CFG.followupDays} days</span></div>
         <form id="fu" class="row" style="gap:8px;margin-bottom:12px"><select name="channel" style="height:40px;border:1px solid #CFD8D3;border-radius:10px;padding:0 8px"><option>Email</option><option>Call</option><option>WhatsApp</option><option>Visit</option></select>
@@ -328,6 +336,7 @@ async function objectView(id) {
   const reload = () => objectView(id);
   window.patch = async (b) => { try { await api('/api/crm/objects/' + id, {method: 'PATCH', json: b}); reload(); } catch (e) { toast(e.message); } };
   window.setPaid = (v) => patch({paid: v});
+  window.sendVisit = async (k) => { try { await api(`/api/crm/objects/${id}/send-visit`, {method: 'POST', json: {k}}); toast('Sent to ' + (o.inspector || 'inspector') + ' in Telegram'); } catch (e) { toast(e.message); } };
   window.stage = async (dir) => { try { await api(`/api/crm/objects/${id}/stage`, {method: 'POST', json: {dir}}); reload(); } catch (e) { toast(e.message); } };
   $('#fu').onsubmit = async (e) => { e.preventDefault(); const f = Object.fromEntries(new FormData(e.target)); if (!f.body.trim()) return; try { await api(`/api/crm/objects/${id}/events`, {method: 'POST', json: {kind: 'followup', ...f}}); reload(); } catch (err) { toast(err.message); } };
   $('#cm').onsubmit = async (e) => { e.preventDefault(); const f = Object.fromEntries(new FormData(e.target)); if (!f.body.trim()) return; try { await api(`/api/crm/objects/${id}/events`, {method: 'POST', json: {kind: 'comment', body: f.body}}); reload(); } catch (err) { toast(err.message); } };
@@ -379,7 +388,7 @@ async function calendar() {
   $('#main').innerHTML = `<div class="row"><h1>Calendar</h1><div class="sp"></div><button class="btn sm" onclick="calShift(-7)">←</button><button class="btn sm" onclick="state.calBase=null;route()">Today</button><button class="btn sm" onclick="calShift(7)">→</button></div>
   <div class="row sub" style="gap:14px"><span><span class="chip">Inspection</span></span><span><span class="chip amb">Developer follow-up</span></span><span><span class="chip" style="background:#EEF0FF;color:#3B3F9A">Task</span></span><span>Google Calendar sync comes next.</span></div>
   <div class="cal">${days.map((x) => `<div class="${x === t ? 'today' : ''} ${x < t ? 'out' : ''}"><div class="h">${new Date(x + 'T00:00:00').toLocaleDateString('en-GB', {weekday: 'short'})} ${dfmt(x)}</div>
-    ${d.events.filter((e) => e.date === x).map((e) => `<a class="e ${e.type}" href="${e.objectId ? '#object/' + e.objectId : '#tasks'}" title="${esc(e.title)}">${esc(e.title)}</a>`).join('')}</div>`).join('')}</div>`;
+    ${d.events.filter((e) => e.date === x).map((e) => `<a class="e ${e.type}" href="${e.objectId ? '#object/' + e.objectId : '#tasks'}" title="${esc(e.title)}">${esc(e.title)}${e.who ? ' · ' + esc(e.who) : ''}</a>${e.type === 'inspection' && TG ? `<a class="e" style="background:var(--g);color:#fff" href="/?crm=${e.objectId}&k=${e.kind}">▶ Start</a>` : ''}`).join('')}</div>`).join('')}</div>`;
 }
 
 // ───────── metrics (owner)

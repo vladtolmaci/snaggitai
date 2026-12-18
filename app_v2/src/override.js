@@ -118,6 +118,12 @@ render();
 (async()=>{
  try{await refreshState(true);parseRoute();if((st.route==='insp'||st.route==='zone')&&st.arg){watching=st.arg;await refreshInsp(st.arg)}render()}
  catch(e){st.ready=true;$('#main').innerHTML=`<div class="card"><h3>${/pending/i.test(e.message)?'Almost there':'Open Snaggit AI from the Telegram bot'}</h3><p class="mut">${esc(e.message)}</p></div>`;return}
+ // opened from the CRM (calendar, Telegram button): pre-filled inspection for that project
+ try{const qp=new URLSearchParams(location.search);const sp=(TG&&TG.initDataUnsafe&&TG.initDataUnsafe.start_param)||'';const m=/^crm_([a-f0-9]{32})_(snag|desnag)$/.exec(sp);
+  const cid=qp.get('crm')||(m&&m[1]),kind=qp.get('k')||(m&&m[2])||'snag';
+  if(cid&&/^[a-f0-9]{32}$/.test(cid)){history.replaceState(null,'',location.pathname+location.hash);const p=await api('/api/crm/prefill/'+cid+'?k='+kind);
+   if(p.open){openInsp(p.open);toast('Opened the inspection already started for '+p.title)}else metaSheet(null,p)}}
+ catch(e){toast('CRM: '+e.message)}
  let n=0;setInterval(async()=>{if(document.hidden)return;try{let ch=await refreshState(++n%12===0);if((st.route==='insp'||st.route==='zone')&&st.arg)ch=(await refreshInsp(st.arg))||ch;if(ch&&!$('#sh').classList.contains('on'))render();updatePill();if(repOpen)fillRepSheet()}catch(e){}},3000);
 })();
 }
