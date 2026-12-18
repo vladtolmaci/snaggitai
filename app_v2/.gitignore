@@ -1,0 +1,4 @@
+dev/ui/*.png
+dev/ui/shots/
+dev/ui/photos/
+dev/stress/__pycache__/
