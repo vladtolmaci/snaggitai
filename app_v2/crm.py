@@ -15,6 +15,7 @@ from fastapi import APIRouter, Request, HTTPException, UploadFile, File
 from fastapi.responses import FileResponse, RedirectResponse, StreamingResponse
 
 from . import server as S
+from . import gcal
 
 router = APIRouter()
 OWNERS = {int(x) for x in (os.environ.get("OWNER_IDS") or os.environ.get("MANAGER_IDS", "")).replace(" ", "").split(",") if x}
@@ -126,7 +127,7 @@ async def page():
 @router.get("/api/crm/config")
 async def config():
     bot = getattr(getattr(S.tg, "bot", None), "username", None)
-    return {"bot": bot, "stages": STAGES, "docs": DOCS, "groups": GROUPS, "channels": CHANNELS, "ptypes": PTYPES,
+    return {"bot": bot, "gcal": gcal.enabled(), "stages": STAGES, "docs": DOCS, "groups": GROUPS, "channels": CHANNELS, "ptypes": PTYPES,
             "packages": PACKAGES, "followupDays": FOLLOWUP_DAYS}
 
 
@@ -175,7 +176,8 @@ def ser(o, u) -> dict:
         "building": o["building"], "unit": o["unit"], "ptype": o["ptype"], "area": float(o["area"]), "areaUnit": o["area_unit"],
         "developer": o["developer"], "package": o["package"], "channel": o["channel"], "partner": o["partner"],
         "owner": o["owner_name"], "ownerId": o["owner_id"].hex if o["owner_id"] else None,
-        "inspectionDate": iso(o["inspection_date"]), "reinspectionDate": iso(o["reinspection_date"]), "nextFollowup": iso(o["next_followup"]),
+        "inspectionDate": iso(o["inspection_date"]), "reinspectionDate": iso(o["reinspection_date"]),
+        "inspectionTime": o["inspection_time"], "reinspectionTime": o["reinspection_time"], "nextFollowup": iso(o["next_followup"]),
         "inspector": o["inspector_name"], "inspectorId": o["inspector_id"].hex if o["inspector_id"] else None,
         "docs": docs, "missing": missing({**o, "docs": docs}),
         "created": iso(o["created_at"].astimezone(DUBAI).date()), "lastActivity": iso(last.astimezone(DUBAI).date()),
@@ -239,6 +241,7 @@ async def create_object(req: Request):
                                uuid.UUID(b["ownerId"]) if b.get("ownerId") else u["id"], u["id"])
         await c.execute("insert into app.crm_docs (object_id, kind, done, updated_by) values ($1,'contact',true,$2)", oid, u["id"])
         await log_event(c, oid, "system", "Project created", u["id"])
+    gcal.push(oid)
     return {"id": oid.hex}
 
 
@@ -315,6 +318,12 @@ async def patch_object(oid: uuid.UUID, req: Request):
             args.append(date.fromisoformat(b[k]) if b[k] else None); sets.append(f"{col}=${len(args)}")
     if "ownerId" in b:
         args.append(uuid.UUID(b["ownerId"]) if b["ownerId"] else None); sets.append(f"owner_id=${len(args)}")
+    for k, col in (("inspectionTime", "inspection_time"), ("reinspectionTime", "reinspection_time")):
+        if k in b:
+            v = (b[k] or "").strip()[:5] or None
+            if v and not re.fullmatch(r"([01]\d|2[0-3]):[0-5]\d", v):
+                raise HTTPException(400, "time must be HH:MM")
+            args.append(v); sets.append(f"{col}=${len(args)}")
     if "inspectorId" in b:
         args.append(uuid.UUID(b["inspectorId"]) if b["inspectorId"] else None); sets.append(f"inspector_id=${len(args)}")
     async with S.pool.acquire() as c, c.transaction():
@@ -331,6 +340,7 @@ async def patch_object(oid: uuid.UUID, req: Request):
                                on conflict (object_id, kind) do update set done=excluded.done, updated_at=now()""", oid, bool(b["inspectionDate"]), u["id"])
     if b.get("inspectorId") or b.get("inspectionDate") or b.get("reinspectionDate"):
         asyncio.create_task(notify_visit(oid))
+    gcal.push(oid)
     return {"ok": True}
 
 
@@ -499,10 +509,11 @@ async def calendar(req: Request, start: str, end: str):
     args = [a, z] + ([u["id"]] if insp else [])
     ev = []
     for col, k, label in (("inspection_date", "snag", "Inspection"), ("reinspection_date", "desnag", "Re-inspection")):
-        for r in await S.pool.fetch(f"""select o.id, o.building, o.unit, o.{col} d, o.ptype, x.name insp from app.crm_objects o
+        tcol = col.replace("date", "time")
+        for r in await S.pool.fetch(f"""select o.id, o.building, o.unit, o.{col} d, o.{tcol} tm, o.ptype, x.name insp from app.crm_objects o
                                         left join app.inspectors x on x.id=o.inspector_id
                                         where o.{col} between $1 and $2 and o.status='active' {vis}""", *args):
-            ev.append({"date": iso(r["d"]), "type": "inspection", "title": f"{label} · {r['building']} {r['unit']} · {r['ptype']}",
+            ev.append({"date": iso(r["d"]), "type": "inspection", "title": (f"{r['tm']} " if r["tm"] else "") + f"{label} · {r['building']} {r['unit']} · {r['ptype']}",
                        "who": r["insp"], "objectId": r["id"].hex, "kind": k})
     for r in await S.pool.fetch(f"""select o.id, o.building, o.unit, o.next_followup d from app.crm_objects o
                                     where o.status='active' and o.next_followup between $1 and $2 {vis}""", *args):

@@ -1,0 +1,231 @@
+"""
+CRM ↔ the team's shared Google Calendar, through a Google service account.
+
+Env (set in Railway, never in code or chat):
+  GOOGLE_SA_JSON  the service account key (whole JSON)
+  GCAL_ID         the shared calendar's ID (Google Calendar → calendar settings → "Calendar ID")
+The calendar must be shared with the service account's e-mail with "Make changes to events".
+
+Push: every change of a project's inspection / re-inspection date, time, inspector or address updates its event.
+Pull: every 2 minutes the calendar's changes are read (incremental sync token); an event of a CRM project that was
+moved in Google moves the date in the CRM, an event deleted in Google clears the date. Only events the CRM made are touched.
+"""
+import asyncio, json, os, time, uuid
+from datetime import date, datetime, timedelta, timezone
+
+import httpx
+
+from . import server as S
+
+SA = os.environ.get("GOOGLE_SA_JSON", "")
+CAL = os.environ.get("GCAL_ID", "")
+API = os.environ.get("GCAL_API", "https://www.googleapis.com/calendar/v3").rstrip("/")
+DUBAI = timezone(timedelta(hours=4))
+VISIT_HOURS = 2
+_tok = ("", 0.0)
+_locks: dict = {}
+
+
+def enabled() -> bool:
+    return bool(SA and CAL)
+
+
+def sa_email() -> str:
+    try:
+        return json.loads(SA).get("client_email", "")
+    except Exception:
+        return ""
+
+
+async def _token() -> str:
+    global _tok
+    if _tok[0] and _tok[1] > time.time() + 120:
+        return _tok[0]
+    if os.environ.get("GCAL_FAKE_TOKEN"):  # local tests against a fake Calendar API
+        _tok = ("fake", time.time() + 3600)
+        return _tok[0]
+    from google.oauth2 import service_account
+    import google.auth.transport.requests as gr
+    cr = service_account.Credentials.from_service_account_info(json.loads(SA), scopes=["https://www.googleapis.com/auth/calendar"])
+    await asyncio.get_running_loop().run_in_executor(None, cr.refresh, gr.Request())
+    exp = cr.expiry.replace(tzinfo=timezone.utc).timestamp() if cr.expiry else time.time() + 3000
+    _tok = (cr.token, exp)
+    return cr.token
+
+
+async def _call(method, path, **kw) -> httpx.Response:
+    for attempt in range(4):
+        try:
+            async with httpx.AsyncClient(timeout=30) as c:
+                r = await c.request(method, f"{API}/calendars/{_q(CAL)}{path}",
+                                    headers={"Authorization": f"Bearer {await _token()}"}, **kw)
+            if r.status_code in (429, 500, 502, 503) or (r.status_code == 403 and "rateLimit" in r.text):
+                raise RuntimeError(f"HTTP {r.status_code}")
+            return r
+        except (httpx.TransportError, RuntimeError) as e:
+            if attempt == 3:
+                raise
+            await asyncio.sleep(1.5 * 2 ** attempt)
+
+
+def _q(s):
+    from urllib.parse import quote
+    return quote(s, safe="")
+
+
+# ─────────────────────────────── push ───────────────────────────────
+def _body(o, k):
+    d = o["inspection_date"] if k == "snag" else o["reinspection_date"]
+    tm = o["inspection_time"] if k == "snag" else o["reinspection_time"]
+    if tm:
+        st = datetime.fromisoformat(f"{d.isoformat()}T{tm}:00")
+        start = {"dateTime": st.isoformat(), "timeZone": "Asia/Dubai"}
+        end = {"dateTime": (st + timedelta(hours=VISIT_HOURS)).isoformat(), "timeZone": "Asia/Dubai"}
+    else:
+        start, end = {"date": d.isoformat()}, {"date": (d + timedelta(days=1)).isoformat()}
+    from . import crm
+    what = "Re-inspection" if k == "desnag" else "Inspection"
+    desc = (f"{o['ptype']} · {float(o['area']):,.0f} {'m²' if o['area_unit'] == 'm2' else 'sq ft'} · {o['package']}\n"
+            f"Client: {o['client_name']} · {o['client_phone']}\n"
+            f"Inspector: {o['inspector_name'] or 'not assigned'}\n\n"
+            f"Start in Snaggit AI: {crm.start_link(o['id'], k)}\n"
+            f"CRM: {crm.crm_link()}#object/{o['id'].hex}")
+    return {"summary": f"{what} · {o['building']} {o['unit']}" + (f" · {o['inspector_name']}" if o["inspector_name"] else ""),
+            "description": desc, "location": f"{o['building']}, unit {o['unit']}", "start": start, "end": end,
+            "extendedProperties": {"private": {"crm": o["id"].hex, "kind": k}}}
+
+
+async def sync_object(oid):
+    """Make the calendar match the project. Safe to call after any change; errors are logged, never raised."""
+    if not enabled():
+        return
+    lock = _locks.setdefault(oid, asyncio.Lock())
+    async with lock:
+        try:
+            o = await S.pool.fetchrow("""select o.*, x.name inspector_name from app.crm_objects o
+                                         left join app.inspectors x on x.id=o.inspector_id where o.id=$1""", oid)
+            links = {r["kind"]: r for r in await S.pool.fetch("select * from app.crm_gcal where object_id=$1", oid)}
+            for k in ("snag", "desnag"):
+                want = o is not None and o["status"] != "cancelled" and bool(o["inspection_date"] if k == "snag" else o["reinspection_date"])
+                link = links.get(k)
+                if want:
+                    body = _body(o, k)
+                    r = None
+                    if link:
+                        r = await _call("PATCH", f"/events/{link['event_id']}", json=body)
+                        if r.status_code in (404, 410) or (r.status_code < 300 and r.json().get("status") == "cancelled"):
+                            r = None
+                    if r is None:
+                        r = await _call("POST", "/events", json=body)
+                    if r.status_code >= 300:
+                        S.log.warning(f"gcal push {oid} {k}: HTTP {r.status_code} {r.text[:200]}"); continue
+                    ev = r.json()
+                    await S.pool.execute("""insert into app.crm_gcal (object_id, kind, event_id, updated) values ($1,$2,$3,$4)
+                                            on conflict (object_id, kind) do update set event_id=excluded.event_id, updated=excluded.updated""",
+                                         oid, k, ev["id"], ev.get("updated"))
+                elif link:
+                    r = await _call("DELETE", f"/events/{link['event_id']}")
+                    if r.status_code < 300 or r.status_code in (404, 410):
+                        await S.pool.execute("delete from app.crm_gcal where object_id=$1 and kind=$2", oid, k)
+        except Exception as e:
+            S.log.warning(f"gcal push {oid}: {e!r}")
+
+
+def push(oid):
+    if enabled():
+        asyncio.create_task(sync_object(oid))
+
+
+# ─────────────────────────────── pull ───────────────────────────────
+def _when(ev):
+    s = ev.get("start") or {}
+    if s.get("date"):
+        return date.fromisoformat(s["date"]), None
+    if s.get("dateTime"):
+        t = datetime.fromisoformat(s["dateTime"].replace("Z", "+00:00")).astimezone(DUBAI)
+        return t.date(), t.strftime("%H:%M")
+    return None, None
+
+
+async def pull_once():
+    tok = await S.pool.fetchval("select sync_token from app.crm_gcal_state where id=1")
+    params = {"maxResults": 250, "showDeleted": "true"}
+    if tok:
+        params["syncToken"] = tok
+    changed, page, nxt = [], None, None
+    while True:
+        if page:
+            params["pageToken"] = page
+        r = await _call("GET", "/events", params=params)
+        if r.status_code == 410:  # token expired: take a fresh one next time
+            await S.pool.execute("update app.crm_gcal_state set sync_token=null where id=1")
+            return 0
+        if r.status_code >= 300:
+            raise RuntimeError(f"list HTTP {r.status_code} {r.text[:200]}")
+        j = r.json()
+        changed += j.get("items", [])
+        page = j.get("nextPageToken")
+        if not page:
+            nxt = j.get("nextSyncToken")
+            break
+    n = 0
+    if tok:  # the first, full listing only gives us the starting point
+        for ev in changed:
+            p = (ev.get("extendedProperties") or {}).get("private") or {}
+            if not p.get("crm") or p.get("kind") not in ("snag", "desnag"):
+                continue
+            try:
+                n += await _apply(ev, uuid.UUID(p["crm"]), p["kind"])
+            except Exception as e:
+                S.log.warning(f"gcal pull {ev.get('id')}: {e!r}")
+    await S.pool.execute("""insert into app.crm_gcal_state (id, sync_token, updated_at) values (1,$1,now())
+                            on conflict (id) do update set sync_token=excluded.sync_token, updated_at=now()""", nxt)
+    return n
+
+
+async def _apply(ev, oid, k):
+    from . import crm
+    link = await S.pool.fetchrow("select * from app.crm_gcal where object_id=$1 and kind=$2", oid, k)
+    if not link or link["event_id"] != ev["id"] or link["updated"] == ev.get("updated"):
+        return 0  # not our current event, or our own write
+    dcol, tcol = ("inspection_date", "inspection_time") if k == "snag" else ("reinspection_date", "reinspection_time")
+    what = "Re-inspection" if k == "desnag" else "Inspection"
+    async with S.pool.acquire() as c, c.transaction():
+        o = await c.fetchrow(f"select {dcol} d, {tcol} t from app.crm_objects where id=$1 for update", oid)
+        if not o:
+            return 0
+        if ev.get("status") == "cancelled":
+            await c.execute(f"update app.crm_objects set {dcol}=null, {tcol}=null, updated_at=now() where id=$1", oid)
+            await c.execute("delete from app.crm_gcal where object_id=$1 and kind=$2", oid, k)
+            await crm.log_event(c, oid, "system", f"{what} removed in Google Calendar — date cleared", None)
+            return 1
+        d, t = _when(ev)
+        await c.execute("update app.crm_gcal set updated=$3 where object_id=$1 and kind=$2", oid, k, ev.get("updated"))
+        if d and (d != o["d"] or t != o["t"]):
+            await c.execute(f"update app.crm_objects set {dcol}=$2, {tcol}=$3, updated_at=now() where id=$1", oid, d, t)
+            await crm.log_event(c, oid, "system", f"{what} moved in Google Calendar to {d.strftime('%d %b')}" + (f" {t}" if t else ""), None)
+            return 1
+    return 0
+
+
+async def loop():
+    if not enabled():
+        return
+    S.log.info(f"Google Calendar sync on as {sa_email()}")
+    try:
+        await resync_all()
+    except Exception as e:
+        S.log.warning(f"gcal resync: {e!r}")
+    while True:
+        try:
+            await pull_once()
+        except Exception as e:
+            S.log.warning(f"gcal pull: {e!r}")
+        await asyncio.sleep(120)
+
+
+async def resync_all():
+    """Push every active project with a visit date (first connection)."""
+    for r in await S.pool.fetch("""select id from app.crm_objects where status<>'cancelled'
+                                   and (inspection_date >= current_date - 30 or reinspection_date >= current_date - 30)"""):
+        await sync_object(r["id"])

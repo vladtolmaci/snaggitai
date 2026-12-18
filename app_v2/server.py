@@ -811,6 +811,7 @@ async def startup():
     for _ in range(REPORT_WORKERS):
         asyncio.create_task(worker())
     asyncio.create_task(_crm.digest_loop())
+    asyncio.create_task(_crm.gcal.loop())
     log.info("Snaggit AI v2 started")
 
 
