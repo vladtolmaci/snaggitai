@@ -32,6 +32,7 @@ DOCS = {  # kind -> label
     "payment": "Payment", "contract": "Signed contract", "report_primary": "Primary inspection report",
     "report_desnag": "Re-inspection report", "dewa": "DEWA", "chiller": "Chiller / AC", "service_charge": "Service charge",
     "handover": "Handover appointment",
+    "details": "Client phone, e-mail, type and area",
 }
 GROUPS = {  # what the object card shows, in order
     "handover": [("Documents", ["passport", "eid", "oqood", "contact", "payment", "contract"]),
@@ -153,12 +154,14 @@ def missing(o: dict) -> list:
     """Required items still missing for the current stage and every stage before it."""
     docs = o["docs"] if isinstance(o["docs"], dict) else json.loads(o["docs"] or "{}")
     out = []
+    if not (o["client_phone"] and o["client_email"] and o["area"] and o["ptype"]):
+        out.append("details")
     for st, need_ in GATES[o["kind"]].items():
         if st > o["stage"]:
             continue
         for k in need_:
             if k == "date":
-                if not o["inspection_date"]:
+                if not o["inspection_date"] and not docs.get("inspection_date"):
                     out.append("date")
             elif not docs.get(k):
                 out.append(k)
@@ -173,7 +176,8 @@ def ser(o, u) -> dict:
         "id": o["id"].hex, "kind": o["kind"], "stage": o["stage"], "stageName": STAGES[o["kind"]][o["stage"] - 1],
         "stages": len(STAGES[o["kind"]]), "status": o["status"],
         "client": {"name": o["client_name"], "phone": o["client_phone"], "email": o["client_email"], "lang": o["client_lang"]},
-        "building": o["building"], "unit": o["unit"], "ptype": o["ptype"], "area": float(o["area"]), "areaUnit": o["area_unit"],
+        "building": o["building"], "unit": o["unit"], "ptype": o["ptype"], "area": float(o["area"]) if o["area"] is not None else None, "areaUnit": o["area_unit"],
+        "driveUrl": o["drive_url"], "imported": bool(o["trello_url"]),
         "developer": o["developer"], "package": o["package"], "channel": o["channel"], "partner": o["partner"],
         "owner": o["owner_name"], "ownerId": o["owner_id"].hex if o["owner_id"] else None,
         "inspectionDate": iso(o["inspection_date"]), "reinspectionDate": iso(o["reinspection_date"]),
@@ -273,7 +277,7 @@ def ms_(ts):
 
 
 EDITABLE = {"client_name": 120, "client_phone": 40, "client_email": 120, "client_lang": 20, "building": 120, "unit": 40,
-            "ptype": 40, "developer": 120, "channel": 60}
+            "ptype": 40, "developer": 120, "channel": 60, "drive_url": 500}
 
 
 @router.patch("/api/crm/objects/{oid}")
@@ -284,7 +288,7 @@ async def patch_object(oid: uuid.UUID, req: Request):
     for k, n in EDITABLE.items():
         if k in b:
             v = clean(b[k], n)
-            if not v and k not in ("developer",):
+            if not v and k not in ("developer", "drive_url"):
                 raise HTTPException(400, f"{k} can't be empty")
             args.append(v); sets.append(f"{k}=${len(args)}")
     if "area" in b:
@@ -360,7 +364,7 @@ async def move_stage(oid: uuid.UUID, req: Request):
         if to > o["stage"]:  # moving forward: every stage passed must be complete
             gap = []
             for st in range(o["stage"], to):
-                gap += [k for k in GATES[o["kind"]].get(st, []) if (not o["inspection_date"] if k == "date" else not o["docs"].get(k))]
+                gap += [k for k in GATES[o["kind"]].get(st, []) if ((not o["inspection_date"] and not o["docs"].get("inspection_date")) if k == "date" else not o["docs"].get(k))]
             if gap:
                 raise HTTPException(409, "Missing: " + ", ".join(dict.fromkeys("Inspection date" if k == "date" else DOCS[k] for k in gap)))
         nf = None
@@ -836,7 +840,7 @@ async def prefill(oid: uuid.UUID, req: Request, k: str = "snag"):
     if not o:
         raise HTTPException(404, "project not found")
     tpl, ptype, rooms = TPL_OF.get(o["ptype"], (None, o["ptype"], ""))
-    area = f"{float(o['area']):,.0f} {'m²' if o['area_unit'] == 'm2' else 'sq ft'}"
+    area = f"{float(o['area']):,.0f} {'m²' if o['area_unit'] == 'm2' else 'sq ft'}" if o["area"] is not None else ""
     meta = {"date": today().isoformat(), "unit": o["unit"], "project": o["building"], "ptype": ptype, "rooms": rooms, "inspector": u["name"],
             "client": o["client_name"], "email": o["client_email"], "area": area, "developer": o["developer"],
             "reason": "De-snagging" if k == "desnag" else "Handover", "crm": oid.hex}

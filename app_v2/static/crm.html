@@ -97,6 +97,7 @@ const fmt = (n) => n == null ? '—' : Math.round(n).toLocaleString('en-US');
 const MON = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
 const dfmt = (iso) => { if (!iso) return '—'; const [y, m, d] = iso.split('-'); return `${+d} ${MON[+m - 1]}`; };
 const mfmt = (ym) => { const [y, m] = ym.split('-'); return `${MON[+m - 1]} ${y}`; };
+const areaTxt = (o) => o.area == null ? '<span class="red">area ?</span>' : `${fmt(o.area)} ${o.areaUnit === 'm2' ? 'm²' : 'sq ft'}`;
 const todayISO = () => new Date(Date.now() + 4 * 3600e3).toISOString().slice(0, 10);
 let CFG, ME, LOGIN = localStorage.getItem('crmLogin');
 let state = {view: 'dashboard', id: null};
@@ -195,7 +196,7 @@ async function objects() {
     const st = CFG.stages[pipe];
     const card = (o) => `<div class="ocard" draggable="${boss}" data-id="${o.id}" data-stage="${o.stage}">
       <div class="t">${esc(o.building)} · ${esc(o.unit)}</div><div class="mu">${esc(o.client.name)}</div>
-      <div class="mu">${esc(o.ptype)} · ${fmt(o.area)} ${o.areaUnit === 'm2' ? 'm²' : 'sq ft'}${price ? ` · <b style="color:var(--tx);font-weight:500">${fmt(o.price)} AED</b>` : ''}</div>
+      <div class="mu">${o.ptype ? esc(o.ptype) + ' · ' : ''}${areaTxt(o)}${price ? ` · <b style="color:var(--tx);font-weight:500">${fmt(o.price)} AED</b>` : ''}</div>
       <div class="m">${o.missing.length && o.status !== 'closed' ? `<span class="chip red">${o.missing.length} missing</span>` : ''}
         ${o.nextFollowup && o.status === 'active' && o.stage === 4 && pipe === 'handover' ? `<span class="chip ${o.nextFollowup < todayISO() ? 'amb' : 'gray'}">Follow-up ${dfmt(o.nextFollowup)}</span>` : ''}
         ${o.inspectionDate && o.stage <= 3 ? `<span class="chip gray">Insp. ${dfmt(o.inspectionDate)}</span>` : ''}
@@ -229,7 +230,7 @@ async function objects() {
   $('#main').innerHTML = head + `
   <div class="tw"><table><thead><tr><th>Project</th><th>Client</th><th>Stage</th><th>Documents</th><th>Next follow-up</th><th>Owner</th>${price ? '<th class="num">Package</th>' : ''}</tr></thead><tbody>
   ${list.length ? list.map((o) => `<tr class="click" onclick="go('object','${o.id}')">
-    <td><b style="font-weight:500">${esc(o.building)} · ${esc(o.unit)}</b><div class="sub">${esc(o.ptype)} · ${fmt(o.area)} ${o.areaUnit === 'm2' ? 'm²' : 'sq ft'}</div></td>
+    <td><b style="font-weight:500">${esc(o.building)} · ${esc(o.unit)}</b><div class="sub">${o.ptype ? esc(o.ptype) + ' · ' : ''}${areaTxt(o)}</div></td>
     <td>${esc(o.client.name)}<div class="sub">${esc(o.channel)}${o.partner ? ' · ' + esc(o.partner) : ''}</div></td>
     <td>${o.stage}/${o.stages} · ${esc(o.stageName)}</td>
     <td>${o.missing.length ? `<span class="chip red">${o.missing.length} missing</span>` : '<span class="chip">Complete</span>'}</td>
@@ -280,7 +281,7 @@ async function objectView(id) {
   const [o, us] = await Promise.all([api('/api/crm/objects/' + id), api('/api/crm/users')]);
   const people = us.users.filter((x) => x.approved);
   const boss = ME.role !== 'inspector', stages = CFG.stages[o.kind];
-  const miss = o.missing.map((k) => k === 'date' ? 'Inspection date' : CFG.docs[k]);
+  const miss = o.missing.map((k) => k === 'date' ? 'Inspection date' : CFG.docs[k] || k);
   const docRow = (k) => {
     const on = !!o.docs[k], f = o.files[k];
     return `<div class="li"><span class="${on ? 'ok' : (o.missing.includes(k) ? 'no' : '')}">${on ? '✓' : (o.missing.includes(k) ? '✕' : '○')} ${esc(CFG.docs[k])}</span>
@@ -291,7 +292,7 @@ async function objectView(id) {
   const total = (g) => g.filter((k) => o.docs[k]).length;
   $('#main').innerHTML = `
   <div class="row"><div style="flex:1;min-width:260px"><a href="#objects">← Projects</a>
-    <div class="sub" style="margin-top:6px">${esc(o.package)} · ${o.kind === 'handover' ? 'Handover' : 'Inspection only'} · ${esc(o.ptype)} · ${esc(o.developer || 'developer —')}</div>
+    <div class="sub" style="margin-top:6px">${esc(o.package)} · ${o.kind === 'handover' ? 'Handover' : 'Inspection only'} · ${esc(o.ptype || 'type ?')} · ${esc(o.developer || 'developer —')}</div>
     <h1>${esc(o.building)} · ${esc(o.unit)}</h1>
     <div class="row" style="gap:8px;margin-top:8px"><span class="chip">Source: ${esc(o.channel)}</span>${o.partner ? `<span class="chip">Partner: ${esc(o.partner)}</span>` : ''}<span class="chip gray">Owner: ${esc(o.owner || '—')}</span></div></div>
     ${boss ? `${o.stage > 1 ? '<button class="btn" onclick="stage(-1)">← Back a stage</button>' : ''}${o.stage < stages.length ? `<button class="btn pri" onclick="stage(1)">Move to “${esc(stages[o.stage])}”</button>` : ''}` : ''}</div>
@@ -314,10 +315,11 @@ async function objectView(id) {
     <div style="display:flex;flex-direction:column;gap:16px">
       <section class="card"><div class="row" style="margin-bottom:10px"><h2>Client &amp; property</h2><div class="sp"></div>${boss ? '<button class="btn sm" onclick="editObj()">Edit</button>' : ''}</div>
         <div class="grid2">
-          <div><div class="lab">Client</div>${esc(o.client.name)}</div><div><div class="lab">Phone</div><a href="https://wa.me/${esc(o.client.phone.replace(/\D/g, ''))}" target="_blank" rel="noopener">${esc(o.client.phone)}</a></div>
-          <div><div class="lab">Email</div><a href="mailto:${esc(o.client.email)}">${esc(o.client.email)}</a></div><div><div class="lab">Language</div>${esc(o.client.lang)}</div>
-          <div><div class="lab">Property</div>${esc(o.ptype)}</div><div><div class="lab">Area</div><b style="font-weight:600">${fmt(o.area)} ${o.areaUnit === 'm2' ? 'm²' : 'sq ft'}</b></div>
+          <div><div class="lab">Client</div>${esc(o.client.name)}</div><div><div class="lab">Phone</div>${o.client.phone ? `<a href="https://wa.me/${esc(o.client.phone.replace(/\D/g, ''))}" target="_blank" rel="noopener">${esc(o.client.phone)}</a>` : '<span class="red">missing</span>'}</div>
+          <div><div class="lab">Email</div>${o.client.email ? `<a href="mailto:${esc(o.client.email)}">${esc(o.client.email)}</a>` : '<span class="red">missing</span>'}</div><div><div class="lab">Language</div>${esc(o.client.lang)}</div>
+          <div><div class="lab">Property</div>${o.ptype ? esc(o.ptype) : '<span class="red">missing</span>'}</div><div><div class="lab">Area</div><b style="font-weight:600">${areaTxt(o)}</b></div>
           <div><div class="lab">Package</div>${esc(o.package)}</div>
+          <div style="grid-column:1/-1"><div class="lab">Documents folder</div>${o.driveUrl && /^https:\/\//.test(o.driveUrl) ? `<a href="${esc(o.driveUrl)}" target="_blank" rel="noopener">Open Google Drive folder</a>` : '<span class="sub">—</span>'}${o.imported ? ' <span class="chip gray">imported from Trello</span>' : ''}</div>
           ${boss ? `<div><div class="lab">Package price</div><b style="font-weight:600">${fmt(o.price)} AED</b> · <a href="#" onclick="setPaid(${!o.paid});return false">${o.paid ? 'paid' : 'not paid'}</a></div>` : '<div></div>'}
           <div><div class="lab">Next developer follow-up</div>${boss ? `<input type="date" value="${o.nextFollowup || ''}" onchange="patch({nextFollowup:this.value||null})" style="border:1px solid #CFD8D3;border-radius:8px;height:34px;padding:0 8px">` : dfmt(o.nextFollowup)}</div>
         </div></section>
@@ -354,7 +356,7 @@ async function objectView(id) {
   $('#fu').onsubmit = async (e) => { e.preventDefault(); const f = Object.fromEntries(new FormData(e.target)); if (!f.body.trim()) return; try { await api(`/api/crm/objects/${id}/events`, {method: 'POST', json: {kind: 'followup', ...f}}); reload(); } catch (err) { toast(err.message); } };
   $('#cm').onsubmit = async (e) => { e.preventDefault(); const f = Object.fromEntries(new FormData(e.target)); if (!f.body.trim()) return; try { await api(`/api/crm/objects/${id}/events`, {method: 'POST', json: {kind: 'comment', body: f.body}}); reload(); } catch (err) { toast(err.message); } };
   window.editObj = () => modal(`<h2 style="margin-bottom:14px">Edit project</h2><form id="ef" class="grid2">
-    ${[['client_name', 'Client name', o.client.name], ['client_phone', 'Phone', o.client.phone], ['client_email', 'Email', o.client.email], ['building', 'Building', o.building], ['unit', 'Unit', o.unit], ['developer', 'Developer', o.developer], ['area', 'Area', o.area], ['price', 'Package price, AED', o.price], ['partner', 'Partner', o.partner || '']].map(([n, l, v]) => `<label class="f">${l}<input name="${n}" value="${esc(v)}"></label>`).join('')}
+    ${[['client_name', 'Client name', o.client.name], ['client_phone', 'Phone', o.client.phone], ['client_email', 'Email', o.client.email], ['building', 'Building', o.building], ['unit', 'Unit', o.unit], ['developer', 'Developer', o.developer], ['area', 'Area', o.area], ['price', 'Package price, AED', o.price], ['partner', 'Partner', o.partner || ''], ['drive_url', 'Google Drive folder link', o.driveUrl || '']].map(([n, l, v]) => `<label class="f">${l}<input name="${n}" value="${esc(v)}"></label>`).join('')}
     <label class="f">Type<select name="ptype">${CFG.ptypes.map((x) => `<option ${x === o.ptype ? 'selected' : ''}>${x}</option>`).join('')}</select></label>
     <label class="f">Package<select name="package">${CFG.packages.map((x) => `<option ${x === o.package ? 'selected' : ''}>${x}</option>`).join('')}</select></label>
     <label class="f">Channel<select name="channel">${CFG.channels.map((x) => `<option ${x === o.channel ? 'selected' : ''}>${x}</option>`).join('')}</select></label>

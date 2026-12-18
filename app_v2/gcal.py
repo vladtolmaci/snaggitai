@@ -112,7 +112,8 @@ def _body(o, k):
         start, end = {"date": d.isoformat()}, {"date": (d + timedelta(days=1)).isoformat()}
     from . import crm
     what = "Re-inspection" if k == "desnag" else "Inspection"
-    desc = (f"{o['ptype']} · {float(o['area']):,.0f} {'m²' if o['area_unit'] == 'm2' else 'sq ft'} · {o['package']}\n"
+    area = f"{float(o['area']):,.0f} {'m²' if o['area_unit'] == 'm2' else 'sq ft'}" if o["area"] is not None else "area ?"
+    desc = (f"{o['ptype'] or 'type ?'} · {area} · {o['package']}\n"
             f"Client: {o['client_name']} · {o['client_phone']}\n"
             f"Inspector: {o['inspector_name'] or 'not assigned'}\n\n"
             f"Start in Snaggit AI: {crm.start_link(o['id'], k)}\n"
