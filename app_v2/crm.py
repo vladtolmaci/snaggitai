@@ -48,6 +48,11 @@ PTYPES = ["Studio", "1BR", "2BR", "2BR + maids", "3BR", "4BR+", "Townhouse", "Vi
 PACKAGES = ["Economy", "Care", "Care+"]
 
 
+def kind_of(package: str) -> str:
+    """Care+ includes the handover service; Economy and Care are inspections only."""
+    return "handover" if package == "Care+" else "inspection"
+
+
 # ─────────────────────────────── auth ───────────────────────────────
 def _verify_login_widget(raw: str) -> dict:
     try:
@@ -215,8 +220,8 @@ async def create_object(req: Request):
         miss.append("area")
     if miss:
         raise HTTPException(400, "Required: " + ", ".join(miss))
-    kind = "inspection" if b.get("kind") == "inspection" else "handover"
     pkg = b.get("package") if b.get("package") in PACKAGES else "Care"
+    kind = kind_of(pkg)
     try:
         price = max(0.0, float(str(b.get("price") or 0).replace(",", "")))
     except ValueError:
@@ -290,6 +295,10 @@ async def patch_object(oid: uuid.UUID, req: Request):
         if b["package"] not in PACKAGES:
             raise HTTPException(400, "bad package")
         args.append(b["package"]); sets.append(f"package=${len(args)}")
+        k = kind_of(b["package"])
+        args.append(k); sets.append(f"kind=${len(args)}")
+        # switching pipeline: keep the stage if it exists there, never land on "Closed" by accident
+        sets.append(f"stage=case when kind<>${len(args)} then least(stage, {len(STAGES['inspection']) - 1} + (case when ${len(args)}='handover' then 3 else 0 end)) else stage end")
     if "price" in b:
         try:
             args.append(max(0.0, float(str(b["price"]).replace(",", ""))))

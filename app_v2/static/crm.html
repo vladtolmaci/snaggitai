@@ -139,7 +139,7 @@ window.addEventListener('hashchange', route);
 async function route() {
   if (!ME) return;
   const [v, id] = (location.hash.slice(1) || 'dashboard').split('/');
-  state = {view: v, id};
+  state = {...state, view: v, id};
   drawNav(state.badge);
   const fn = {dashboard, objects, object: objectView, calendar, tasks, metrics, users, new: newObject}[v] || dashboard;
   try { await fn(id); } catch (e) { if (e.message !== 'sign in') $('#main').innerHTML = `<div class="card red">${esc(e.message)}</div>`; }
@@ -154,16 +154,16 @@ async function dashboard() {
   const st = CFG.stages.handover, hp = d.pipeline.handover, ip = d.pipeline.inspection;
   $('#main').innerHTML = `
   <div class="row"><div><div class="sub">${new Date().toLocaleDateString('en-GB', {weekday: 'long', day: 'numeric', month: 'long'})}</div><h1>Operations overview</h1></div><div class="sp"></div>
-    ${ME.role !== 'inspector' ? `<button class="btn" onclick="go('new','inspection')">Inspection only</button><button class="btn pri" onclick="go('new','handover')">+ New handover</button>` : ''}</div>
+    ${ME.role !== 'inspector' ? `<button class="btn pri" onclick="go('new')">+ New project</button>` : ''}</div>
   <div class="kpis">
     <div class="card kpi"><div class="k">Projects in work</div><div class="v">${d.counts.active}</div><div class="d">${d.counts.handover} handovers · ${d.counts.inspection} inspections</div></div>
     <div class="card kpi"><div class="k">Missing documents</div><div class="v ${d.counts.missing ? 'red' : ''}">${d.counts.missing}</div><div class="d">projects blocked at a stage</div></div>
     <div class="card kpi"><div class="k">Follow-ups overdue</div><div class="v ${d.counts.overdue ? 'amb' : ''}">${d.counts.overdue}</div><div class="d">developer not chased in ${CFG.followupDays}+ days</div></div>
     <div class="card kpi"><div class="k">Closed this month</div><div class="v grn">${d.counts.closedMonth}</div><div class="d">projects</div></div>
   </div>
-  <section class="card"><div class="row" style="margin-bottom:12px"><h2>Handover pipeline</h2><div class="sp"></div><a href="#objects">Open board</a></div>
+  <section class="card"><div class="row" style="margin-bottom:12px"><h2>Handover pipeline · Care+</h2><div class="sp"></div><a href="#objects">Open board</a></div>
     <div class="pipe" style="grid-template-columns:repeat(${st.length},minmax(0,1fr))">${st.map((n, i) => `<div class="${i === 3 && hp[i] ? 'hot' : ''}" onclick="state.pipe='handover';state.objMode='board';go('objects')"><span class="mu">${i + 1} · ${esc(n)}</span><b>${hp[i]}</b></div>`).join('')}</div>
-    <div class="row" style="margin:14px 0 8px"><h2 style="font-size:14px">Inspection only</h2></div>
+    <div class="row" style="margin:14px 0 8px"><h2 style="font-size:14px">Inspection pipeline · Economy / Care</h2></div>
     <div class="pipe" style="grid-template-columns:repeat(${CFG.stages.inspection.length},minmax(0,1fr))">${CFG.stages.inspection.map((n, i) => `<div onclick="state.pipe='inspection';state.objMode='board';go('objects')"><span class="mu">${i + 1} · ${esc(n)}</span><b>${ip[i]}</b></div>`).join('')}</div>
   </section>
   <div class="cols">
@@ -187,9 +187,9 @@ async function objects() {
   const price = ME.role !== 'inspector', boss = ME.role !== 'inspector';
   const head = `<div class="row"><h1>Projects</h1>
     <div class="seg">${[['board', 'Board'], ['list', 'List']].map(([k, n]) => `<button class="${k === mode ? 'on' : ''}" onclick="state.objMode='${k}';route()">${n}</button>`).join('')}</div>
-    <div class="seg">${[['handover', 'Handover'], ['inspection', 'Inspection only']].map(([k, n]) => `<button class="${k === pipe ? 'on' : ''}" onclick="state.pipe='${k}';route()">${n}</button>`).join('')}</div>
+    <div class="seg">${[['handover', 'Handover · Care+'], ['inspection', 'Inspection · Economy / Care']].map(([k, n]) => `<button class="${k === pipe ? 'on' : ''}" onclick="state.pipe='${k}';route()">${n}</button>`).join('')}</div>
     ${q ? `<span class="chip">“${esc(q)}” <a href="#" onclick="state.q='';$('#q').value='';route();return false">×</a></span>` : ''}
-    <div class="sp"></div>${boss ? `<button class="btn pri" onclick="go('new','${pipe}')">+ New project</button>` : ''}</div>`;
+    <div class="sp"></div>${boss ? `<button class="btn pri" onclick="go('new')">+ New project</button>` : ''}</div>`;
   const list = [...act.objects, ...cls.objects.slice(0, 60)].filter((o) => o.kind === pipe && match(o));
   if (mode === 'board') {
     const st = CFG.stages[pipe];
@@ -239,14 +239,12 @@ async function objects() {
 }
 
 // ───────── new object
-async function newObject(kind) {
+async function newObject() {
   const [users, partners] = await Promise.all([api('/api/crm/users'), api('/api/crm/partners')]);
-  kind = kind === 'inspection' ? 'inspection' : 'handover';
   const opt = (a, sel) => a.map((x) => `<option ${x === sel ? 'selected' : ''}>${esc(x)}</option>`).join('');
   $('#main').innerHTML = `
   <div class="row"><div><a href="#objects">← Projects</a><h1 style="margin-top:6px">New project</h1><div class="sub">Fields marked * are required.</div></div></div>
   <form id="nf" style="display:flex;flex-direction:column;gap:16px;max-width:880px">
-    <div class="seg">${['handover', 'inspection'].map((k) => `<button type="button" class="${k === kind ? 'on' : ''}" onclick="go('new','${k}')">${k === 'handover' ? 'Handover' : 'Inspection only'}</button>`).join('')}</div>
     <section class="card"><h2 style="margin-bottom:14px">Client *</h2><div class="grid2">
       <label class="f">Full name *<input name="name" required placeholder="As in passport"></label>
       <label class="f">Phone / WhatsApp *<input name="phone" required placeholder="+971"></label>
@@ -260,7 +258,7 @@ async function newObject(kind) {
       <label class="f">Developer<input name="developer"></label>
       <label class="f">Owner (manager)<select name="ownerId">${users.users.filter((x) => x.approved && x.role !== 'inspector').map((x) => `<option value="${x.id}" ${x.id === ME.id ? 'selected' : ''}>${esc(x.name)}</option>`).join('')}</select></label></div></section>
     <section class="card"><h2 style="margin-bottom:14px">Package *</h2><div class="grid2">
-      <label class="f">Package *<select name="package">${opt(CFG.packages, 'Care')}</select></label>
+      <label class="f">Package *<select name="package">${opt(CFG.packages, 'Care')}</select><span class="sub">Care+ runs the handover pipeline, Economy and Care the inspection pipeline.</span></label>
       <label class="f">Package price, AED *<input name="price" required inputmode="decimal"></label></div></section>
     <section class="card"><h2 style="margin-bottom:14px">Source *</h2><div class="grid2">
       <label class="f">Channel *<select name="channel">${opt(CFG.channels)}</select></label>
@@ -270,7 +268,7 @@ async function newObject(kind) {
   $('#nf').onsubmit = async (e) => {
     e.preventDefault(); const f = Object.fromEntries(new FormData(e.target)); const b = e.submitter; b.disabled = true;
     try {
-      const r = await api('/api/crm/objects', {method: 'POST', json: {kind, channel: f.channel, partner: f.partner, package: f.package, price: f.price, ownerId: f.ownerId,
+      const r = await api('/api/crm/objects', {method: 'POST', json: {channel: f.channel, partner: f.partner, package: f.package, price: f.price, ownerId: f.ownerId,
         client: {name: f.name, phone: f.phone, email: f.email, lang: f.lang}, property: {building: f.building, unit: f.unit, ptype: f.ptype, area: f.area, areaUnit: f.areaUnit, developer: f.developer}}});
       go('object', r.id);
     } catch (err) { toast(err.message); b.disabled = false; }
@@ -292,7 +290,7 @@ async function objectView(id) {
   const total = (g) => g.filter((k) => o.docs[k]).length;
   $('#main').innerHTML = `
   <div class="row"><div style="flex:1;min-width:260px"><a href="#objects">← Projects</a>
-    <div class="sub" style="margin-top:6px">${o.kind === 'handover' ? 'Handover' : 'Inspection only'} · ${esc(o.ptype)} · ${esc(o.developer || 'developer —')}</div>
+    <div class="sub" style="margin-top:6px">${esc(o.package)} · ${o.kind === 'handover' ? 'Handover' : 'Inspection only'} · ${esc(o.ptype)} · ${esc(o.developer || 'developer —')}</div>
     <h1>${esc(o.building)} · ${esc(o.unit)}</h1>
     <div class="row" style="gap:8px;margin-top:8px"><span class="chip">Source: ${esc(o.channel)}</span>${o.partner ? `<span class="chip">Partner: ${esc(o.partner)}</span>` : ''}<span class="chip gray">Owner: ${esc(o.owner || '—')}</span></div></div>
     ${boss ? `${o.stage > 1 ? '<button class="btn" onclick="stage(-1)">← Back a stage</button>' : ''}${o.stage < stages.length ? `<button class="btn pri" onclick="stage(1)">Move to “${esc(stages[o.stage])}”</button>` : ''}` : ''}</div>
