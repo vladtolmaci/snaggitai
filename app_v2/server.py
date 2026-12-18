@@ -543,6 +543,10 @@ async def inspectors(req: Request):
     return {"time": await activity_rows("true")}
 
 
+from . import crm as _crm  # CRM routes must come before the static catch-all below
+app.include_router(_crm.router)
+
+
 @app.get("/")
 async def index():
     return FileResponse(os.path.join(STATIC, "index.html"), headers={"Cache-Control": "no-cache"})
@@ -791,6 +795,7 @@ async def startup():
     pool = await asyncpg.create_pool(DB_URL, min_size=1, max_size=8, init=jsonb_codec, statement_cache_size=0)
     tg = ApplicationBuilder().token(BOT_TOKEN).build()
     tg.add_handler(CommandHandler("start", cmd_start))
+    tg.add_handler(CommandHandler("crm", _crm.cmd_crm))
     await tg.initialize(); await tg.start()
     await tg.updater.start_polling(drop_pending_updates=True)
     if WEBAPP_URL:
@@ -802,6 +807,7 @@ async def startup():
     await pool.execute("update app.reports set status='queued' where status='running' and coalesce(started_at, created_at) < now() - interval '10 minutes'")
     for _ in range(REPORT_WORKERS):
         asyncio.create_task(worker())
+    asyncio.create_task(_crm.digest_loop())
     log.info("Snaggit AI v2 started")
 
 

@@ -1,0 +1,399 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Snaggit CRM</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Lexend:wght@400;500;600&family=Outfit:wght@500&display=swap">
+<script src="https://telegram.org/js/telegram-web-app.js"></script>
+<style>
+:root{--g:#007E50;--gd:#00603D;--gl:#E6F2EC;--bg:#F4F7F5;--card:#fff;--line:#E3E8E5;--line2:#EEF2F0;--tx:#14201A;--mu:#5B6B62;--red:#C62A2F;--redbg:#FDECEC;--amb:#9A5B00;--ambbg:#FFF6E5;--amb2:#F59E00}
+*{box-sizing:border-box}
+html,body{margin:0;background:var(--bg);color:var(--tx);font-family:Lexend,system-ui,sans-serif;font-size:14px}
+a{color:var(--g);text-decoration:none}a:hover{color:var(--gd)}
+button,input,select,textarea{font:inherit;color:inherit}
+.top{height:52px;background:var(--g);color:#fff;display:flex;align-items:center;gap:16px;padding:0 20px;position:sticky;top:0;z-index:5}
+.logo{font-weight:600;font-size:20px;letter-spacing:-.2px;white-space:nowrap}.logo span{font-family:Outfit;font-weight:500;font-size:16px}
+.top .sp{flex:1}
+.top input{height:34px;width:300px;max-width:40vw;border:0;border-radius:10px;padding:0 12px;font-size:14px;color:var(--tx)}
+.av{width:34px;height:34px;border-radius:50%;background:var(--gd);display:flex;align-items:center;justify-content:center;font-size:13px;font-weight:600}
+.wrap{display:flex;min-height:calc(100vh - 52px)}
+nav{width:230px;flex:0 0 230px;background:#fff;border-right:1px solid var(--line);padding:18px 12px;display:flex;flex-direction:column;gap:2px}
+nav a{padding:10px 12px;border-radius:10px;color:var(--tx);display:flex;justify-content:space-between;align-items:center}
+nav a.on{background:var(--gl);color:var(--gd);font-weight:600}
+nav .cap{margin:16px 12px 4px;font-size:11px;font-weight:600;color:var(--mu);letter-spacing:.4px}
+nav .badge{background:var(--red);color:#fff;border-radius:999px;font-size:11px;padding:1px 7px;font-weight:600}
+main{flex:1;min-width:0;padding:24px 28px 60px;display:flex;flex-direction:column;gap:18px;max-width:1500px}
+h1{margin:0;font-size:26px;font-weight:600}h2{margin:0;font-size:16px;font-weight:600}
+.sub{font-size:13px;color:var(--mu)}
+.row{display:flex;gap:12px;align-items:center;flex-wrap:wrap}.row .sp{flex:1}
+.btn{height:42px;padding:0 16px;border:1px solid #CFD8D3;background:#fff;border-radius:12px;cursor:pointer;font-size:14px;transition:transform .15s}
+.btn:active{transform:scale(.96)}.btn.pri{background:var(--g);border-color:var(--g);color:#fff;font-weight:500}.btn.sm{height:32px;padding:0 12px;border-radius:8px;font-size:13px}
+.btn.gh{border-color:var(--g);color:var(--g)}.btn:disabled{opacity:.5;cursor:default}
+.card{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:16px 18px;min-width:0}
+.kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:14px}
+.kpi .k{font-size:13px;color:var(--mu)}.kpi .v{font-size:30px;font-weight:600;margin-top:6px}.kpi .d{font-size:13px;color:var(--mu)}
+.pipe{display:grid;gap:8px;font-size:12px}
+.pipe>div{background:var(--bg);border-radius:12px;padding:10px;cursor:pointer}.pipe>div b{display:block;font-size:22px;margin-top:4px}
+.pipe>div.hot{background:var(--ambbg);border:1px solid #F5D9A3}
+.cols{display:flex;gap:16px;flex-wrap:wrap;align-items:flex-start}.cols>*{flex:1 1 380px}
+table{width:100%;border-collapse:separate;border-spacing:0}
+th,td{padding:11px 12px;border-bottom:1px solid var(--line);text-align:left;vertical-align:middle}
+thead th{font-weight:500;color:var(--mu);font-size:12px;background:#FAFBFA;position:sticky;top:0}
+tbody tr:last-child td{border-bottom:0}
+tbody tr.click{cursor:pointer}tbody tr.click:hover{background:#FAFBFA}
+.num{text-align:right;font-variant-numeric:tabular-nums}
+.tw{overflow-x:auto;border:1px solid var(--line);border-radius:16px;background:#fff}
+.red{color:var(--red)}.amb{color:var(--amb)}.grn{color:var(--g)}.mu{color:var(--mu)}
+.chip{display:inline-block;padding:3px 10px;border-radius:999px;background:var(--gl);color:var(--gd);font-size:12px;white-space:nowrap}
+.chip.red{background:var(--redbg);color:#A11E23}.chip.amb{background:var(--ambbg);color:var(--amb)}.chip.gray{background:var(--bg);color:var(--mu)}
+.prog{display:grid;gap:6px;font-size:12px}.prog i{display:block;height:6px;border-radius:3px;background:var(--line)}
+.prog .d i{background:var(--g)}.prog .c i{background:var(--amb2)}.prog .c span{font-weight:600;color:var(--tx)}.prog span{display:block;margin-top:6px;color:var(--mu)}
+.ban{padding:10px 12px;border-radius:10px;background:var(--redbg);color:#A11E23;font-size:13px;margin-top:12px}
+.li{display:flex;justify-content:space-between;align-items:center;gap:10px;padding:10px 0;border-bottom:1px solid var(--line2)}.li:last-child{border-bottom:0}
+.li>span:first-child{flex:1;min-width:0}.li a{max-width:140px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;display:inline-block;vertical-align:middle}.li .row{flex-wrap:nowrap}.li .ok{color:var(--g)}.li .no{color:var(--red);font-weight:500}
+.grid2{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px 16px}
+.f{display:flex;flex-direction:column;gap:6px;font-size:13px}
+.f input,.f select,.f textarea{height:44px;border:1px solid #CFD8D3;border-radius:10px;padding:0 12px;font-size:14px;background:#fff;width:100%}
+.f textarea{height:auto;min-height:70px;padding:10px 12px;resize:vertical}
+.lab{font-size:12px;color:var(--mu)}
+.seg{display:inline-flex;background:var(--bg);border-radius:10px;padding:3px}.seg button{border:0;background:none;padding:7px 14px;border-radius:8px;cursor:pointer}.seg button.on{background:#fff;box-shadow:0 1px 2px rgba(0,0,0,.08);font-weight:500}
+.ev{display:flex;flex-direction:column;gap:12px;font-size:13px}.ev .t{color:var(--mu)}
+.bars{display:flex;align-items:flex-end;gap:10px;height:200px;padding-top:10px}.bars>div{flex:1;display:flex;flex-direction:column;align-items:center;gap:6px;min-width:0}
+.bars i{display:block;width:100%;max-width:48px;background:var(--g);border-radius:6px 6px 2px 2px;min-height:2px}.bars span{font-size:11px;color:var(--mu);white-space:nowrap}.bars b{font-size:11px;font-weight:500}
+.cal{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:6px}.cal>div{background:#fff;border:1px solid var(--line);border-radius:12px;min-height:110px;padding:8px;font-size:12px;min-width:0}
+.cal .h{font-weight:600;margin-bottom:6px}.cal .today{border-color:var(--g);box-shadow:inset 0 0 0 1px var(--g)}.cal .e{display:block;padding:4px 6px;border-radius:6px;margin-top:4px;background:var(--gl);color:var(--gd);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;cursor:pointer}
+.cal .e.followup{background:var(--ambbg);color:var(--amb)}.cal .e.task{background:#EEF0FF;color:#3B3F9A}.cal .out{opacity:.45}
+.toast{position:fixed;left:50%;bottom:24px;transform:translateX(-50%);background:var(--tx);color:#fff;padding:10px 16px;border-radius:12px;z-index:50;max-width:90vw}
+.modal{position:fixed;inset:0;background:rgba(10,20,15,.35);display:flex;align-items:flex-start;justify-content:center;z-index:20;overflow:auto;padding:40px 16px}
+.modal>.card{width:min(820px,100%);border-top:6px solid var(--g)}
+.login{max-width:420px;margin:12vh auto;text-align:center;display:flex;flex-direction:column;gap:14px;align-items:center}
+.empty{padding:30px;text-align:center;color:var(--mu)}
+@media (max-width:820px){.wrap{flex-direction:column}nav{width:auto;flex:0 0 auto;flex-direction:row;overflow-x:auto;padding:8px;border-right:0;border-bottom:1px solid var(--line);position:sticky;top:52px;z-index:4}nav a{white-space:nowrap;padding:8px 12px}nav .cap{display:none}main{padding:16px}.grid2{grid-template-columns:1fr}.top input{display:none}.pipe{grid-template-columns:repeat(2,minmax(0,1fr))!important}.cal{grid-template-columns:1fr}}
+@media (prefers-reduced-motion:reduce){*{transition:none!important}}
+</style>
+</head>
+<body>
+<div class="top"><div class="logo">snaggit <span>CRM</span></div><div class="sp"></div>
+<input id="q" placeholder="Search object, unit, client" aria-label="Search"><div class="av" id="av">··</div></div>
+<div class="wrap"><nav id="nav"></nav><main id="main"><div class="empty">Loading…</div></main></div>
+
+<script>
+const TG = window.Telegram && Telegram.WebApp && Telegram.WebApp.initData ? Telegram.WebApp : null;
+if (TG) { TG.ready(); TG.expand(); }
+const $ = (s, el = document) => el.querySelector(s);
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const fmt = (n) => n == null ? '—' : Math.round(n).toLocaleString('en-US');
+const MON = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
+const dfmt = (iso) => { if (!iso) return '—'; const [y, m, d] = iso.split('-'); return `${+d} ${MON[+m - 1]}`; };
+const mfmt = (ym) => { const [y, m] = ym.split('-'); return `${MON[+m - 1]} ${y}`; };
+const todayISO = () => new Date(Date.now() + 4 * 3600e3).toISOString().slice(0, 10);
+let CFG, ME, LOGIN = localStorage.getItem('crmLogin');
+let state = {view: 'dashboard', id: null};
+
+function toast(t) { const d = document.createElement('div'); d.className = 'toast'; d.textContent = t; document.body.append(d); setTimeout(() => d.remove(), 3200); }
+async function api(path, opt = {}) {
+  const h = opt.headers || {};
+  if (TG) h['x-init-data'] = TG.initData; else if (LOGIN) h['x-tg-login'] = LOGIN;
+  if (opt.json !== undefined) { h['content-type'] = 'application/json'; opt.body = JSON.stringify(opt.json); }
+  const r = await fetch(path, {...opt, headers: h});
+  if (r.status === 401 && !TG) { localStorage.removeItem('crmLogin'); LOGIN = null; showLogin(); throw new Error('sign in'); }
+  if (!r.ok) { let m = r.statusText; try { m = (await r.json()).detail || m; } catch (e) {} throw new Error(m); }
+  return opt.raw ? r : r.json();
+}
+
+function showLogin(msg) {
+  $('#nav').innerHTML = '';
+  $('#main').innerHTML = `<div class="login card"><div class="logo" style="color:var(--g)">snaggit <span>CRM</span></div>
+    <div class="sub">${esc(msg || 'Sign in with your Telegram account.')}</div><div id="tgw"></div>
+    <div class="sub">Or open the CRM from the Snaggit AI bot in Telegram.</div></div>`;
+  if (CFG && CFG.bot) {
+    const s = document.createElement('script');
+    s.src = 'https://telegram.org/js/telegram-widget.js?22'; s.async = true;
+    s.setAttribute('data-telegram-login', CFG.bot); s.setAttribute('data-size', 'large'); s.setAttribute('data-onauth', 'onTgAuth(user)'); s.setAttribute('data-request-access', 'write');
+    $('#tgw').append(s);
+  }
+}
+window.onTgAuth = (user) => { LOGIN = JSON.stringify(user); localStorage.setItem('crmLogin', LOGIN); boot(); };
+
+const NAV = [['dashboard', 'Dashboard'], ['objects', 'Objects'], ['calendar', 'Calendar'], ['tasks', 'Tasks']];
+const OWN = [['metrics', 'Metrics & partners'], ['users', 'Users & roles']];
+function drawNav(badge) {
+  const a = (v, t, b) => `<a href="#${v}" class="${state.view === v || (v === 'objects' && state.view === 'object') ? 'on' : ''}">${t}${b ? `<span class="badge">${b}</span>` : ''}</a>`;
+  $('#nav').innerHTML = NAV.map(([v, t]) => a(v, t, v === 'dashboard' ? badge : 0)).join('') +
+    (ME.role === 'owner' ? '<div class="cap">OWNER ONLY</div>' + OWN.map(([v, t]) => a(v, t)).join('') : '') +
+    `<div class="cap">${esc(ME.name)} · ${ME.role}</div>`;
+}
+function go(view, id) { location.hash = id ? `${view}/${id}` : view; }
+window.addEventListener('hashchange', route);
+async function route() {
+  if (!ME) return;
+  const [v, id] = (location.hash.slice(1) || 'dashboard').split('/');
+  state = {view: v, id};
+  drawNav(state.badge);
+  const fn = {dashboard, objects, object: objectView, calendar, tasks, metrics, users, new: newObject}[v] || dashboard;
+  try { await fn(id); } catch (e) { if (e.message !== 'sign in') $('#main').innerHTML = `<div class="card red">${esc(e.message)}</div>`; }
+  window.scrollTo(0, 0);
+}
+$('#q').addEventListener('keydown', (e) => { if (e.key === 'Enter') { state.q = e.target.value.trim(); go('objects'); route(); } });
+
+// ───────── dashboard
+async function dashboard() {
+  const d = await api('/api/crm/dashboard');
+  state.badge = d.counts.missing + d.counts.overdue || 0; drawNav(state.badge);
+  const st = CFG.stages.handover, hp = d.pipeline.handover, ip = d.pipeline.inspection;
+  $('#main').innerHTML = `
+  <div class="row"><div><div class="sub">${new Date().toLocaleDateString('en-GB', {weekday: 'long', day: 'numeric', month: 'long'})}</div><h1>Operations overview</h1></div><div class="sp"></div>
+    ${ME.role !== 'inspector' ? `<button class="btn" onclick="go('new','inspection')">Inspection only</button><button class="btn pri" onclick="go('new','handover')">+ New handover</button>` : ''}</div>
+  <div class="kpis">
+    <div class="card kpi"><div class="k">Objects in work</div><div class="v">${d.counts.active}</div><div class="d">${d.counts.handover} handovers · ${d.counts.inspection} inspections</div></div>
+    <div class="card kpi"><div class="k">Missing documents</div><div class="v ${d.counts.missing ? 'red' : ''}">${d.counts.missing}</div><div class="d">objects blocked at a stage</div></div>
+    <div class="card kpi"><div class="k">Follow-ups overdue</div><div class="v ${d.counts.overdue ? 'amb' : ''}">${d.counts.overdue}</div><div class="d">developer not chased in ${CFG.followupDays}+ days</div></div>
+    <div class="card kpi"><div class="k">Closed this month</div><div class="v grn">${d.counts.closedMonth}</div><div class="d">objects</div></div>
+  </div>
+  <section class="card"><div class="row" style="margin-bottom:12px"><h2>Handover pipeline</h2><div class="sp"></div><a href="#objects">Open list</a></div>
+    <div class="pipe" style="grid-template-columns:repeat(${st.length},minmax(0,1fr))">${st.map((n, i) => `<div class="${i === 3 && hp[i] ? 'hot' : ''}" onclick="state.stageFilter=['handover',${i + 1}];go('objects')"><span class="mu">${i + 1} · ${esc(n)}</span><b>${hp[i]}</b></div>`).join('')}</div>
+    <div class="row" style="margin:14px 0 8px"><h2 style="font-size:14px">Inspection only</h2></div>
+    <div class="pipe" style="grid-template-columns:repeat(${CFG.stages.inspection.length},minmax(0,1fr))">${CFG.stages.inspection.map((n, i) => `<div onclick="state.stageFilter=['inspection',${i + 1}];go('objects')"><span class="mu">${i + 1} · ${esc(n)}</span><b>${ip[i]}</b></div>`).join('')}</div>
+  </section>
+  <div class="cols">
+    <section style="flex:2 1 560px"><div class="row" style="margin-bottom:10px"><h2>Needs attention</h2></div>
+      <div class="tw"><table><thead><tr><th>Object</th><th>Stage</th><th>Problem</th><th>Owner</th></tr></thead><tbody>
+      ${d.attention.length ? d.attention.map((a) => `<tr class="click" onclick="go('object','${a.id}')"><td><b style="font-weight:500">${esc(a.obj)}</b></td><td>${esc(a.stage)}</td><td class="${a.level === 3 ? 'red' : a.level === 2 ? 'amb' : ''}">${esc(a.problem)}</td><td>${esc(a.owner || '—')}</td></tr>`).join('') : '<tr><td colspan="4" class="empty">Nothing needs attention. 👌</td></tr>'}
+      </tbody></table></div></section>
+    <section class="card" style="flex:1 1 300px"><h2 style="margin-bottom:10px">Next 7 days</h2>
+      ${d.week.length ? d.week.map((e) => `<div class="li"><span><span class="mu">${dfmt(e.date)}</span> · ${esc(e.title)}</span>${e.objectId ? `<a href="#object/${e.objectId}">Open</a>` : ''}</div>`).join('') : '<div class="sub">Nothing scheduled.</div>'}
+    </section>
+  </div>`;
+}
+
+// ───────── objects list
+async function objects() {
+  const st = state.listStatus || 'active';
+  const d = await api('/api/crm/objects?status=' + st);
+  let list = d.objects;
+  const q = (state.q || '').toLowerCase();
+  if (q) list = list.filter((o) => [o.building, o.unit, o.client.name, o.client.phone, o.partner, o.developer].join(' ').toLowerCase().includes(q));
+  const sf = state.stageFilter; if (sf) list = list.filter((o) => o.kind === sf[0] && o.stage === sf[1]);
+  const price = ME.role !== 'inspector';
+  $('#main').innerHTML = `
+  <div class="row"><h1>Objects</h1><div class="seg">${['active', 'closed'].map((s) => `<button class="${s === st ? 'on' : ''}" onclick="state.listStatus='${s}';route()">${s[0].toUpperCase() + s.slice(1)}</button>`).join('')}</div>
+    ${sf ? `<span class="chip">${esc(CFG.stages[sf[0]][sf[1] - 1])} <a href="#" onclick="state.stageFilter=null;route();return false">×</a></span>` : ''}
+    ${q ? `<span class="chip">“${esc(q)}” <a href="#" onclick="state.q='';$('#q').value='';route();return false">×</a></span>` : ''}
+    <div class="sp"></div>${ME.role !== 'inspector' ? `<button class="btn pri" onclick="go('new','handover')">+ New object</button>` : ''}</div>
+  <div class="tw"><table><thead><tr><th>Object</th><th>Client</th><th>Stage</th><th>Documents</th><th>Next follow-up</th><th>Owner</th>${price ? '<th class="num">Package</th>' : ''}</tr></thead><tbody>
+  ${list.length ? list.map((o) => `<tr class="click" onclick="go('object','${o.id}')">
+    <td><b style="font-weight:500">${esc(o.building)} · ${esc(o.unit)}</b><div class="sub">${esc(o.ptype)} · ${fmt(o.area)} ${o.areaUnit === 'm2' ? 'm²' : 'sq ft'}</div></td>
+    <td>${esc(o.client.name)}<div class="sub">${esc(o.channel)}${o.partner ? ' · ' + esc(o.partner) : ''}</div></td>
+    <td>${o.stage}/${o.stages} · ${esc(o.stageName)}<div class="sub">${o.kind === 'handover' ? 'Handover' : 'Inspection only'}</div></td>
+    <td>${o.missing.length ? `<span class="chip red">${o.missing.length} missing</span>` : '<span class="chip">Complete</span>'}</td>
+    <td class="${o.nextFollowup && o.nextFollowup < todayISO() ? 'amb' : ''}">${dfmt(o.nextFollowup)}</td><td>${esc(o.owner || '—')}</td>
+    ${price ? `<td class="num">${esc(o.package)} · ${fmt(o.price)}<div class="sub">${o.paid ? 'paid' : 'not paid'}</div></td>` : ''}</tr>`).join('') : `<tr><td colspan="7" class="empty">No objects yet.</td></tr>`}
+  </tbody></table></div>`;
+}
+
+// ───────── new object
+async function newObject(kind) {
+  const [users, partners] = await Promise.all([api('/api/crm/users'), api('/api/crm/partners')]);
+  kind = kind === 'inspection' ? 'inspection' : 'handover';
+  const opt = (a, sel) => a.map((x) => `<option ${x === sel ? 'selected' : ''}>${esc(x)}</option>`).join('');
+  $('#main').innerHTML = `
+  <div class="row"><div><a href="#objects">← Objects</a><h1 style="margin-top:6px">New object</h1><div class="sub">Fields marked * are required.</div></div></div>
+  <form id="nf" style="display:flex;flex-direction:column;gap:16px;max-width:880px">
+    <div class="seg">${['handover', 'inspection'].map((k) => `<button type="button" class="${k === kind ? 'on' : ''}" onclick="go('new','${k}')">${k === 'handover' ? 'Handover' : 'Inspection only'}</button>`).join('')}</div>
+    <section class="card"><h2 style="margin-bottom:14px">Client *</h2><div class="grid2">
+      <label class="f">Full name *<input name="name" required placeholder="As in passport"></label>
+      <label class="f">Phone / WhatsApp *<input name="phone" required placeholder="+971"></label>
+      <label class="f">Email *<input name="email" type="email" required></label>
+      <label class="f">Language<select name="lang">${opt(['English', 'Russian', 'Arabic', 'Other'])}</select></label></div></section>
+    <section class="card"><h2 style="margin-bottom:14px">Property *</h2><div class="grid2">
+      <label class="f">Building / community *<input name="building" required></label>
+      <label class="f">Unit number *<input name="unit" required></label>
+      <label class="f">Type *<select name="ptype">${opt(CFG.ptypes, '2BR')}</select></label>
+      <label class="f">Area *<span style="display:flex;gap:8px"><input name="area" required inputmode="decimal" style="flex:1"><select name="areaUnit" style="width:100px"><option value="sqft">sq ft</option><option value="m2">m²</option></select></span></label>
+      <label class="f">Developer<input name="developer"></label>
+      <label class="f">Owner (manager)<select name="ownerId">${users.users.filter((x) => x.approved && x.role !== 'inspector').map((x) => `<option value="${x.id}" ${x.id === ME.id ? 'selected' : ''}>${esc(x.name)}</option>`).join('')}</select></label></div></section>
+    <section class="card"><h2 style="margin-bottom:14px">Package *</h2><div class="grid2">
+      <label class="f">Package *<select name="package">${opt(CFG.packages, 'Care')}</select></label>
+      <label class="f">Package price, AED *<input name="price" required inputmode="decimal"></label></div></section>
+    <section class="card"><h2 style="margin-bottom:14px">Source *</h2><div class="grid2">
+      <label class="f">Channel *<select name="channel">${opt(CFG.channels)}</select></label>
+      <label class="f">Partner<input name="partner" list="pl" placeholder="Agent, agency, client…"><datalist id="pl">${partners.partners.map((p) => `<option value="${esc(p)}">`).join('')}</datalist></label></div></section>
+    <div class="row"><div class="sp"></div><a class="btn" href="#objects" style="display:flex;align-items:center">Cancel</a><button class="btn pri" type="submit">Create object</button></div>
+  </form>`;
+  $('#nf').onsubmit = async (e) => {
+    e.preventDefault(); const f = Object.fromEntries(new FormData(e.target)); const b = e.submitter; b.disabled = true;
+    try {
+      const r = await api('/api/crm/objects', {method: 'POST', json: {kind, channel: f.channel, partner: f.partner, package: f.package, price: f.price, ownerId: f.ownerId,
+        client: {name: f.name, phone: f.phone, email: f.email, lang: f.lang}, property: {building: f.building, unit: f.unit, ptype: f.ptype, area: f.area, areaUnit: f.areaUnit, developer: f.developer}}});
+      go('object', r.id);
+    } catch (err) { toast(err.message); b.disabled = false; }
+  };
+}
+
+// ───────── object card
+async function objectView(id) {
+  const o = await api('/api/crm/objects/' + id);
+  const boss = ME.role !== 'inspector', stages = CFG.stages[o.kind];
+  const miss = o.missing.map((k) => k === 'date' ? 'Inspection date' : CFG.docs[k]);
+  const docRow = (k) => {
+    const on = !!o.docs[k], f = o.files[k];
+    return `<div class="li"><span class="${on ? 'ok' : (o.missing.includes(k) ? 'no' : '')}">${on ? '✓' : (o.missing.includes(k) ? '✕' : '○')} ${esc(CFG.docs[k])}</span>
+      <span class="row" style="gap:8px">${f ? `<a href="#" onclick="openDoc('${o.id}','${k}');return false">${esc(f.name)}</a>` : ''}
+      <label class="btn sm gh" style="display:flex;align-items:center">${f ? 'Replace' : 'Upload'}<input type="file" hidden onchange="upDoc('${o.id}','${k}',this)"></label>
+      <button class="btn sm" onclick="tickDoc('${o.id}','${k}',${!on})">${on ? 'Undo' : 'Mark done'}</button></span></div>`;
+  };
+  const total = (g) => g.filter((k) => o.docs[k]).length;
+  $('#main').innerHTML = `
+  <div class="row"><div style="flex:1;min-width:260px"><a href="#objects">← Objects</a>
+    <div class="sub" style="margin-top:6px">${o.kind === 'handover' ? 'Handover' : 'Inspection only'} · ${esc(o.ptype)} · ${esc(o.developer || 'developer —')}</div>
+    <h1>${esc(o.building)} · ${esc(o.unit)}</h1>
+    <div class="row" style="gap:8px;margin-top:8px"><span class="chip">Source: ${esc(o.channel)}</span>${o.partner ? `<span class="chip">Partner: ${esc(o.partner)}</span>` : ''}<span class="chip gray">Owner: ${esc(o.owner || '—')}</span></div></div>
+    ${boss ? `${o.stage > 1 ? '<button class="btn" onclick="stage(-1)">← Back a stage</button>' : ''}${o.stage < stages.length ? `<button class="btn pri" onclick="stage(1)">Move to “${esc(stages[o.stage])}”</button>` : ''}` : ''}</div>
+  <section class="card"><div class="prog" style="grid-template-columns:repeat(${stages.length},minmax(0,1fr))">${stages.map((n, i) => `<div class="${i + 1 < o.stage || o.status === 'closed' ? 'd' : i + 1 === o.stage ? 'c' : ''}"><i></i><span>${esc(n)}${i + 1 === o.stage && o.status !== 'closed' ? ' · now' : ''}</span></div>`).join('')}</div>
+    ${miss.length ? `<div class="ban">To move on: ${miss.map(esc).join(', ')}.</div>` : ''}</section>
+  <div class="cols">
+    <div style="display:flex;flex-direction:column;gap:16px">
+      <section class="card"><div class="row" style="margin-bottom:10px"><h2>Client &amp; property</h2><div class="sp"></div>${boss ? '<button class="btn sm" onclick="editObj()">Edit</button>' : ''}</div>
+        <div class="grid2">
+          <div><div class="lab">Client</div>${esc(o.client.name)}</div><div><div class="lab">Phone</div><a href="https://wa.me/${esc(o.client.phone.replace(/\D/g, ''))}" target="_blank" rel="noopener">${esc(o.client.phone)}</a></div>
+          <div><div class="lab">Email</div><a href="mailto:${esc(o.client.email)}">${esc(o.client.email)}</a></div><div><div class="lab">Language</div>${esc(o.client.lang)}</div>
+          <div><div class="lab">Property</div>${esc(o.ptype)}</div><div><div class="lab">Area</div><b style="font-weight:600">${fmt(o.area)} ${o.areaUnit === 'm2' ? 'm²' : 'sq ft'}</b></div>
+          <div><div class="lab">Package</div>${esc(o.package)}</div>
+          ${boss ? `<div><div class="lab">Package price</div><b style="font-weight:600">${fmt(o.price)} AED</b> · <a href="#" onclick="setPaid(${!o.paid});return false">${o.paid ? 'paid' : 'not paid'}</a></div>` : '<div></div>'}
+          <div><div class="lab">Inspection date</div>${boss ? `<input type="date" value="${o.inspectionDate || ''}" onchange="patch({inspectionDate:this.value||null})" style="border:1px solid #CFD8D3;border-radius:8px;height:34px;padding:0 8px">` : dfmt(o.inspectionDate)}</div>
+          <div><div class="lab">Next developer follow-up</div>${boss ? `<input type="date" value="${o.nextFollowup || ''}" onchange="patch({nextFollowup:this.value||null})" style="border:1px solid #CFD8D3;border-radius:8px;height:34px;padding:0 8px">` : dfmt(o.nextFollowup)}</div>
+        </div></section>
+      ${CFG.groups[o.kind].map(([g, ks]) => `<section class="card"><div class="row"><h2>${esc(g)}</h2><div class="sp"></div><span class="sub">${total(ks)} of ${ks.length}</span></div>${ks.map(docRow).join('')}</section>`).join('')}
+    </div>
+    <div style="display:flex;flex-direction:column;gap:16px">
+      <section class="card"><h2 style="margin-bottom:8px">Inspections in Snaggit AI</h2>
+        ${o.inspections.length ? o.inspections.map((i) => `<div class="li"><span>${i.kind === 'desnag' ? 'De-snag' : 'Snagging'} · ${dfmt(i.date)} · ${esc(i.code)}</span><span class="chip ${i.status === 'complete' ? '' : 'gray'}">${esc(i.status)}</span></div>`).join('') : `<div class="sub">No inspections for unit ${esc(o.unit)} yet. They appear here automatically.</div>`}</section>
+      <section class="card"><div class="row" style="margin-bottom:10px"><h2>Developer follow-ups</h2><div class="sp"></div><span class="sub">every ${CFG.followupDays} days</span></div>
+        <form id="fu" class="row" style="gap:8px;margin-bottom:12px"><select name="channel" style="height:40px;border:1px solid #CFD8D3;border-radius:10px;padding:0 8px"><option>Email</option><option>Call</option><option>WhatsApp</option><option>Visit</option></select>
+          <input name="body" placeholder="What did the developer say?" style="flex:1;min-width:160px;height:40px;border:1px solid #CFD8D3;border-radius:10px;padding:0 10px"><button class="btn sm pri" style="height:40px">Log</button></form>
+        <div class="ev">${o.events.filter((e) => e.kind === 'followup').map((e) => `<div><span class="t">${new Date(e.at).toLocaleDateString('en-GB', {day: 'numeric', month: 'short'})}</span> · <b style="font-weight:500">${esc(e.channel)}</b> · ${esc(e.body)}</div>`).join('') || '<div class="sub">No follow-ups logged.</div>'}</div></section>
+      <section class="card"><h2 style="margin-bottom:10px">Tasks</h2>
+        ${o.tasks.map((t) => `<div class="li"><label style="display:flex;gap:8px;align-items:center"><input type="checkbox" ${t.done ? 'checked' : ''} onchange="doneTask('${t.id}',this.checked)"><span class="${t.done ? 'mu' : ''}">${esc(t.title)}</span></label><span class="sub ${!t.done && t.due < todayISO() ? 'red' : ''}">${dfmt(t.due)} · ${esc(t.assignee || '')}</span></div>`).join('') || '<div class="sub">No tasks.</div>'}
+        <button class="btn sm" style="margin-top:10px" onclick="taskForm('${o.id}')">+ Add task</button></section>
+    </div>
+    <section class="card" style="flex:1 1 300px"><h2 style="margin-bottom:10px">Activity</h2>
+      <form id="cm" style="display:flex;flex-direction:column;gap:8px;margin-bottom:14px"><textarea name="body" placeholder="Write a comment" style="min-height:64px;border:1px solid #CFD8D3;border-radius:12px;padding:10px"></textarea><button class="btn sm" style="align-self:flex-end">Comment</button></form>
+      <div class="ev">${o.events.map((e) => `<div><b style="font-weight:500">${esc(e.by || 'System')}</b> <span class="t">· ${new Date(e.at).toLocaleString('en-GB', {day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit'})}</span><div>${e.kind === 'followup' ? '📞 ' + esc(e.channel) + ': ' : ''}${esc(e.body)}</div></div>`).join('')}</div></section>
+  </div>`;
+  const reload = () => objectView(id);
+  window.patch = async (b) => { try { await api('/api/crm/objects/' + id, {method: 'PATCH', json: b}); reload(); } catch (e) { toast(e.message); } };
+  window.setPaid = (v) => patch({paid: v});
+  window.stage = async (dir) => { try { await api(`/api/crm/objects/${id}/stage`, {method: 'POST', json: {dir}}); reload(); } catch (e) { toast(e.message); } };
+  $('#fu').onsubmit = async (e) => { e.preventDefault(); const f = Object.fromEntries(new FormData(e.target)); if (!f.body.trim()) return; try { await api(`/api/crm/objects/${id}/events`, {method: 'POST', json: {kind: 'followup', ...f}}); reload(); } catch (err) { toast(err.message); } };
+  $('#cm').onsubmit = async (e) => { e.preventDefault(); const f = Object.fromEntries(new FormData(e.target)); if (!f.body.trim()) return; try { await api(`/api/crm/objects/${id}/events`, {method: 'POST', json: {kind: 'comment', body: f.body}}); reload(); } catch (err) { toast(err.message); } };
+  window.editObj = () => modal(`<h2 style="margin-bottom:14px">Edit object</h2><form id="ef" class="grid2">
+    ${[['client_name', 'Client name', o.client.name], ['client_phone', 'Phone', o.client.phone], ['client_email', 'Email', o.client.email], ['building', 'Building', o.building], ['unit', 'Unit', o.unit], ['developer', 'Developer', o.developer], ['area', 'Area', o.area], ['price', 'Package price, AED', o.price], ['partner', 'Partner', o.partner || '']].map(([n, l, v]) => `<label class="f">${l}<input name="${n}" value="${esc(v)}"></label>`).join('')}
+    <label class="f">Type<select name="ptype">${CFG.ptypes.map((x) => `<option ${x === o.ptype ? 'selected' : ''}>${x}</option>`).join('')}</select></label>
+    <label class="f">Package<select name="package">${CFG.packages.map((x) => `<option ${x === o.package ? 'selected' : ''}>${x}</option>`).join('')}</select></label>
+    <label class="f">Channel<select name="channel">${CFG.channels.map((x) => `<option ${x === o.channel ? 'selected' : ''}>${x}</option>`).join('')}</select></label>
+    <div class="row" style="grid-column:1/-1"><div class="sp"></div><button type="button" class="btn" onclick="closeModal()">Cancel</button><button class="btn pri">Save</button></div></form>`,
+    () => { $('#ef').onsubmit = async (e) => { e.preventDefault(); closeModal(); patch(Object.fromEntries(new FormData(e.target))); }; });
+}
+window.openDoc = async (id, k) => { try { const r = await api(`/api/crm/objects/${id}/docs/${k}/file`); window.open(r.url, '_blank', 'noopener'); } catch (e) { toast(e.message); } };
+window.upDoc = async (id, k, inp) => { const f = inp.files[0]; if (!f) return; const fd = new FormData(); fd.append('file', f); toast('Uploading…'); try { await api(`/api/crm/objects/${id}/docs/${k}`, {method: 'POST', body: fd}); objectView(id); } catch (e) { toast(e.message); } };
+window.tickDoc = async (id, k, v) => { try { await api(`/api/crm/objects/${id}/docs/${k}`, {method: 'POST', json: {done: v}}); objectView(id); } catch (e) { toast(e.message); } };
+window.doneTask = async (tid, v) => { try { await api('/api/crm/tasks/' + tid, {method: 'PATCH', json: {done: v}}); route(); } catch (e) { toast(e.message); } };
+
+function modal(html, after) { const m = document.createElement('div'); m.className = 'modal'; m.id = 'mod'; m.innerHTML = `<div class="card">${html}</div>`; m.onclick = (e) => { if (e.target === m) closeModal(); }; document.body.append(m); after && after(); }
+window.closeModal = () => $('#mod') && $('#mod').remove();
+window.taskForm = async (objectId) => {
+  const us = (await api('/api/crm/users')).users.filter((u) => u.approved);
+  modal(`<h2 style="margin-bottom:14px">New task</h2><form id="tf" class="grid2">
+    <label class="f" style="grid-column:1/-1">Task *<input name="title" required></label>
+    <label class="f">Due *<input name="due" type="date" required value="${todayISO()}"></label>
+    <label class="f">Assignee<select name="assigneeId" ${ME.role === 'inspector' ? 'disabled' : ''}>${us.map((u) => `<option value="${u.id}" ${u.id === ME.id ? 'selected' : ''}>${esc(u.name)}</option>`).join('')}</select></label>
+    <div class="row" style="grid-column:1/-1"><div class="sub">The assignee gets a Telegram message.</div><div class="sp"></div><button type="button" class="btn" onclick="closeModal()">Cancel</button><button class="btn pri">Add task</button></div></form>`,
+  () => { $('#tf').onsubmit = async (e) => { e.preventDefault(); const f = Object.fromEntries(new FormData(e.target)); try { await api('/api/crm/tasks', {method: 'POST', json: {...f, objectId}}); closeModal(); route(); } catch (err) { toast(err.message); } }; });
+};
+
+// ───────── tasks
+async function tasks() {
+  const mine = state.mineOnly ?? ME.role === 'inspector';
+  const d = await api('/api/crm/tasks?mine=' + (mine ? 1 : 0));
+  const t = todayISO();
+  $('#main').innerHTML = `<div class="row"><h1>Tasks</h1>${ME.role !== 'inspector' ? `<div class="seg"><button class="${mine ? 'on' : ''}" onclick="state.mineOnly=true;route()">Mine</button><button class="${!mine ? 'on' : ''}" onclick="state.mineOnly=false;route()">Everyone</button></div>` : ''}<div class="sp"></div><button class="btn pri" onclick="taskForm(null)">+ New task</button></div>
+  <div class="tw"><table><thead><tr><th style="width:40px"></th><th>Task</th><th>Object</th><th>Due</th><th>Assignee</th></tr></thead><tbody>
+  ${d.tasks.length ? d.tasks.map((x) => `<tr><td><input type="checkbox" onchange="doneTask('${x.id}',this.checked)" aria-label="Done"></td><td>${esc(x.title)}</td><td>${x.objectId ? `<a href="#object/${x.objectId}">${esc(x.object)}</a>` : '—'}</td><td class="${x.due < t ? 'red' : x.due === t ? 'amb' : ''}">${dfmt(x.due)}</td><td>${esc(x.assignee || '—')}</td></tr>`).join('') : '<tr><td colspan="5" class="empty">No open tasks.</td></tr>'}
+  </tbody></table></div>`;
+}
+
+// ───────── calendar
+async function calendar() {
+  const base = state.calBase ? new Date(state.calBase) : new Date();
+  const mon = new Date(base); mon.setDate(mon.getDate() - ((mon.getDay() + 6) % 7));
+  const days = [...Array(14)].map((_, i) => { const x = new Date(mon); x.setDate(mon.getDate() + i); return x.toISOString().slice(0, 10); });
+  const d = await api(`/api/crm/calendar?start=${days[0]}&end=${days[13]}`);
+  const t = todayISO();
+  const shift = (n) => { const x = new Date(mon); x.setDate(x.getDate() + n); state.calBase = x.toISOString(); route(); };
+  window.calShift = shift;
+  $('#main').innerHTML = `<div class="row"><h1>Calendar</h1><div class="sp"></div><button class="btn sm" onclick="calShift(-7)">←</button><button class="btn sm" onclick="state.calBase=null;route()">Today</button><button class="btn sm" onclick="calShift(7)">→</button></div>
+  <div class="row sub" style="gap:14px"><span><span class="chip">Inspection</span></span><span><span class="chip amb">Developer follow-up</span></span><span><span class="chip" style="background:#EEF0FF;color:#3B3F9A">Task</span></span><span>Google Calendar sync comes next.</span></div>
+  <div class="cal">${days.map((x) => `<div class="${x === t ? 'today' : ''} ${x < t ? 'out' : ''}"><div class="h">${new Date(x + 'T00:00:00').toLocaleDateString('en-GB', {weekday: 'short'})} ${dfmt(x)}</div>
+    ${d.events.filter((e) => e.date === x).map((e) => `<a class="e ${e.type}" href="${e.objectId ? '#object/' + e.objectId : '#tasks'}" title="${esc(e.title)}">${esc(e.title)}</a>`).join('')}</div>`).join('')}</div>`;
+}
+
+// ───────── metrics (owner)
+async function metrics() {
+  if (ME.role !== 'owner') { $('#main').innerHTML = '<div class="card">Owner only.</div>'; return; }
+  const m = await api('/api/crm/metrics');
+  const cur = new Date(Date.now() + 4 * 3600e3).toISOString().slice(0, 7);
+  const tm = m.months.find((x) => x.month === cur) || {deals: 0, revenue: 0, paid: 0};
+  const totD = m.channels.reduce((a, c) => a + c.deals, 0) || 1;
+  const mx = Math.max(1, ...m.months.map((x) => x.revenue));
+  const months = [...new Set([...m.months.map((x) => x.month), cur])].sort().reverse();
+  $('#main').innerHTML = `
+  <div class="row"><div><div class="sub">Visible only to you</div><h1>Metrics &amp; partners</h1></div><div class="sp"></div>
+    <select id="em" class="btn">${months.map((x) => `<option value="${x}">${mfmt(x)}</option>`).join('')}</select><button class="btn gh" id="exp">Export month (.zip)</button></div>
+  <div class="kpis">
+    <div class="card kpi"><div class="k">Deals · ${mfmt(cur)}</div><div class="v">${tm.deals}</div><div class="d">objects created this month</div></div>
+    <div class="card kpi"><div class="k">Package value · ${mfmt(cur)}</div><div class="v">${fmt(tm.revenue)}</div><div class="d">AED · ${fmt(tm.paid)} paid</div></div>
+    <div class="card kpi"><div class="k">Average package</div><div class="v">${tm.deals ? fmt(tm.revenue / tm.deals) : '—'}</div><div class="d">AED this month</div></div>
+    <div class="card kpi"><div class="k">Active partners</div><div class="v">${m.partners.filter((p) => p.last && (Date.now() - Date.parse(p.last)) / 864e5 <= 60).length}</div><div class="d">a deal in the last 60 days</div></div>
+  </div>
+  <section class="card"><h2>Package value by month, AED</h2>
+    ${m.months.length ? `<div class="bars">${m.months.slice(-12).map((x) => `<div><b>${fmt(x.revenue)}</b><i style="height:${Math.max(2, x.revenue / mx * 150)}px"></i><span>${mfmt(x.month)}</span><span>${x.deals} deals</span></div>`).join('')}</div>` : '<div class="empty">No deals yet. Numbers appear as objects are created.</div>'}</section>
+  <div class="cols">
+    <section><h2 style="margin-bottom:10px">Where deals come from</h2><div class="tw"><table><thead><tr><th>Channel</th><th class="num">Deals</th><th class="num">Share</th><th class="num">Value, AED</th></tr></thead><tbody>
+      ${m.channels.map((c) => `<tr><td>${esc(c.channel)}</td><td class="num">${c.deals}</td><td class="num">${Math.round(c.deals / totD * 100)}%</td><td class="num">${fmt(c.revenue)}</td></tr>`).join('') || '<tr><td colspan="4" class="empty">—</td></tr>'}</tbody></table></div></section>
+    <section><h2 style="margin-bottom:10px">Packages</h2><div class="tw"><table><thead><tr><th>Package</th><th class="num">Deals</th><th class="num">Value, AED</th><th class="num">Average</th></tr></thead><tbody>
+      ${m.packages.map((c) => `<tr><td>${esc(c.package)}</td><td class="num">${c.deals}</td><td class="num">${fmt(c.revenue)}</td><td class="num">${fmt(c.revenue / c.deals)}</td></tr>`).join('') || '<tr><td colspan="4" class="empty">—</td></tr>'}</tbody></table></div></section>
+  </div>
+  <section><h2 style="margin-bottom:10px">Partners</h2><div class="tw"><table><thead><tr><th>Partner</th><th class="num">This month</th><th class="num">All deals</th><th class="num">Value, AED</th><th class="num">Last deal</th></tr></thead><tbody>
+    ${m.partners.map((p) => { const days = p.last ? Math.round((Date.now() - Date.parse(p.last)) / 864e5) : null; return `<tr><td>${esc(p.name)}</td><td class="num">${p.thisMonth}</td><td class="num">${p.deals}</td><td class="num">${fmt(p.revenue)}</td><td class="num ${days > 60 ? 'red' : ''}">${p.last ? dfmt(p.last) + ` · ${days}d` : '—'}</td></tr>`; }).join('') || '<tr><td colspan="5" class="empty">Partners appear when you name one on a new object.</td></tr>'}</tbody></table></div></section>`;
+  $('#exp').onclick = async () => {
+    const mo = $('#em').value; toast('Preparing archive…');
+    try { const r = await api('/api/crm/export?month=' + mo, {raw: true}); const bl = await r.blob(); const a = document.createElement('a'); a.href = URL.createObjectURL(bl); a.download = `snaggit-${mo}.zip`; document.body.append(a); a.click(); a.remove(); }
+    catch (e) { toast(e.message); }
+  };
+}
+
+// ───────── users (owner)
+async function users() {
+  if (ME.role !== 'owner') { $('#main').innerHTML = '<div class="card">Owner only.</div>'; return; }
+  const d = await api('/api/crm/users');
+  $('#main').innerHTML = `<div class="row"><h1>Users &amp; roles</h1></div>
+  <div class="sub">People appear here after they open Snaggit AI or sign in to the CRM with Telegram. Admins see all objects but no metrics; inspectors see only their objects and tasks, without prices.</div>
+  <div class="tw"><table><thead><tr><th>Name</th><th>Role</th><th>Access</th></tr></thead><tbody>
+  ${d.users.map((u) => `<tr><td>${esc(u.name)}</td><td>${u.role === 'owner' ? 'Owner' : `<select class="btn sm" onchange="setUser('${u.id}',{role:this.value})"><option value="admin" ${u.role === 'admin' ? 'selected' : ''}>Admin</option><option value="inspector" ${u.role === 'inspector' ? 'selected' : ''}>Inspector</option></select>`}</td>
+    <td>${u.role === 'owner' ? '✓' : `<button class="btn sm ${u.approved ? '' : 'pri'}" onclick="setUser('${u.id}',{approved:${!u.approved}})">${u.approved ? 'Revoke' : 'Approve'}</button>`}</td></tr>`).join('')}</tbody></table></div>`;
+}
+window.setUser = async (id, b) => { try { await api('/api/crm/users/' + id, {method: 'PATCH', json: b}); route(); } catch (e) { toast(e.message); } };
+
+async function boot() {
+  try { CFG = await (await fetch('/api/crm/config')).json(); } catch (e) { $('#main').innerHTML = '<div class="card red">Server not reachable.</div>'; return; }
+  if (!TG && !LOGIN) return showLogin();
+  try { ME = await api('/api/crm/me'); } catch (e) { if (e.message !== 'sign in') showLogin(e.message); return; }
+  $('#av').textContent = ME.name.split(/\s+/).map((x) => x[0]).join('').slice(0, 2).toUpperCase();
+  route();
+}
+boot();
+</script>
+</body>
+</html>

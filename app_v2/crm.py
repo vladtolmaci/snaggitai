@@ -1,0 +1,667 @@
+"""
+Snaggit CRM v0 — web panel for the owner and the operations team, on the same database and bot as Snaggit AI.
+
+Routes live under /api/crm and the page is /crm. Sign-in: inside Telegram (Mini App initData, same as the app)
+or in a normal browser with the Telegram Login Widget (needs /setdomain for this host in BotFather).
+
+Roles: owner   = Telegram ids in OWNER_IDS (falls back to MANAGER_IDS) — everything, plus metrics, export, users
+       admin   = app.inspectors.role 'manager' — all objects, stages, documents, tasks
+       inspector = only objects they own or have tasks on; no prices
+"""
+import asyncio, hashlib, hmac, io, json, os, re, time, uuid, zipfile
+from datetime import date, datetime, timedelta, timezone
+
+from fastapi import APIRouter, Request, HTTPException, UploadFile, File
+from fastapi.responses import FileResponse, RedirectResponse, StreamingResponse
+
+from . import server as S
+
+router = APIRouter()
+OWNERS = {int(x) for x in (os.environ.get("OWNER_IDS") or os.environ.get("MANAGER_IDS", "")).replace(" ", "").split(",") if x}
+DUBAI = timezone(timedelta(hours=4))
+FOLLOWUP_DAYS = 10
+
+STAGES = {
+    "handover": ["Agreement & docs", "Book inspection", "Primary inspection", "Defect rectification",
+                 "Re-inspection", "Handover prep", "Closed"],
+    "inspection": ["Booking", "Inspection", "Report sent", "Closed"],
+}
+DOCS = {  # kind -> label
+    "passport": "Passport", "eid": "Emirates ID", "oqood": "Oqood / title deed", "contact": "Email + phone",
+    "payment": "Payment", "contract": "Signed contract", "report_primary": "Primary inspection report",
+    "report_desnag": "Re-inspection report", "dewa": "DEWA", "chiller": "Chiller / AC", "service_charge": "Service charge",
+    "handover": "Handover appointment",
+}
+GROUPS = {  # what the object card shows, in order
+    "handover": [("Documents", ["passport", "eid", "oqood", "contact", "payment", "contract"]),
+                 ("Reports", ["report_primary", "report_desnag"]),
+                 ("Handover prep", ["dewa", "chiller", "service_charge", "handover"])],
+    "inspection": [("Documents", ["contact", "payment", "contract"]), ("Reports", ["report_primary"])],
+}
+GATES = {  # to leave stage N you need these done (and "date" = inspection date set)
+    "handover": {1: ["passport", "eid", "oqood", "contact", "payment", "contract"], 2: ["date"], 3: ["report_primary"],
+                 5: ["report_desnag"], 6: ["dewa", "chiller", "service_charge", "handover"]},
+    "inspection": {1: ["contact", "payment", "date"], 2: ["report_primary"]},
+}
+CHANNELS = ["Agent / broker", "Repeat client / referral", "Instagram / TikTok", "Website", "Developer", "Other"]
+PTYPES = ["Studio", "1BR", "2BR", "2BR + maids", "3BR", "4BR+", "Townhouse", "Villa"]
+PACKAGES = ["Economy", "Care", "Care+"]
+
+
+# ─────────────────────────────── auth ───────────────────────────────
+def _verify_login_widget(raw: str) -> dict:
+    try:
+        data = json.loads(raw)
+    except Exception:
+        raise HTTPException(401, "bad login")
+    got = str(data.pop("hash", ""))
+    check = "\n".join(f"{k}={data[k]}" for k in sorted(data) if data[k] is not None)
+    secret = hashlib.sha256(S.BOT_TOKEN.encode()).digest()
+    if not got or not hmac.compare_digest(hmac.new(secret, check.encode(), hashlib.sha256).hexdigest(), got):
+        raise HTTPException(401, "bad login")
+    if time.time() - int(data.get("auth_date", 0)) > 30 * 86400:
+        raise HTTPException(401, "login expired")
+    return {"id": int(data["id"]), "first_name": data.get("first_name"), "last_name": data.get("last_name"), "username": data.get("username")}
+
+
+async def who(req: Request) -> dict:
+    if req.headers.get("x-init-data"):
+        row = dict(await S.me(req, need_approved=False))
+    elif req.headers.get("x-tg-login"):
+        u = _verify_login_widget(req.headers["x-tg-login"])
+        hit = S._me_cache.get(u["id"])
+        row = dict(hit[0]) if hit and hit[1] > time.time() else await S._me_db(u)
+        S._me_cache[u["id"]] = (row, time.time() + 60)
+    else:
+        raise HTTPException(401, "sign in")
+    if not row["approved"]:
+        raise HTTPException(403, "Access pending: ask the owner to approve you.")
+    row["crm"] = "owner" if int(row["telegram_id"]) in OWNERS else ("admin" if row["role"] == "manager" else "inspector")
+    return row
+
+
+def need(u, *roles):
+    if u["crm"] not in roles:
+        raise HTTPException(403, "not allowed")
+
+
+def clean(s, n=300):
+    return S.clean(s, n)
+
+
+def today():
+    return datetime.now(DUBAI).date()
+
+
+def iso(d):
+    return d.isoformat() if d else None
+
+
+async def can_see(u, oid, c=None):
+    if u["crm"] != "inspector":
+        return
+    ok = await (c or S.pool).fetchval("""select 1 from app.crm_objects o where o.id=$1 and (o.owner_id=$2
+                                         or exists (select 1 from app.crm_tasks t where t.object_id=o.id and t.assignee_id=$2))""", oid, u["id"])
+    if not ok:
+        raise HTTPException(404, "object not found")
+
+
+async def log_event(c, oid, kind, body, uid, channel=None):
+    await c.execute("insert into app.crm_events (object_id, kind, channel, body, created_by) values ($1,$2,$3,$4,$5)",
+                    oid, kind, channel, body, uid)
+    await c.execute("update app.crm_objects set updated_at=now() where id=$1", oid)
+
+
+# ─────────────────────────────── page + config ───────────────────────────────
+@router.get("/crm")
+async def page():
+    return FileResponse(os.path.join(S.STATIC, "crm.html"), headers={"Cache-Control": "no-cache"})
+
+
+@router.get("/api/crm/config")
+async def config():
+    bot = getattr(getattr(S.tg, "bot", None), "username", None)
+    return {"bot": bot, "stages": STAGES, "docs": DOCS, "groups": GROUPS, "channels": CHANNELS, "ptypes": PTYPES,
+            "packages": PACKAGES, "followupDays": FOLLOWUP_DAYS}
+
+
+@router.get("/api/crm/me")
+async def me(req: Request):
+    u = await who(req)
+    return {"id": u["id"].hex, "name": u["name"], "role": u["crm"]}
+
+
+# ─────────────────────────────── objects ───────────────────────────────
+OBJ_SQL = """
+select o.*, p.name partner, x.name owner_name,
+       (select max(e.created_at) from app.crm_events e where e.object_id=o.id) last_event,
+       (select coalesce(json_object_agg(d.kind, d.done), '{}') from app.crm_docs d where d.object_id=o.id) docs
+from app.crm_objects o
+left join app.crm_partners p on p.id=o.partner_id
+left join app.inspectors x on x.id=o.owner_id
+"""
+
+
+def missing(o: dict) -> list:
+    """Required items still missing for the current stage and every stage before it."""
+    docs = o["docs"] if isinstance(o["docs"], dict) else json.loads(o["docs"] or "{}")
+    out = []
+    for st, need_ in GATES[o["kind"]].items():
+        if st > o["stage"]:
+            continue
+        for k in need_:
+            if k == "date":
+                if not o["inspection_date"]:
+                    out.append("date")
+            elif not docs.get(k):
+                out.append(k)
+    return out
+
+
+def ser(o, u) -> dict:
+    o = dict(o)
+    docs = o["docs"] if isinstance(o["docs"], dict) else json.loads(o["docs"] or "{}")
+    last = o["last_event"] or o["created_at"]
+    r = {
+        "id": o["id"].hex, "kind": o["kind"], "stage": o["stage"], "stageName": STAGES[o["kind"]][o["stage"] - 1],
+        "stages": len(STAGES[o["kind"]]), "status": o["status"],
+        "client": {"name": o["client_name"], "phone": o["client_phone"], "email": o["client_email"], "lang": o["client_lang"]},
+        "building": o["building"], "unit": o["unit"], "ptype": o["ptype"], "area": float(o["area"]), "areaUnit": o["area_unit"],
+        "developer": o["developer"], "package": o["package"], "channel": o["channel"], "partner": o["partner"],
+        "owner": o["owner_name"], "ownerId": o["owner_id"].hex if o["owner_id"] else None,
+        "inspectionDate": iso(o["inspection_date"]), "nextFollowup": iso(o["next_followup"]),
+        "docs": docs, "missing": missing({**o, "docs": docs}),
+        "created": iso(o["created_at"].astimezone(DUBAI).date()), "lastActivity": iso(last.astimezone(DUBAI).date()),
+        "idleDays": (today() - last.astimezone(DUBAI).date()).days,
+    }
+    if u["crm"] != "inspector":
+        r["price"] = float(o["package_price"]); r["paid"] = o["paid"]
+    return r
+
+
+@router.get("/api/crm/objects")
+async def list_objects(req: Request, status: str = "active"):
+    u = await who(req)
+    where, args = ["o.status = $1"], [status if status in ("active", "closed", "cancelled") else "active"]
+    if u["crm"] == "inspector":
+        args.append(u["id"])
+        where.append(f"(o.owner_id=${len(args)} or exists (select 1 from app.crm_tasks t where t.object_id=o.id and t.assignee_id=${len(args)}))")
+    rows = await S.pool.fetch(OBJ_SQL + " where " + " and ".join(where) + " order by o.updated_at desc limit 2000", *args)
+    return {"objects": [ser(r, u) for r in rows]}
+
+
+async def partner_id(c, name):
+    name = clean(name, 120)
+    if not name:
+        return None
+    pid = await c.fetchval("select id from app.crm_partners where lower(name)=lower($1)", name)
+    return pid or await c.fetchval("insert into app.crm_partners (name) values ($1) returning id", name)
+
+
+@router.post("/api/crm/objects")
+async def create_object(req: Request):
+    u = await who(req); need(u, "owner", "admin")
+    b = await req.json()
+    cl, pr = b.get("client") or {}, b.get("property") or {}
+    f = {"client_name": clean(cl.get("name"), 120), "client_phone": clean(cl.get("phone"), 40), "client_email": clean(cl.get("email"), 120),
+         "building": clean(pr.get("building"), 120), "unit": clean(pr.get("unit"), 40), "ptype": clean(pr.get("ptype"), 40),
+         "channel": clean(b.get("channel"), 60)}
+    miss = [k for k, v in f.items() if not v]
+    try:
+        area = float(str(pr.get("area", "")).replace(",", ""))
+    except ValueError:
+        area = 0
+    if area <= 0:
+        miss.append("area")
+    if miss:
+        raise HTTPException(400, "Required: " + ", ".join(miss))
+    kind = "inspection" if b.get("kind") == "inspection" else "handover"
+    pkg = b.get("package") if b.get("package") in PACKAGES else "Care"
+    try:
+        price = max(0.0, float(str(b.get("price") or 0).replace(",", "")))
+    except ValueError:
+        raise HTTPException(400, "Package price must be a number")
+    async with S.pool.acquire() as c, c.transaction():
+        pid = await partner_id(c, b.get("partner"))
+        oid = await c.fetchval("""insert into app.crm_objects (kind, client_name, client_phone, client_email, client_lang, building, unit, ptype,
+                                  area, area_unit, developer, package, package_price, channel, partner_id, owner_id, created_by, next_followup)
+                                  values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,null) returning id""",
+                               kind, f["client_name"], f["client_phone"], f["client_email"], clean(cl.get("lang"), 20) or "English",
+                               f["building"], f["unit"], f["ptype"], area, "m2" if pr.get("areaUnit") == "m2" else "sqft",
+                               clean(pr.get("developer"), 120), pkg, price, f["channel"], pid,
+                               uuid.UUID(b["ownerId"]) if b.get("ownerId") else u["id"], u["id"])
+        await c.execute("insert into app.crm_docs (object_id, kind, done, updated_by) values ($1,'contact',true,$2)", oid, u["id"])
+        await log_event(c, oid, "system", "Object created", u["id"])
+    return {"id": oid.hex}
+
+
+@router.get("/api/crm/objects/{oid}")
+async def get_object(oid: uuid.UUID, req: Request):
+    u = await who(req); await can_see(u, oid)
+    r = await S.pool.fetchrow(OBJ_SQL + " where o.id=$1", oid)
+    if not r:
+        raise HTTPException(404, "object not found")
+    o = ser(r, u)
+    files = await S.pool.fetch("select kind, filename, updated_at from app.crm_docs where object_id=$1 and path is not null", oid)
+    o["files"] = {f["kind"]: {"name": f["filename"], "at": iso(f["updated_at"].astimezone(DUBAI).date())} for f in files}
+    ev = await S.pool.fetch("""select e.*, x.name from app.crm_events e left join app.inspectors x on x.id=e.created_by
+                               where e.object_id=$1 order by e.created_at desc limit 200""", oid)
+    o["events"] = [{"kind": e["kind"], "channel": e["channel"], "body": e["body"], "by": e["name"], "at": ms_(e["created_at"])} for e in ev]
+    tk = await S.pool.fetch("""select t.*, x.name from app.crm_tasks t left join app.inspectors x on x.id=t.assignee_id
+                               where t.object_id=$1 order by t.done_at nulls first, t.due""", oid)
+    o["tasks"] = [task_ser(t) for t in tk]
+    ins = await S.pool.fetch("""select id, code, kind, status, created_at, done_at from app.inspections
+                                where lower(meta->>'unit') = lower($1) order by created_at desc limit 20""", r["unit"])
+    o["inspections"] = [{"id": i["id"].hex, "code": i["code"], "kind": i["kind"], "status": i["status"],
+                         "date": iso(i["created_at"].astimezone(DUBAI).date())} for i in ins]
+    return o
+
+
+def ms_(ts):
+    return int(ts.timestamp() * 1000)
+
+
+EDITABLE = {"client_name": 120, "client_phone": 40, "client_email": 120, "client_lang": 20, "building": 120, "unit": 40,
+            "ptype": 40, "developer": 120, "channel": 60}
+
+
+@router.patch("/api/crm/objects/{oid}")
+async def patch_object(oid: uuid.UUID, req: Request):
+    u = await who(req); need(u, "owner", "admin")
+    b = await req.json()
+    sets, args = [], []
+    for k, n in EDITABLE.items():
+        if k in b:
+            v = clean(b[k], n)
+            if not v and k not in ("developer",):
+                raise HTTPException(400, f"{k} can't be empty")
+            args.append(v); sets.append(f"{k}=${len(args)}")
+    if "area" in b:
+        try:
+            a = float(str(b["area"]).replace(",", ""))
+        except ValueError:
+            a = 0
+        if a <= 0:
+            raise HTTPException(400, "area must be > 0")
+        args.append(a); sets.append(f"area=${len(args)}")
+    if "areaUnit" in b:
+        args.append("m2" if b["areaUnit"] == "m2" else "sqft"); sets.append(f"area_unit=${len(args)}")
+    if "package" in b:
+        if b["package"] not in PACKAGES:
+            raise HTTPException(400, "bad package")
+        args.append(b["package"]); sets.append(f"package=${len(args)}")
+    if "price" in b:
+        try:
+            args.append(max(0.0, float(str(b["price"]).replace(",", ""))))
+        except ValueError:
+            raise HTTPException(400, "Package price must be a number")
+        sets.append(f"package_price=${len(args)}")
+    if "paid" in b:
+        args.append(bool(b["paid"])); sets.append(f"paid=${len(args)}")
+    for k, col in (("inspectionDate", "inspection_date"), ("nextFollowup", "next_followup")):
+        if k in b:
+            args.append(date.fromisoformat(b[k]) if b[k] else None); sets.append(f"{col}=${len(args)}")
+    if "ownerId" in b:
+        args.append(uuid.UUID(b["ownerId"]) if b["ownerId"] else None); sets.append(f"owner_id=${len(args)}")
+    async with S.pool.acquire() as c, c.transaction():
+        if "partner" in b:
+            args.append(await partner_id(c, b["partner"])); sets.append(f"partner_id=${len(args)}")
+        if not sets:
+            return {"ok": True}
+        args.append(oid)
+        n = await c.execute(f"update app.crm_objects set {', '.join(sets)}, updated_at=now() where id=${len(args)}", *args)
+        if n.endswith(" 0"):
+            raise HTTPException(404, "object not found")
+        if "inspectionDate" in b:
+            await c.execute("""insert into app.crm_docs (object_id, kind, done, updated_by) values ($1,'inspection_date',$2,$3)
+                               on conflict (object_id, kind) do update set done=excluded.done, updated_at=now()""", oid, bool(b["inspectionDate"]), u["id"])
+    return {"ok": True}
+
+
+@router.post("/api/crm/objects/{oid}/stage")
+async def move_stage(oid: uuid.UUID, req: Request):
+    u = await who(req); need(u, "owner", "admin")
+    b = await req.json()
+    async with S.pool.acquire() as c, c.transaction():
+        r = await c.fetchrow(OBJ_SQL + " where o.id=$1 for update of o", oid)
+        if not r:
+            raise HTTPException(404, "object not found")
+        o = dict(r); o["docs"] = o["docs"] if isinstance(o["docs"], dict) else json.loads(o["docs"] or "{}")
+        last = len(STAGES[o["kind"]])
+        to = o["stage"] + (1 if b.get("dir", 1) > 0 else -1)
+        if to < 1 or to > last:
+            raise HTTPException(400, "no such stage")
+        if to > o["stage"]:
+            gap = [k for k in GATES[o["kind"]].get(o["stage"], []) if (not o["inspection_date"] if k == "date" else not o["docs"].get(k))]
+            if gap:
+                raise HTTPException(409, "Missing: " + ", ".join("Inspection date" if k == "date" else DOCS[k] for k in gap))
+        nf = None
+        if o["kind"] == "handover" and to == 4:
+            nf = today() + timedelta(days=FOLLOWUP_DAYS)
+        await c.execute("""update app.crm_objects set stage=$1, status=$2, closed_at=$3, next_followup=coalesce($4, case when $1=4 then next_followup end),
+                           updated_at=now() where id=$5""",
+                        to, "closed" if to == last else "active", datetime.now(timezone.utc) if to == last else None, nf, oid)
+        await log_event(c, oid, "stage", f"{STAGES[o['kind']][o['stage'] - 1]} → {STAGES[o['kind']][to - 1]}", u["id"])
+    return {"ok": True, "stage": to}
+
+
+# ─────────────────────────────── documents ───────────────────────────────
+MAX_FILE = 25 * 1024 * 1024
+
+
+@router.post("/api/crm/objects/{oid}/docs/{kind}")
+async def set_doc(oid: uuid.UUID, kind: str, req: Request):
+    u = await who(req); await can_see(u, oid)
+    if kind not in DOCS:
+        raise HTTPException(400, "unknown document")
+    ctype = req.headers.get("content-type", "")
+    path = fname = None
+    if ctype.startswith("multipart/"):
+        form = await req.form()
+        f = form.get("file")
+        raw = await f.read()
+        if not raw:
+            raise HTTPException(400, "empty file")
+        if len(raw) > MAX_FILE:
+            raise HTTPException(413, "file over 25 MB")
+        fname = re.sub(r"[^\w.\- ]+", "_", f.filename or "file")[-120:]
+        path = f"crm/{oid.hex}/{kind}/{uuid.uuid4().hex[:8]}-{fname}"
+        r = await S.storage_call("POST", f"object/{S.PHOTOS_BKT}/{path}", content=raw,
+                                 headers={"content-type": f.content_type or "application/octet-stream", "x-upsert": "true"})
+        if r.status_code >= 300:
+            raise HTTPException(502, f"upload failed ({r.status_code})")
+        done = True
+    else:
+        done = bool((await req.json()).get("done"))
+    async with S.pool.acquire() as c, c.transaction():
+        if path:
+            await c.execute("""insert into app.crm_docs (object_id, kind, done, path, filename, updated_by) values ($1,$2,true,$3,$4,$5)
+                               on conflict (object_id, kind) do update set done=true, path=excluded.path, filename=excluded.filename,
+                               updated_by=excluded.updated_by, updated_at=now()""", oid, kind, path, fname, u["id"])
+        else:
+            await c.execute("""insert into app.crm_docs (object_id, kind, done, updated_by) values ($1,$2,$3,$4)
+                               on conflict (object_id, kind) do update set done=excluded.done, updated_by=excluded.updated_by, updated_at=now()""",
+                            oid, kind, done, u["id"])
+        await log_event(c, oid, "doc", f"{DOCS[kind]}: " + (f"uploaded {fname}" if path else ("done" if done else "unchecked")), u["id"])
+    return {"ok": True}
+
+
+@router.get("/api/crm/objects/{oid}/docs/{kind}/file")
+async def get_doc(oid: uuid.UUID, kind: str, req: Request):
+    u = await who(req); await can_see(u, oid)
+    p = await S.pool.fetchval("select path from app.crm_docs where object_id=$1 and kind=$2", oid, kind)
+    if not p:
+        raise HTTPException(404, "no file")
+    url = (await S.signed_urls([p])).get(p)
+    if not url:
+        raise HTTPException(502, "storage")
+    return {"url": url}
+
+
+# ─────────────────────────────── activity ───────────────────────────────
+@router.post("/api/crm/objects/{oid}/events")
+async def add_event(oid: uuid.UUID, req: Request):
+    u = await who(req); await can_see(u, oid)
+    b = await req.json()
+    body = clean(b.get("body"), 2000)
+    kind = "followup" if b.get("kind") == "followup" else "comment"
+    if not body:
+        raise HTTPException(400, "empty")
+    ch = clean(b.get("channel"), 20) if kind == "followup" else None
+    async with S.pool.acquire() as c, c.transaction():
+        await log_event(c, oid, kind, body, u["id"], ch)
+        if kind == "followup":
+            await c.execute("update app.crm_objects set next_followup=$1 where id=$2", today() + timedelta(days=FOLLOWUP_DAYS), oid)
+    return {"ok": True}
+
+
+# ─────────────────────────────── tasks + calendar ───────────────────────────────
+def task_ser(t):
+    return {"id": t["id"].hex, "objectId": t["object_id"].hex if t["object_id"] else None, "title": t["title"], "due": iso(t["due"]),
+            "assignee": t["name"], "assigneeId": t["assignee_id"].hex if t["assignee_id"] else None, "done": bool(t["done_at"])}
+
+
+@router.get("/api/crm/tasks")
+async def tasks(req: Request, mine: int = 0):
+    u = await who(req)
+    only_me = mine or u["crm"] == "inspector"
+    rows = await S.pool.fetch(f"""select t.*, x.name, o.building, o.unit from app.crm_tasks t
+                                 left join app.inspectors x on x.id=t.assignee_id left join app.crm_objects o on o.id=t.object_id
+                                 where t.done_at is null {"and t.assignee_id=$1" if only_me else ""} order by t.due limit 500""",
+                              *([u["id"]] if only_me else []))
+    return {"tasks": [{**task_ser(t), "object": f"{t['building']} · {t['unit']}" if t["building"] else None} for t in rows]}
+
+
+@router.post("/api/crm/tasks")
+async def add_task(req: Request):
+    u = await who(req)
+    b = await req.json()
+    title = clean(b.get("title"), 300)
+    if not title or not b.get("due"):
+        raise HTTPException(400, "title and due date are required")
+    oid = uuid.UUID(b["objectId"]) if b.get("objectId") else None
+    if oid:
+        await can_see(u, oid)
+    aid = uuid.UUID(b["assigneeId"]) if b.get("assigneeId") else u["id"]
+    if u["crm"] == "inspector" and aid != u["id"]:
+        raise HTTPException(403, "inspectors can only add tasks for themselves")
+    due = date.fromisoformat(b["due"])
+    tid = await S.pool.fetchval("insert into app.crm_tasks (object_id, title, due, assignee_id, created_by) values ($1,$2,$3,$4,$5) returning id",
+                                oid, title, due, aid, u["id"])
+    if aid != u["id"]:
+        asyncio.create_task(notify_task(tid))
+    return {"id": tid.hex}
+
+
+@router.patch("/api/crm/tasks/{tid}")
+async def patch_task(tid: uuid.UUID, req: Request):
+    u = await who(req)
+    b = await req.json()
+    t = await S.pool.fetchrow("select * from app.crm_tasks where id=$1", tid)
+    if not t:
+        raise HTTPException(404, "task not found")
+    if u["crm"] == "inspector" and t["assignee_id"] != u["id"]:
+        raise HTTPException(403, "not your task")
+    if "done" in b:
+        await S.pool.execute("update app.crm_tasks set done_at=case when $1 then now() end where id=$2", bool(b["done"]), tid)
+        if t["object_id"] and b["done"]:
+            async with S.pool.acquire() as c:
+                await log_event(c, t["object_id"], "system", f"Task done: {t['title']}", u["id"])
+    if "due" in b:
+        await S.pool.execute("update app.crm_tasks set due=$1 where id=$2", date.fromisoformat(b["due"]), tid)
+    return {"ok": True}
+
+
+@router.get("/api/crm/calendar")
+async def calendar(req: Request, start: str, end: str):
+    u = await who(req)
+    a, z = date.fromisoformat(start), date.fromisoformat(end)
+    insp = u["crm"] == "inspector"
+    vis = "and (o.owner_id=$3 or exists (select 1 from app.crm_tasks t where t.object_id=o.id and t.assignee_id=$3))" if insp else ""
+    args = [a, z] + ([u["id"]] if insp else [])
+    ev = []
+    for r in await S.pool.fetch(f"""select o.id, o.building, o.unit, o.inspection_date d, o.kind, o.stage from app.crm_objects o
+                                    where o.inspection_date between $1 and $2 {vis}""", *args):
+        ev.append({"date": iso(r["d"]), "type": "inspection", "title": f"Inspection · {r['building']} {r['unit']}", "objectId": r["id"].hex})
+    for r in await S.pool.fetch(f"""select o.id, o.building, o.unit, o.next_followup d from app.crm_objects o
+                                    where o.status='active' and o.next_followup between $1 and $2 {vis}""", *args):
+        ev.append({"date": iso(r["d"]), "type": "followup", "title": f"Developer follow-up · {r['building']} {r['unit']}", "objectId": r["id"].hex})
+    tv = "and t.assignee_id=$3" if insp else ""
+    for r in await S.pool.fetch(f"""select t.*, x.name, o.building, o.unit from app.crm_tasks t left join app.inspectors x on x.id=t.assignee_id
+                                    left join app.crm_objects o on o.id=t.object_id where t.done_at is null and t.due between $1 and $2 {tv}""", *args):
+        ev.append({"date": iso(r["due"]), "type": "task", "title": r["title"] + (f" · {r['building']} {r['unit']}" if r["building"] else ""),
+                   "who": r["name"], "objectId": r["object_id"].hex if r["object_id"] else None, "taskId": r["id"].hex})
+    return {"events": sorted(ev, key=lambda e: e["date"])}
+
+
+# ─────────────────────────────── dashboard ───────────────────────────────
+@router.get("/api/crm/dashboard")
+async def dashboard(req: Request):
+    u = await who(req)
+    objs = (await list_objects(req, "active"))["objects"]
+    t = today()
+    attention = []
+    for o in objs:
+        if o["missing"]:
+            attention.append({"id": o["id"], "obj": f"{o['building']} · {o['unit']}", "stage": o["stageName"], "owner": o["owner"],
+                              "problem": "Missing: " + ", ".join("Inspection date" if k == "date" else DOCS[k] for k in o["missing"]), "level": 3})
+        if o["nextFollowup"] and o["nextFollowup"] < t.isoformat():
+            attention.append({"id": o["id"], "obj": f"{o['building']} · {o['unit']}", "stage": o["stageName"], "owner": o["owner"],
+                              "problem": f"Follow-up {(t - date.fromisoformat(o['nextFollowup'])).days} days late", "level": 2})
+        if o["idleDays"] >= 14:
+            attention.append({"id": o["id"], "obj": f"{o['building']} · {o['unit']}", "stage": o["stageName"], "owner": o["owner"],
+                              "problem": f"No activity for {o['idleDays']} days", "level": 1})
+    attention.sort(key=lambda a: -a["level"])
+    pipe = {k: [0] * len(v) for k, v in STAGES.items()}
+    for o in objs:
+        pipe[o["kind"]][o["stage"] - 1] += 1
+    closed_month = await S.pool.fetchval("""select count(*) from app.crm_objects where status='closed'
+                                            and date_trunc('month', closed_at at time zone 'Asia/Dubai') = date_trunc('month', now() at time zone 'Asia/Dubai')""")
+    week = await calendar(req, t.isoformat(), (t + timedelta(days=7)).isoformat())
+    return {"counts": {"active": len(objs), "handover": sum(o["kind"] == "handover" for o in objs),
+                       "inspection": sum(o["kind"] == "inspection" for o in objs),
+                       "missing": len({a["id"] for a in attention if a["level"] == 3}),
+                       "overdue": len({a["id"] for a in attention if a["level"] == 2}), "closedMonth": closed_month},
+            "pipeline": pipe, "attention": attention[:50], "week": week["events"][:30]}
+
+
+# ─────────────────────────────── metrics + export (owner only) ───────────────────────────────
+@router.get("/api/crm/metrics")
+async def metrics(req: Request):
+    u = await who(req); need(u, "owner")
+    months = await S.pool.fetch("""select to_char(created_at at time zone 'Asia/Dubai', 'YYYY-MM') m, count(*) deals,
+                                   sum(package_price) revenue, sum(package_price) filter (where paid) paid,
+                                   count(*) filter (where kind='handover') handovers, count(*) filter (where kind='inspection') inspections
+                                   from app.crm_objects where status<>'cancelled' group by 1 order by 1""")
+    ch = await S.pool.fetch("""select channel, count(*) deals, sum(package_price) revenue from app.crm_objects
+                               where status<>'cancelled' group by 1 order by 2 desc""")
+    pa = await S.pool.fetch("""select p.name, p.kind, count(o.*) deals, coalesce(sum(o.package_price),0) revenue,
+                               count(o.*) filter (where date_trunc('month', o.created_at at time zone 'Asia/Dubai') = date_trunc('month', now() at time zone 'Asia/Dubai')) this_month,
+                               max(o.created_at) last
+                               from app.crm_partners p left join app.crm_objects o on o.partner_id=p.id and o.status<>'cancelled'
+                               group by p.id order by 4 desc, 3 desc""")
+    pk = await S.pool.fetch("""select package, count(*) deals, sum(package_price) revenue from app.crm_objects
+                               where status<>'cancelled' group by 1 order by 1""")
+    return {"months": [{"month": r["m"], "deals": r["deals"], "revenue": float(r["revenue"] or 0), "paid": float(r["paid"] or 0),
+                        "handovers": r["handovers"], "inspections": r["inspections"]} for r in months],
+            "channels": [{"channel": r["channel"], "deals": r["deals"], "revenue": float(r["revenue"] or 0)} for r in ch],
+            "partners": [{"name": r["name"], "kind": r["kind"], "deals": r["deals"], "revenue": float(r["revenue"]),
+                          "thisMonth": r["this_month"], "last": iso(r["last"].astimezone(DUBAI).date()) if r["last"] else None} for r in pa],
+            "packages": [{"package": r["package"], "deals": r["deals"], "revenue": float(r["revenue"] or 0)} for r in pk]}
+
+
+@router.get("/api/crm/export")
+async def export(req: Request, month: str):
+    """ZIP: <YYYY-MM>/<Client — Building Unit>/<Document>.<ext> for objects created in that month."""
+    u = await who(req); need(u, "owner")
+    if not re.fullmatch(r"\d{4}-\d{2}", month):
+        raise HTTPException(400, "month = YYYY-MM")
+    rows = await S.pool.fetch("""select o.client_name, o.building, o.unit, d.kind, d.path, d.filename from app.crm_objects o
+                                 join app.crm_docs d on d.object_id=o.id and d.path is not null
+                                 where to_char(o.created_at at time zone 'Asia/Dubai', 'YYYY-MM') = $1 order by o.client_name""", month)
+    buf = io.BytesIO()
+    safe = lambda s: re.sub(r"[^\w .\-]+", "_", s).strip()[:80]
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
+        for r in rows:
+            got = await S.storage_call("GET", f"object/authenticated/{S.PHOTOS_BKT}/{r['path']}")
+            if got.status_code >= 300:
+                continue
+            ext = os.path.splitext(r["filename"] or "")[1][:10]
+            z.writestr(f"{month}/{safe(r['client_name'])} — {safe(r['building'])} {safe(r['unit'])}/{safe(DOCS.get(r['kind'], r['kind']))}{ext}", got.content)
+        if not rows:
+            z.writestr(f"{month}/README.txt", "No documents uploaded for objects created this month.")
+    buf.seek(0)
+    return StreamingResponse(buf, media_type="application/zip", headers={"Content-Disposition": f'attachment; filename="snaggit-{month}.zip"'})
+
+
+# ─────────────────────────────── people ───────────────────────────────
+@router.get("/api/crm/users")
+async def users(req: Request):
+    u = await who(req)
+    rows = await S.pool.fetch("select id, telegram_id, name, role, approved from app.inspectors order by approved, name")
+    show_all = u["crm"] == "owner"
+    return {"users": [{"id": r["id"].hex, "name": r["name"], "role": "owner" if r["telegram_id"] and int(r["telegram_id"]) in OWNERS
+                       else ("admin" if r["role"] == "manager" else "inspector"), "approved": r["approved"]}
+                      for r in rows if show_all or r["approved"]]}
+
+
+@router.patch("/api/crm/users/{xid}")
+async def patch_user(xid: uuid.UUID, req: Request):
+    u = await who(req); need(u, "owner")
+    b = await req.json()
+    if "approved" in b:
+        await S.pool.execute("update app.inspectors set approved=$1 where id=$2", bool(b["approved"]), xid)
+    if b.get("role") in ("admin", "inspector"):
+        await S.pool.execute("update app.inspectors set role=$1 where id=$2", "manager" if b["role"] == "admin" else "inspector", xid)
+    S._me_cache.clear()
+    return {"ok": True}
+
+
+@router.get("/api/crm/partners")
+async def partners(req: Request):
+    await who(req)
+    return {"partners": [r["name"] for r in await S.pool.fetch("select name from app.crm_partners order by name")]}
+
+
+# ─────────────────────────────── Telegram notifications ───────────────────────────────
+async def cmd_crm(update, ctx):
+    from telegram import InlineKeyboardButton, InlineKeyboardMarkup, WebAppInfo
+    if not crm_link():
+        return
+    kb = InlineKeyboardMarkup([[InlineKeyboardButton("Open Snaggit CRM", web_app=WebAppInfo(url=crm_link()))]])
+    await update.message.reply_text("Snaggit CRM — objects, documents, tasks.\nOn a computer you can also open " + crm_link(), reply_markup=kb)
+
+
+def crm_link():
+    base = S.WEBAPP_URL.rstrip("/")
+    return f"{base}/crm" if base else ""
+
+
+async def send(tg_id, text):
+    try:
+        await S.tg.bot.send_message(chat_id=int(tg_id), text=text, parse_mode="HTML", disable_web_page_preview=True)
+    except Exception as e:
+        S.log.warning(f"crm notify {tg_id}: {e!r}")
+
+
+async def notify_task(tid):
+    t = await S.pool.fetchrow("""select t.title, t.due, x.telegram_id, o.building, o.unit, c.name creator from app.crm_tasks t
+                                 join app.inspectors x on x.id=t.assignee_id left join app.crm_objects o on o.id=t.object_id
+                                 left join app.inspectors c on c.id=t.created_by where t.id=$1""", tid)
+    if t and t["telegram_id"]:
+        esc = S._html.escape
+        obj = f"\n{esc(t['building'])} · {esc(t['unit'])}" if t["building"] else ""
+        await send(t["telegram_id"], f"📌 <b>New task</b> from {esc(t['creator'] or '')}\n{esc(t['title'])}{obj}\nDue {t['due'].strftime('%d %b')}\n{crm_link()}")
+
+
+async def digest_once():
+    """09:00 Dubai: each person gets their open tasks due today or overdue; admins/owner also get overdue follow-ups."""
+    t = today()
+    people = await S.pool.fetch("select id, telegram_id, role from app.inspectors where approved and telegram_id is not null")
+    esc = S._html.escape
+    fol = await S.pool.fetch("""select building, unit, next_followup from app.crm_objects
+                                where status='active' and next_followup <= $1 order by next_followup""", t)
+    for p in people:
+        tk = await S.pool.fetch("""select t.title, t.due, o.building, o.unit from app.crm_tasks t left join app.crm_objects o on o.id=t.object_id
+                                   where t.done_at is null and t.assignee_id=$1 and t.due <= $2 order by t.due""", p["id"], t)
+        lines = [f"• {esc(r['title'])}" + (f" — {esc(r['building'])} {esc(r['unit'])}" if r["building"] else "") +
+                 (f" <i>(overdue {(t - r['due']).days}d)</i>" if r["due"] < t else "") for r in tk]
+        boss = p["role"] == "manager" or int(p["telegram_id"]) in OWNERS
+        if boss and fol:
+            lines += [f"• Developer follow-up — {esc(r['building'])} {esc(r['unit'])}" +
+                      (f" <i>(late {(t - r['next_followup']).days}d)</i>" if r["next_followup"] < t else "") for r in fol]
+        if lines:
+            await send(p["telegram_id"], "☀️ <b>Today in Snaggit CRM</b>\n" + "\n".join(lines[:40]) + f"\n{crm_link()}")
+
+
+async def digest_loop():
+    sent_for = None
+    while True:
+        try:
+            now = datetime.now(DUBAI)
+            if now.hour == 9 and sent_for != now.date():
+                sent_for = now.date()
+                await digest_once()
+        except Exception as e:
+            S.log.warning(f"crm digest: {e!r}")
+        await asyncio.sleep(60)
