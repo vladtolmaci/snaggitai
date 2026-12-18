@@ -328,15 +328,17 @@ async def move_stage(oid: uuid.UUID, req: Request):
             raise HTTPException(404, "object not found")
         o = dict(r); o["docs"] = o["docs"] if isinstance(o["docs"], dict) else json.loads(o["docs"] or "{}")
         last = len(STAGES[o["kind"]])
-        to = o["stage"] + (1 if b.get("dir", 1) > 0 else -1)
-        if to < 1 or to > last:
+        to = int(b["to"]) if b.get("to") else o["stage"] + (1 if b.get("dir", 1) > 0 else -1)
+        if to < 1 or to > last or to == o["stage"]:
             raise HTTPException(400, "no such stage")
-        if to > o["stage"]:
-            gap = [k for k in GATES[o["kind"]].get(o["stage"], []) if (not o["inspection_date"] if k == "date" else not o["docs"].get(k))]
+        if to > o["stage"]:  # moving forward: every stage passed must be complete
+            gap = []
+            for st in range(o["stage"], to):
+                gap += [k for k in GATES[o["kind"]].get(st, []) if (not o["inspection_date"] if k == "date" else not o["docs"].get(k))]
             if gap:
-                raise HTTPException(409, "Missing: " + ", ".join("Inspection date" if k == "date" else DOCS[k] for k in gap))
+                raise HTTPException(409, "Missing: " + ", ".join(dict.fromkeys("Inspection date" if k == "date" else DOCS[k] for k in gap)))
         nf = None
-        if o["kind"] == "handover" and to == 4:
+        if o["kind"] == "handover" and to == 4 and o["stage"] < 4:
             nf = today() + timedelta(days=FOLLOWUP_DAYS)
         await c.execute("""update app.crm_objects set stage=$1, status=$2, closed_at=$3, next_followup=coalesce($4, case when $1=4 then next_followup end),
                            updated_at=now() where id=$5""",

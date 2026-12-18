@@ -69,6 +69,15 @@ tbody tr.click{cursor:pointer}tbody tr.click:hover{background:#FAFBFA}
 .modal{position:fixed;inset:0;background:rgba(10,20,15,.35);display:flex;align-items:flex-start;justify-content:center;z-index:20;overflow:auto;padding:40px 16px}
 .modal>.card{width:min(820px,100%);border-top:6px solid var(--g)}
 .login{max-width:420px;margin:12vh auto;text-align:center;display:flex;flex-direction:column;gap:14px;align-items:center}
+.board{display:flex;gap:12px;overflow-x:auto;padding-bottom:12px;align-items:flex-start;min-height:60vh}
+.colm{flex:1 0 220px;max-width:300px;background:#EAEFEC;border-radius:14px;padding:10px;display:flex;flex-direction:column;gap:8px;max-height:calc(100vh - 190px);transition:background .15s}
+.colm.drop{background:var(--gl);box-shadow:inset 0 0 0 2px var(--g)}
+.colh{display:flex;justify-content:space-between;align-items:baseline;padding:2px 4px 6px;border-bottom:3px solid var(--g);margin-bottom:2px}
+.colh b{font-size:13px}.colh span{font-size:12px;color:var(--mu)}
+.cards{display:flex;flex-direction:column;gap:8px;overflow-y:auto;min-height:40px}
+.ocard{background:#fff;border:1px solid var(--line);border-radius:12px;padding:10px 12px;cursor:pointer;font-size:13px;display:flex;flex-direction:column;gap:4px;transition:transform .15s,box-shadow .15s}
+.ocard:hover{box-shadow:0 2px 8px rgba(0,0,0,.08)}.ocard:active{transform:scale(.98)}.ocard.drag{opacity:.4}
+.ocard .t{font-weight:600;font-size:14px}.ocard .m{display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin-top:2px}
 .empty{padding:30px;text-align:center;color:var(--mu)}
 @media (max-width:820px){.wrap{flex-direction:column}nav{width:auto;flex:0 0 auto;flex-direction:row;overflow-x:auto;padding:8px;border-right:0;border-bottom:1px solid var(--line);position:sticky;top:52px;z-index:4}nav a{white-space:nowrap;padding:8px 12px}nav .cap{display:none}main{padding:16px}.grid2{grid-template-columns:1fr}.top input{display:none}.pipe{grid-template-columns:repeat(2,minmax(0,1fr))!important}.cal{grid-template-columns:1fr}}
 @media (prefers-reduced-motion:reduce){*{transition:none!important}}
@@ -153,9 +162,9 @@ async function dashboard() {
     <div class="card kpi"><div class="k">Closed this month</div><div class="v grn">${d.counts.closedMonth}</div><div class="d">objects</div></div>
   </div>
   <section class="card"><div class="row" style="margin-bottom:12px"><h2>Handover pipeline</h2><div class="sp"></div><a href="#objects">Open list</a></div>
-    <div class="pipe" style="grid-template-columns:repeat(${st.length},minmax(0,1fr))">${st.map((n, i) => `<div class="${i === 3 && hp[i] ? 'hot' : ''}" onclick="state.stageFilter=['handover',${i + 1}];go('objects')"><span class="mu">${i + 1} · ${esc(n)}</span><b>${hp[i]}</b></div>`).join('')}</div>
+    <div class="pipe" style="grid-template-columns:repeat(${st.length},minmax(0,1fr))">${st.map((n, i) => `<div class="${i === 3 && hp[i] ? 'hot' : ''}" onclick="state.pipe='handover';state.objMode='board';go('objects')"><span class="mu">${i + 1} · ${esc(n)}</span><b>${hp[i]}</b></div>`).join('')}</div>
     <div class="row" style="margin:14px 0 8px"><h2 style="font-size:14px">Inspection only</h2></div>
-    <div class="pipe" style="grid-template-columns:repeat(${CFG.stages.inspection.length},minmax(0,1fr))">${CFG.stages.inspection.map((n, i) => `<div onclick="state.stageFilter=['inspection',${i + 1}];go('objects')"><span class="mu">${i + 1} · ${esc(n)}</span><b>${ip[i]}</b></div>`).join('')}</div>
+    <div class="pipe" style="grid-template-columns:repeat(${CFG.stages.inspection.length},minmax(0,1fr))">${CFG.stages.inspection.map((n, i) => `<div onclick="state.pipe='inspection';state.objMode='board';go('objects')"><span class="mu">${i + 1} · ${esc(n)}</span><b>${ip[i]}</b></div>`).join('')}</div>
   </section>
   <div class="cols">
     <section style="flex:2 1 560px"><div class="row" style="margin-bottom:10px"><h2>Needs attention</h2></div>
@@ -168,25 +177,61 @@ async function dashboard() {
   </div>`;
 }
 
-// ───────── objects list
+// ───────── objects: board (default) or list
 async function objects() {
-  const st = state.listStatus || 'active';
-  const d = await api('/api/crm/objects?status=' + st);
-  let list = d.objects;
+  const mode = state.objMode || 'board';
+  const pipe = state.pipe || 'handover';
+  const [act, cls] = await Promise.all([api('/api/crm/objects?status=active'), mode === 'board' ? api('/api/crm/objects?status=closed') : Promise.resolve({objects: []})]);
   const q = (state.q || '').toLowerCase();
-  if (q) list = list.filter((o) => [o.building, o.unit, o.client.name, o.client.phone, o.partner, o.developer].join(' ').toLowerCase().includes(q));
-  const sf = state.stageFilter; if (sf) list = list.filter((o) => o.kind === sf[0] && o.stage === sf[1]);
-  const price = ME.role !== 'inspector';
-  $('#main').innerHTML = `
-  <div class="row"><h1>Objects</h1><div class="seg">${['active', 'closed'].map((s) => `<button class="${s === st ? 'on' : ''}" onclick="state.listStatus='${s}';route()">${s[0].toUpperCase() + s.slice(1)}</button>`).join('')}</div>
-    ${sf ? `<span class="chip">${esc(CFG.stages[sf[0]][sf[1] - 1])} <a href="#" onclick="state.stageFilter=null;route();return false">×</a></span>` : ''}
+  const match = (o) => !q || [o.building, o.unit, o.client.name, o.client.phone, o.partner, o.developer].join(' ').toLowerCase().includes(q);
+  const price = ME.role !== 'inspector', boss = ME.role !== 'inspector';
+  const head = `<div class="row"><h1>Objects</h1>
+    <div class="seg">${[['board', 'Board'], ['list', 'List']].map(([k, n]) => `<button class="${k === mode ? 'on' : ''}" onclick="state.objMode='${k}';route()">${n}</button>`).join('')}</div>
+    <div class="seg">${[['handover', 'Handover'], ['inspection', 'Inspection only']].map(([k, n]) => `<button class="${k === pipe ? 'on' : ''}" onclick="state.pipe='${k}';route()">${n}</button>`).join('')}</div>
     ${q ? `<span class="chip">“${esc(q)}” <a href="#" onclick="state.q='';$('#q').value='';route();return false">×</a></span>` : ''}
-    <div class="sp"></div>${ME.role !== 'inspector' ? `<button class="btn pri" onclick="go('new','handover')">+ New object</button>` : ''}</div>
+    <div class="sp"></div>${boss ? `<button class="btn pri" onclick="go('new','${pipe}')">+ New object</button>` : ''}</div>`;
+  const list = [...act.objects, ...cls.objects.slice(0, 60)].filter((o) => o.kind === pipe && match(o));
+  if (mode === 'board') {
+    const st = CFG.stages[pipe];
+    const card = (o) => `<div class="ocard" draggable="${boss}" data-id="${o.id}" data-stage="${o.stage}">
+      <div class="t">${esc(o.building)} · ${esc(o.unit)}</div><div class="mu">${esc(o.client.name)}</div>
+      <div class="mu">${esc(o.ptype)} · ${fmt(o.area)} ${o.areaUnit === 'm2' ? 'm²' : 'sq ft'}${price ? ` · <b style="color:var(--tx);font-weight:500">${fmt(o.price)} AED</b>` : ''}</div>
+      <div class="m">${o.missing.length && o.status !== 'closed' ? `<span class="chip red">${o.missing.length} missing</span>` : ''}
+        ${o.nextFollowup && o.status === 'active' && o.stage === 4 && pipe === 'handover' ? `<span class="chip ${o.nextFollowup < todayISO() ? 'amb' : 'gray'}">Follow-up ${dfmt(o.nextFollowup)}</span>` : ''}
+        ${o.inspectionDate && o.stage <= 3 ? `<span class="chip gray">Insp. ${dfmt(o.inspectionDate)}</span>` : ''}
+        ${o.idleDays >= 14 && o.status === 'active' ? `<span class="chip amb">${o.idleDays}d idle</span>` : ''}
+        ${o.partner ? `<span class="chip">${esc(o.partner)}</span>` : ''}</div>
+      <div class="sub">${esc(o.owner || '—')}</div></div>`;
+    $('#main').innerHTML = head + `<div class="board">${st.map((n, i) => {
+      const cs = list.filter((o) => o.stage === i + 1);
+      const sum = cs.reduce((a, o) => a + (o.price || 0), 0);
+      return `<div class="colm" data-col="${i + 1}"><div class="colh"><b>${esc(n)}</b><span>${cs.length}${price && sum ? ' · ' + fmt(sum) : ''}</span></div>
+        <div class="cards">${cs.map(card).join('') || '<div class="sub" style="padding:8px 4px">—</div>'}</div></div>`;
+    }).join('')}</div>`;
+    document.querySelectorAll('.ocard').forEach((c) => {
+      c.onclick = () => go('object', c.dataset.id);
+      c.ondragstart = (e) => { e.dataTransfer.setData('text/plain', c.dataset.id + '|' + c.dataset.stage); c.classList.add('drag'); };
+      c.ondragend = () => c.classList.remove('drag');
+    });
+    document.querySelectorAll('.colm').forEach((col) => {
+      col.ondragover = (e) => { if (!boss) return; e.preventDefault(); col.classList.add('drop'); };
+      col.ondragleave = () => col.classList.remove('drop');
+      col.ondrop = async (e) => {
+        e.preventDefault(); col.classList.remove('drop');
+        const [id, from] = e.dataTransfer.getData('text/plain').split('|');
+        const to = +col.dataset.col; if (!id || to === +from) return;
+        try { await api(`/api/crm/objects/${id}/stage`, {method: 'POST', json: {to}}); } catch (err) { toast(err.message); }
+        route();
+      };
+    });
+    return;
+  }
+  $('#main').innerHTML = head + `
   <div class="tw"><table><thead><tr><th>Object</th><th>Client</th><th>Stage</th><th>Documents</th><th>Next follow-up</th><th>Owner</th>${price ? '<th class="num">Package</th>' : ''}</tr></thead><tbody>
   ${list.length ? list.map((o) => `<tr class="click" onclick="go('object','${o.id}')">
     <td><b style="font-weight:500">${esc(o.building)} · ${esc(o.unit)}</b><div class="sub">${esc(o.ptype)} · ${fmt(o.area)} ${o.areaUnit === 'm2' ? 'm²' : 'sq ft'}</div></td>
     <td>${esc(o.client.name)}<div class="sub">${esc(o.channel)}${o.partner ? ' · ' + esc(o.partner) : ''}</div></td>
-    <td>${o.stage}/${o.stages} · ${esc(o.stageName)}<div class="sub">${o.kind === 'handover' ? 'Handover' : 'Inspection only'}</div></td>
+    <td>${o.stage}/${o.stages} · ${esc(o.stageName)}</td>
     <td>${o.missing.length ? `<span class="chip red">${o.missing.length} missing</span>` : '<span class="chip">Complete</span>'}</td>
     <td class="${o.nextFollowup && o.nextFollowup < todayISO() ? 'amb' : ''}">${dfmt(o.nextFollowup)}</td><td>${esc(o.owner || '—')}</td>
     ${price ? `<td class="num">${esc(o.package)} · ${fmt(o.price)}<div class="sub">${o.paid ? 'paid' : 'not paid'}</div></td>` : ''}</tr>`).join('') : `<tr><td colspan="7" class="empty">No objects yet.</td></tr>`}
