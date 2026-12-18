@@ -283,11 +283,15 @@ async function objectView(id) {
   const boss = ME.role !== 'inspector', stages = CFG.stages[o.kind];
   const miss = o.missing.map((k) => k === 'date' ? 'Inspection date' : CFG.docs[k] || k);
   const docRow = (k) => {
-    const on = !!o.docs[k], f = o.files[k];
-    return `<div class="li"><span class="${on ? 'ok' : (o.missing.includes(k) ? 'no' : '')}">${on ? '✓' : (o.missing.includes(k) ? '✕' : '○')} ${esc(CFG.docs[k])}</span>
+    const na = (o.na || []).includes(k), on = !!o.docs[k], f = o.files[k];
+    const opt = (CFG.optional || []).includes(k), up = (CFG.uploadOnly || []).includes(k);
+    const naBox = opt ? `<label class="sub" style="display:flex;align-items:center;gap:6px;cursor:pointer"><input type="checkbox" ${na ? 'checked' : ''} onchange="naDoc('${o.id}','${k}',this.checked)">Not needed</label>` : '';
+    if (na) return `<div class="li"><span class="mu">— ${esc(CFG.docs[k])} · not needed for this project</span><span class="row" style="gap:8px">${naBox}</span></div>`;
+    const label = esc(CFG.docs[k]) + (up && !on ? ' <span class="sub">· upload required</span>' : '');
+    return `<div class="li"><span class="${on ? 'ok' : (o.missing.includes(k) ? 'no' : '')}">${on ? '✓' : (o.missing.includes(k) ? '✕' : '○')} ${label}</span>
       <span class="row" style="gap:8px">${f ? `<a href="#" onclick="openDoc('${o.id}','${k}');return false">${esc(f.name)}</a>` : ''}
       <label class="btn sm gh" style="display:flex;align-items:center">${f ? 'Replace' : 'Upload'}<input type="file" hidden onchange="upDoc('${o.id}','${k}',this)"></label>
-      <button class="btn sm" onclick="tickDoc('${o.id}','${k}',${!on})">${on ? 'Undo' : 'Mark done'}</button></span></div>`;
+      ${up ? (f ? `<button class="btn sm" onclick="tickDoc('${o.id}','${k}',false)">Remove</button>` : '') : `<button class="btn sm" onclick="tickDoc('${o.id}','${k}',${!on})">${on ? 'Undo' : 'Mark done'}</button>`}${naBox}</span></div>`;
   };
   const total = (g) => g.filter((k) => o.docs[k]).length;
   $('#main').innerHTML = `
@@ -365,6 +369,7 @@ async function objectView(id) {
 }
 window.openDoc = async (id, k) => { try { const r = await api(`/api/crm/objects/${id}/docs/${k}/file`); window.open(r.url, '_blank', 'noopener'); } catch (e) { toast(e.message); } };
 window.upDoc = async (id, k, inp) => { const f = inp.files[0]; if (!f) return; const fd = new FormData(); fd.append('file', f); toast('Uploading…'); try { await api(`/api/crm/objects/${id}/docs/${k}`, {method: 'POST', body: fd}); objectView(id); } catch (e) { toast(e.message); } };
+window.naDoc = async (id, k, v) => { try { await api(`/api/crm/objects/${id}/docs/${k}`, {method: 'POST', json: {na: v}}); objectView(id); } catch (e) { toast(e.message); } };
 window.tickDoc = async (id, k, v) => { try { await api(`/api/crm/objects/${id}/docs/${k}`, {method: 'POST', json: {done: v}}); objectView(id); } catch (e) { toast(e.message); } };
 window.doneTask = async (tid, v) => { try { await api('/api/crm/tasks/' + tid, {method: 'PATCH', json: {done: v}}); route(); } catch (e) { toast(e.message); } };
 

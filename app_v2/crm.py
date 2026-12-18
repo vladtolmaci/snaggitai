@@ -31,20 +31,22 @@ DOCS = {  # kind -> label
     "passport": "Passport", "eid": "Emirates ID", "oqood": "Oqood / title deed", "contact": "Email + phone",
     "payment": "Payment", "contract": "Signed contract", "report_primary": "Primary inspection report",
     "report_desnag": "Re-inspection report", "dewa": "DEWA", "chiller": "Chiller / AC", "service_charge": "Service charge",
-    "handover": "Handover appointment",
+    "handover": "Handover appointment", "poa": "Power of attorney",
     "details": "Client phone, e-mail, type and area",
 }
 GROUPS = {  # what the object card shows, in order
     "handover": [("Documents", ["passport", "eid", "oqood", "contact", "payment", "contract"]),
                  ("Reports", ["report_primary", "report_desnag"]),
-                 ("Handover prep", ["dewa", "chiller", "service_charge", "handover"])],
+                 ("Handover prep", ["dewa", "chiller", "service_charge", "poa", "handover"])],
     "inspection": [("Documents", ["contact", "payment", "contract"]), ("Reports", ["report_primary"])],
 }
 GATES = {  # to leave stage N you need these done (and "date" = inspection date set)
     "handover": {1: ["passport", "eid", "oqood", "contact", "payment", "contract"], 2: ["date"], 3: ["report_primary"],
-                 5: ["report_desnag"], 6: ["dewa", "chiller", "service_charge", "handover"]},
+                 5: ["report_desnag"], 6: ["dewa", "chiller", "service_charge", "poa", "handover"]},
     "inspection": {1: ["contact", "payment", "date"], 2: ["report_primary"]},
 }
+OPTIONAL = ["chiller", "poa"]  # can be marked "not needed for this project"
+UPLOAD_ONLY = ["poa"]  # counts as done only when the file is uploaded to the CRM
 CHANNELS = ["Agent / broker", "Repeat client / referral", "Instagram / TikTok", "Website", "Developer", "Other"]
 PTYPES = ["Studio", "1BR", "2BR", "2BR + maids", "3BR", "4BR+", "Townhouse", "Villa"]
 PACKAGES = ["Economy", "Care", "Care+"]
@@ -128,7 +130,7 @@ async def page():
 @router.get("/api/crm/config")
 async def config():
     bot = getattr(getattr(S.tg, "bot", None), "username", None)
-    return {"bot": bot, "gcal": gcal.enabled(), "stages": STAGES, "docs": DOCS, "groups": GROUPS, "channels": CHANNELS, "ptypes": PTYPES,
+    return {"bot": bot, "gcal": gcal.enabled(), "stages": STAGES, "docs": DOCS, "groups": GROUPS, "optional": OPTIONAL, "uploadOnly": UPLOAD_ONLY, "channels": CHANNELS, "ptypes": PTYPES,
             "packages": PACKAGES, "followupDays": FOLLOWUP_DAYS}
 
 
@@ -142,7 +144,9 @@ async def me(req: Request):
 OBJ_SQL = """
 select o.*, p.name partner, x.name owner_name, xi.name inspector_name,
        (select max(e.created_at) from app.crm_events e where e.object_id=o.id) last_event,
-       (select coalesce(json_object_agg(d.kind, d.done), '{}') from app.crm_docs d where d.object_id=o.id) docs
+       (select coalesce(json_object_agg(d.kind, d.na or case when d.kind = 'poa' then d.path is not null else d.done end), '{}')
+          from app.crm_docs d where d.object_id=o.id) docs,
+       (select coalesce(json_agg(d.kind), '[]') from app.crm_docs d where d.object_id=o.id and d.na) docs_na
 from app.crm_objects o
 left join app.crm_partners p on p.id=o.partner_id
 left join app.inspectors x on x.id=o.owner_id
@@ -183,7 +187,7 @@ def ser(o, u) -> dict:
         "inspectionDate": iso(o["inspection_date"]), "reinspectionDate": iso(o["reinspection_date"]),
         "inspectionTime": o["inspection_time"], "reinspectionTime": o["reinspection_time"], "nextFollowup": iso(o["next_followup"]),
         "inspector": o["inspector_name"], "inspectorId": o["inspector_id"].hex if o["inspector_id"] else None,
-        "docs": docs, "missing": missing({**o, "docs": docs}),
+        "docs": docs, "na": o["docs_na"] if isinstance(o["docs_na"], list) else json.loads(o["docs_na"] or "[]"), "missing": missing({**o, "docs": docs}),
         "created": iso(o["created_at"].astimezone(DUBAI).date()), "lastActivity": iso(last.astimezone(DUBAI).date()),
         "idleDays": (today() - last.astimezone(DUBAI).date()).days,
     }
@@ -407,8 +411,26 @@ async def set_doc(oid: uuid.UUID, kind: str, req: Request):
             raise HTTPException(502, f"Upload failed, try again ({r.status_code})")
         done = True
     else:
-        done = bool((await req.json()).get("done"))
+        b = await req.json()
+        if "na" in b:
+            if kind not in OPTIONAL:
+                raise HTTPException(400, "this item is required")
+            na = bool(b["na"])
+            async with S.pool.acquire() as c, c.transaction():
+                await c.execute("""insert into app.crm_docs (object_id, kind, na, updated_by) values ($1,$2,$3,$4)
+                                   on conflict (object_id, kind) do update set na=excluded.na, updated_by=excluded.updated_by, updated_at=now()""",
+                                oid, kind, na, u["id"])
+                await log_event(c, oid, "doc", f"{DOCS[kind]}: " + ("not needed for this project" if na else "needed"), u["id"])
+            return {"ok": True}
+        done = bool(b.get("done"))
+        if kind in UPLOAD_ONLY and done:
+            raise HTTPException(400, f"{DOCS[kind]}: upload the file to the CRM")
     async with S.pool.acquire() as c, c.transaction():
+        if kind in UPLOAD_ONLY and not path and not done:
+            await c.execute("update app.crm_docs set done=false, path=null, filename=null, updated_by=$3, updated_at=now() where object_id=$1 and kind=$2",
+                            oid, kind, u["id"])
+            await log_event(c, oid, "doc", f"{DOCS[kind]}: file removed", u["id"])
+            return {"ok": True}
         if path:
             await c.execute("""insert into app.crm_docs (object_id, kind, done, path, filename, updated_by) values ($1,$2,true,$3,$4,$5)
                                on conflict (object_id, kind) do update set done=true, path=excluded.path, filename=excluded.filename,
