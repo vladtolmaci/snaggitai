@@ -85,7 +85,7 @@ tbody tr.click{cursor:pointer}tbody tr.click:hover{background:#FAFBFA}
 </head>
 <body>
 <div class="top"><div class="logo">snaggit <span>CRM</span></div><div class="sp"></div>
-<input id="q" placeholder="Search object, unit, client" aria-label="Search"><div class="av" id="av">··</div></div>
+<input id="q" placeholder="Search project, unit, client" aria-label="Search"><div class="av" id="av">··</div></div>
 <div class="wrap"><nav id="nav"></nav><main id="main"><div class="empty">Loading…</div></main></div>
 
 <script>
@@ -126,7 +126,7 @@ function showLogin(msg) {
 }
 window.onTgAuth = (user) => { LOGIN = JSON.stringify(user); localStorage.setItem('crmLogin', LOGIN); boot(); };
 
-const NAV = [['dashboard', 'Dashboard'], ['objects', 'Objects'], ['calendar', 'Calendar'], ['tasks', 'Tasks']];
+const NAV = [['dashboard', 'Dashboard'], ['objects', 'Projects'], ['calendar', 'Calendar'], ['tasks', 'Tasks']];
 const OWN = [['metrics', 'Metrics & partners'], ['users', 'Users & roles']];
 function drawNav(badge) {
   const a = (v, t, b) => `<a href="#${v}" class="${state.view === v || (v === 'objects' && state.view === 'object') ? 'on' : ''}">${t}${b ? `<span class="badge">${b}</span>` : ''}</a>`;
@@ -156,19 +156,19 @@ async function dashboard() {
   <div class="row"><div><div class="sub">${new Date().toLocaleDateString('en-GB', {weekday: 'long', day: 'numeric', month: 'long'})}</div><h1>Operations overview</h1></div><div class="sp"></div>
     ${ME.role !== 'inspector' ? `<button class="btn" onclick="go('new','inspection')">Inspection only</button><button class="btn pri" onclick="go('new','handover')">+ New handover</button>` : ''}</div>
   <div class="kpis">
-    <div class="card kpi"><div class="k">Objects in work</div><div class="v">${d.counts.active}</div><div class="d">${d.counts.handover} handovers · ${d.counts.inspection} inspections</div></div>
-    <div class="card kpi"><div class="k">Missing documents</div><div class="v ${d.counts.missing ? 'red' : ''}">${d.counts.missing}</div><div class="d">objects blocked at a stage</div></div>
+    <div class="card kpi"><div class="k">Projects in work</div><div class="v">${d.counts.active}</div><div class="d">${d.counts.handover} handovers · ${d.counts.inspection} inspections</div></div>
+    <div class="card kpi"><div class="k">Missing documents</div><div class="v ${d.counts.missing ? 'red' : ''}">${d.counts.missing}</div><div class="d">projects blocked at a stage</div></div>
     <div class="card kpi"><div class="k">Follow-ups overdue</div><div class="v ${d.counts.overdue ? 'amb' : ''}">${d.counts.overdue}</div><div class="d">developer not chased in ${CFG.followupDays}+ days</div></div>
-    <div class="card kpi"><div class="k">Closed this month</div><div class="v grn">${d.counts.closedMonth}</div><div class="d">objects</div></div>
+    <div class="card kpi"><div class="k">Closed this month</div><div class="v grn">${d.counts.closedMonth}</div><div class="d">projects</div></div>
   </div>
-  <section class="card"><div class="row" style="margin-bottom:12px"><h2>Handover pipeline</h2><div class="sp"></div><a href="#objects">Open list</a></div>
+  <section class="card"><div class="row" style="margin-bottom:12px"><h2>Handover pipeline</h2><div class="sp"></div><a href="#objects">Open board</a></div>
     <div class="pipe" style="grid-template-columns:repeat(${st.length},minmax(0,1fr))">${st.map((n, i) => `<div class="${i === 3 && hp[i] ? 'hot' : ''}" onclick="state.pipe='handover';state.objMode='board';go('objects')"><span class="mu">${i + 1} · ${esc(n)}</span><b>${hp[i]}</b></div>`).join('')}</div>
     <div class="row" style="margin:14px 0 8px"><h2 style="font-size:14px">Inspection only</h2></div>
     <div class="pipe" style="grid-template-columns:repeat(${CFG.stages.inspection.length},minmax(0,1fr))">${CFG.stages.inspection.map((n, i) => `<div onclick="state.pipe='inspection';state.objMode='board';go('objects')"><span class="mu">${i + 1} · ${esc(n)}</span><b>${ip[i]}</b></div>`).join('')}</div>
   </section>
   <div class="cols">
     <section style="flex:2 1 560px"><div class="row" style="margin-bottom:10px"><h2>Needs attention</h2></div>
-      <div class="tw"><table><thead><tr><th>Object</th><th>Stage</th><th>Problem</th><th>Owner</th></tr></thead><tbody>
+      <div class="tw"><table><thead><tr><th>Project</th><th>Stage</th><th>Problem</th><th>Owner</th></tr></thead><tbody>
       ${d.attention.length ? d.attention.map((a) => `<tr class="click" onclick="go('object','${a.id}')"><td><b style="font-weight:500">${esc(a.obj)}</b></td><td>${esc(a.stage)}</td><td class="${a.level === 3 ? 'red' : a.level === 2 ? 'amb' : ''}">${esc(a.problem)}</td><td>${esc(a.owner || '—')}</td></tr>`).join('') : '<tr><td colspan="4" class="empty">Nothing needs attention. 👌</td></tr>'}
       </tbody></table></div></section>
     <section class="card" style="flex:1 1 300px"><h2 style="margin-bottom:10px">Next 7 days</h2>
@@ -185,11 +185,11 @@ async function objects() {
   const q = (state.q || '').toLowerCase();
   const match = (o) => !q || [o.building, o.unit, o.client.name, o.client.phone, o.partner, o.developer].join(' ').toLowerCase().includes(q);
   const price = ME.role !== 'inspector', boss = ME.role !== 'inspector';
-  const head = `<div class="row"><h1>Objects</h1>
+  const head = `<div class="row"><h1>Projects</h1>
     <div class="seg">${[['board', 'Board'], ['list', 'List']].map(([k, n]) => `<button class="${k === mode ? 'on' : ''}" onclick="state.objMode='${k}';route()">${n}</button>`).join('')}</div>
     <div class="seg">${[['handover', 'Handover'], ['inspection', 'Inspection only']].map(([k, n]) => `<button class="${k === pipe ? 'on' : ''}" onclick="state.pipe='${k}';route()">${n}</button>`).join('')}</div>
     ${q ? `<span class="chip">“${esc(q)}” <a href="#" onclick="state.q='';$('#q').value='';route();return false">×</a></span>` : ''}
-    <div class="sp"></div>${boss ? `<button class="btn pri" onclick="go('new','${pipe}')">+ New object</button>` : ''}</div>`;
+    <div class="sp"></div>${boss ? `<button class="btn pri" onclick="go('new','${pipe}')">+ New project</button>` : ''}</div>`;
   const list = [...act.objects, ...cls.objects.slice(0, 60)].filter((o) => o.kind === pipe && match(o));
   if (mode === 'board') {
     const st = CFG.stages[pipe];
@@ -227,14 +227,14 @@ async function objects() {
     return;
   }
   $('#main').innerHTML = head + `
-  <div class="tw"><table><thead><tr><th>Object</th><th>Client</th><th>Stage</th><th>Documents</th><th>Next follow-up</th><th>Owner</th>${price ? '<th class="num">Package</th>' : ''}</tr></thead><tbody>
+  <div class="tw"><table><thead><tr><th>Project</th><th>Client</th><th>Stage</th><th>Documents</th><th>Next follow-up</th><th>Owner</th>${price ? '<th class="num">Package</th>' : ''}</tr></thead><tbody>
   ${list.length ? list.map((o) => `<tr class="click" onclick="go('object','${o.id}')">
     <td><b style="font-weight:500">${esc(o.building)} · ${esc(o.unit)}</b><div class="sub">${esc(o.ptype)} · ${fmt(o.area)} ${o.areaUnit === 'm2' ? 'm²' : 'sq ft'}</div></td>
     <td>${esc(o.client.name)}<div class="sub">${esc(o.channel)}${o.partner ? ' · ' + esc(o.partner) : ''}</div></td>
     <td>${o.stage}/${o.stages} · ${esc(o.stageName)}</td>
     <td>${o.missing.length ? `<span class="chip red">${o.missing.length} missing</span>` : '<span class="chip">Complete</span>'}</td>
     <td class="${o.nextFollowup && o.nextFollowup < todayISO() ? 'amb' : ''}">${dfmt(o.nextFollowup)}</td><td>${esc(o.owner || '—')}</td>
-    ${price ? `<td class="num">${esc(o.package)} · ${fmt(o.price)}<div class="sub">${o.paid ? 'paid' : 'not paid'}</div></td>` : ''}</tr>`).join('') : `<tr><td colspan="7" class="empty">No objects yet.</td></tr>`}
+    ${price ? `<td class="num">${esc(o.package)} · ${fmt(o.price)}<div class="sub">${o.paid ? 'paid' : 'not paid'}</div></td>` : ''}</tr>`).join('') : `<tr><td colspan="7" class="empty">No projects yet.</td></tr>`}
   </tbody></table></div>`;
 }
 
@@ -244,7 +244,7 @@ async function newObject(kind) {
   kind = kind === 'inspection' ? 'inspection' : 'handover';
   const opt = (a, sel) => a.map((x) => `<option ${x === sel ? 'selected' : ''}>${esc(x)}</option>`).join('');
   $('#main').innerHTML = `
-  <div class="row"><div><a href="#objects">← Objects</a><h1 style="margin-top:6px">New object</h1><div class="sub">Fields marked * are required.</div></div></div>
+  <div class="row"><div><a href="#objects">← Projects</a><h1 style="margin-top:6px">New project</h1><div class="sub">Fields marked * are required.</div></div></div>
   <form id="nf" style="display:flex;flex-direction:column;gap:16px;max-width:880px">
     <div class="seg">${['handover', 'inspection'].map((k) => `<button type="button" class="${k === kind ? 'on' : ''}" onclick="go('new','${k}')">${k === 'handover' ? 'Handover' : 'Inspection only'}</button>`).join('')}</div>
     <section class="card"><h2 style="margin-bottom:14px">Client *</h2><div class="grid2">
@@ -265,7 +265,7 @@ async function newObject(kind) {
     <section class="card"><h2 style="margin-bottom:14px">Source *</h2><div class="grid2">
       <label class="f">Channel *<select name="channel">${opt(CFG.channels)}</select></label>
       <label class="f">Partner<input name="partner" list="pl" placeholder="Agent, agency, client…"><datalist id="pl">${partners.partners.map((p) => `<option value="${esc(p)}">`).join('')}</datalist></label></div></section>
-    <div class="row"><div class="sp"></div><a class="btn" href="#objects" style="display:flex;align-items:center">Cancel</a><button class="btn pri" type="submit">Create object</button></div>
+    <div class="row"><div class="sp"></div><a class="btn" href="#objects" style="display:flex;align-items:center">Cancel</a><button class="btn pri" type="submit">Create project</button></div>
   </form>`;
   $('#nf').onsubmit = async (e) => {
     e.preventDefault(); const f = Object.fromEntries(new FormData(e.target)); const b = e.submitter; b.disabled = true;
@@ -291,7 +291,7 @@ async function objectView(id) {
   };
   const total = (g) => g.filter((k) => o.docs[k]).length;
   $('#main').innerHTML = `
-  <div class="row"><div style="flex:1;min-width:260px"><a href="#objects">← Objects</a>
+  <div class="row"><div style="flex:1;min-width:260px"><a href="#objects">← Projects</a>
     <div class="sub" style="margin-top:6px">${o.kind === 'handover' ? 'Handover' : 'Inspection only'} · ${esc(o.ptype)} · ${esc(o.developer || 'developer —')}</div>
     <h1>${esc(o.building)} · ${esc(o.unit)}</h1>
     <div class="row" style="gap:8px;margin-top:8px"><span class="chip">Source: ${esc(o.channel)}</span>${o.partner ? `<span class="chip">Partner: ${esc(o.partner)}</span>` : ''}<span class="chip gray">Owner: ${esc(o.owner || '—')}</span></div></div>
@@ -333,7 +333,7 @@ async function objectView(id) {
   window.stage = async (dir) => { try { await api(`/api/crm/objects/${id}/stage`, {method: 'POST', json: {dir}}); reload(); } catch (e) { toast(e.message); } };
   $('#fu').onsubmit = async (e) => { e.preventDefault(); const f = Object.fromEntries(new FormData(e.target)); if (!f.body.trim()) return; try { await api(`/api/crm/objects/${id}/events`, {method: 'POST', json: {kind: 'followup', ...f}}); reload(); } catch (err) { toast(err.message); } };
   $('#cm').onsubmit = async (e) => { e.preventDefault(); const f = Object.fromEntries(new FormData(e.target)); if (!f.body.trim()) return; try { await api(`/api/crm/objects/${id}/events`, {method: 'POST', json: {kind: 'comment', body: f.body}}); reload(); } catch (err) { toast(err.message); } };
-  window.editObj = () => modal(`<h2 style="margin-bottom:14px">Edit object</h2><form id="ef" class="grid2">
+  window.editObj = () => modal(`<h2 style="margin-bottom:14px">Edit project</h2><form id="ef" class="grid2">
     ${[['client_name', 'Client name', o.client.name], ['client_phone', 'Phone', o.client.phone], ['client_email', 'Email', o.client.email], ['building', 'Building', o.building], ['unit', 'Unit', o.unit], ['developer', 'Developer', o.developer], ['area', 'Area', o.area], ['price', 'Package price, AED', o.price], ['partner', 'Partner', o.partner || '']].map(([n, l, v]) => `<label class="f">${l}<input name="${n}" value="${esc(v)}"></label>`).join('')}
     <label class="f">Type<select name="ptype">${CFG.ptypes.map((x) => `<option ${x === o.ptype ? 'selected' : ''}>${x}</option>`).join('')}</select></label>
     <label class="f">Package<select name="package">${CFG.packages.map((x) => `<option ${x === o.package ? 'selected' : ''}>${x}</option>`).join('')}</select></label>
@@ -364,7 +364,7 @@ async function tasks() {
   const d = await api('/api/crm/tasks?mine=' + (mine ? 1 : 0));
   const t = todayISO();
   $('#main').innerHTML = `<div class="row"><h1>Tasks</h1>${ME.role !== 'inspector' ? `<div class="seg"><button class="${mine ? 'on' : ''}" onclick="state.mineOnly=true;route()">Mine</button><button class="${!mine ? 'on' : ''}" onclick="state.mineOnly=false;route()">Everyone</button></div>` : ''}<div class="sp"></div><button class="btn pri" onclick="taskForm(null)">+ New task</button></div>
-  <div class="tw"><table><thead><tr><th style="width:40px"></th><th>Task</th><th>Object</th><th>Due</th><th>Assignee</th></tr></thead><tbody>
+  <div class="tw"><table><thead><tr><th style="width:40px"></th><th>Task</th><th>Project</th><th>Due</th><th>Assignee</th></tr></thead><tbody>
   ${d.tasks.length ? d.tasks.map((x) => `<tr><td><input type="checkbox" onchange="doneTask('${x.id}',this.checked)" aria-label="Done"></td><td>${esc(x.title)}</td><td>${x.objectId ? `<a href="#object/${x.objectId}">${esc(x.object)}</a>` : '—'}</td><td class="${x.due < t ? 'red' : x.due === t ? 'amb' : ''}">${dfmt(x.due)}</td><td>${esc(x.assignee || '—')}</td></tr>`).join('') : '<tr><td colspan="5" class="empty">No open tasks.</td></tr>'}
   </tbody></table></div>`;
 }
@@ -397,7 +397,7 @@ async function metrics() {
   <div class="row"><div><div class="sub">Visible only to you</div><h1>Metrics &amp; partners</h1></div><div class="sp"></div>
     <select id="em" class="btn">${months.map((x) => `<option value="${x}">${mfmt(x)}</option>`).join('')}</select><button class="btn gh" id="exp">Export month (.zip)</button></div>
   <div class="kpis">
-    <div class="card kpi"><div class="k">Deals · ${mfmt(cur)}</div><div class="v">${tm.deals}</div><div class="d">objects created this month</div></div>
+    <div class="card kpi"><div class="k">Deals · ${mfmt(cur)}</div><div class="v">${tm.deals}</div><div class="d">projects created this month</div></div>
     <div class="card kpi"><div class="k">Package value · ${mfmt(cur)}</div><div class="v">${fmt(tm.revenue)}</div><div class="d">AED · ${fmt(tm.paid)} paid</div></div>
     <div class="card kpi"><div class="k">Average package</div><div class="v">${tm.deals ? fmt(tm.revenue / tm.deals) : '—'}</div><div class="d">AED this month</div></div>
     <div class="card kpi"><div class="k">Active partners</div><div class="v">${m.partners.filter((p) => p.last && (Date.now() - Date.parse(p.last)) / 864e5 <= 60).length}</div><div class="d">a deal in the last 60 days</div></div>
@@ -424,7 +424,7 @@ async function users() {
   if (ME.role !== 'owner') { $('#main').innerHTML = '<div class="card">Owner only.</div>'; return; }
   const d = await api('/api/crm/users');
   $('#main').innerHTML = `<div class="row"><h1>Users &amp; roles</h1></div>
-  <div class="sub">People appear here after they open Snaggit AI or sign in to the CRM with Telegram. Admins see all objects but no metrics; inspectors see only their objects and tasks, without prices.</div>
+  <div class="sub">People appear here after they open Snaggit AI or sign in to the CRM with Telegram. Admins see all projects but no metrics; inspectors see only their projects and tasks, without prices.</div>
   <div class="tw"><table><thead><tr><th>Name</th><th>Role</th><th>Access</th></tr></thead><tbody>
   ${d.users.map((u) => `<tr><td>${esc(u.name)}</td><td>${u.role === 'owner' ? 'Owner' : `<select class="btn sm" onchange="setUser('${u.id}',{role:this.value})"><option value="admin" ${u.role === 'admin' ? 'selected' : ''}>Admin</option><option value="inspector" ${u.role === 'inspector' ? 'selected' : ''}>Inspector</option></select>`}</td>
     <td>${u.role === 'owner' ? '✓' : `<button class="btn sm ${u.approved ? '' : 'pri'}" onclick="setUser('${u.id}',{approved:${!u.approved}})">${u.approved ? 'Revoke' : 'Approve'}</button>`}</td></tr>`).join('')}</tbody></table></div>`;

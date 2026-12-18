@@ -231,7 +231,7 @@ async def create_object(req: Request):
                                clean(pr.get("developer"), 120), pkg, price, f["channel"], pid,
                                uuid.UUID(b["ownerId"]) if b.get("ownerId") else u["id"], u["id"])
         await c.execute("insert into app.crm_docs (object_id, kind, done, updated_by) values ($1,'contact',true,$2)", oid, u["id"])
-        await log_event(c, oid, "system", "Object created", u["id"])
+        await log_event(c, oid, "system", "Project created", u["id"])
     return {"id": oid.hex}
 
 
@@ -611,7 +611,7 @@ async def cmd_crm(update, ctx):
     if not crm_link():
         return
     kb = InlineKeyboardMarkup([[InlineKeyboardButton("Open Snaggit CRM", web_app=WebAppInfo(url=crm_link()))]])
-    await update.message.reply_text("Snaggit CRM — objects, documents, tasks.\nOn a computer you can also open " + crm_link(), reply_markup=kb)
+    await update.message.reply_text("Snaggit CRM — projects, documents, tasks.\nOn a computer you can also open " + crm_link(), reply_markup=kb)
 
 
 def crm_link():
