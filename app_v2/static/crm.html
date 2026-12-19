@@ -71,6 +71,11 @@ tbody tr.click{cursor:pointer}tbody tr.click:hover{background:#FAFBFA}
 .login{max-width:420px;margin:12vh auto;text-align:center;display:flex;flex-direction:column;gap:14px;align-items:center}
 .board{display:flex;gap:12px;overflow-x:auto;padding-bottom:12px;align-items:flex-start;min-height:60vh}
 .colm{flex:1 0 220px;max-width:300px;background:#EAEFEC;border-radius:14px;padding:10px;display:flex;flex-direction:column;gap:8px;max-height:calc(100vh - 190px);transition:background .15s}
+.colm.closed{background:#F2F3F2;flex:0 0 220px}.colm.closed .colh{border-bottom-color:#C9CEC9}.colm.closed .colh b{color:var(--mu)}
+.colm.closed.shut{flex:0 0 150px}
+.ocard.done{background:#FAFAFA;border-style:dashed;opacity:.6;box-shadow:none;padding:8px 10px}
+.ocard.done:hover{opacity:1}.ocard.done .t{font-weight:500;font-size:13px;color:var(--mu)}
+.chip.done{background:#E3EFE7;color:#2E6B45}
 .colm.drop{background:var(--gl);box-shadow:inset 0 0 0 2px var(--g)}
 .colh{display:flex;justify-content:space-between;align-items:baseline;padding:2px 4px 6px;border-bottom:3px solid var(--g);margin-bottom:2px}
 .colh b{font-size:13px}.colh span{font-size:12px;color:var(--mu)}
@@ -194,7 +199,11 @@ async function objects() {
   const list = [...act.objects, ...cls.objects.slice(0, 60)].filter((o) => o.kind === pipe && match(o));
   if (mode === 'board') {
     const st = CFG.stages[pipe];
-    const card = (o) => `<div class="ocard" draggable="${boss}" data-id="${o.id}" data-stage="${o.stage}">
+    const last = st.length;
+    const doneCard = (o) => `<div class="ocard done" draggable="${boss}" data-id="${o.id}" data-stage="${o.stage}">
+      <div class="t">${esc(o.building)} · ${esc(o.unit)}</div><div class="mu">${esc(o.client.name)}</div>
+      <div class="m"><span class="chip done">✓ Completed</span></div></div>`;
+    const card = (o) => o.status === 'closed' ? doneCard(o) : `<div class="ocard" draggable="${boss}" data-id="${o.id}" data-stage="${o.stage}">
       <div class="t">${esc(o.building)} · ${esc(o.unit)}</div><div class="mu">${esc(o.client.name)}</div>
       <div class="mu">${o.ptype ? esc(o.ptype) + ' · ' : ''}${areaTxt(o)}${price ? ` · <b style="color:var(--tx);font-weight:500">${fmt(o.price)} AED</b>` : ''}</div>
       <div class="m">${o.missing.length && o.status !== 'closed' ? `<span class="chip red">${o.missing.length} missing</span>` : ''}
@@ -206,6 +215,12 @@ async function objects() {
     $('#main').innerHTML = head + `<div class="board">${st.map((n, i) => {
       const cs = list.filter((o) => o.stage === i + 1);
       const sum = cs.reduce((a, o) => a + (o.price || 0), 0);
+      if (i + 1 === last) {  // finished projects: greyed, folded by default so they don't distract
+        const open = !!state.showClosed;
+        return `<div class="colm closed ${open ? '' : 'shut'}" data-col="${i + 1}"><div class="colh"><b>✓ ${esc(n)}</b><span>${cs.length}</span></div>
+          <button class="btn sm gh" onclick="state.showClosed=${!open};route()">${open ? 'Hide' : 'Show'}</button>
+          ${open ? `<div class="cards">${cs.map(card).join('') || '<div class="sub" style="padding:8px 4px">—</div>'}</div>` : `<div class="sub" style="padding:4px">${cs.length} finished project${cs.length === 1 ? '' : 's'} — drop a card here to close it</div>`}</div>`;
+      }
       return `<div class="colm" data-col="${i + 1}"><div class="colh"><b>${esc(n)}</b><span>${cs.length}${price && sum ? ' · ' + fmt(sum) : ''}</span></div>
         <div class="cards">${cs.map(card).join('') || '<div class="sub" style="padding:8px 4px">—</div>'}</div></div>`;
     }).join('')}</div>`;
