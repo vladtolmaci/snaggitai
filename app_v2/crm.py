@@ -8,7 +8,7 @@ Roles: owner   = Telegram ids in OWNER_IDS (falls back to MANAGER_IDS) — every
        admin   = app.inspectors.role 'manager' — all objects, stages, documents, tasks
        inspector = only objects they own or have tasks on; no prices
 """
-import asyncio, httpx, hashlib, hmac, io, json, os, re, time, urllib.parse, uuid, zipfile
+import asyncio, asyncpg, httpx, hashlib, hmac, io, json, os, re, time, urllib.parse, uuid, zipfile
 from datetime import date, datetime, timedelta, timezone
 
 from fastapi import APIRouter, Request, HTTPException, UploadFile, File
@@ -88,7 +88,21 @@ async def who(req: Request) -> dict:
     if not row["approved"]:
         raise HTTPException(403, "Access pending: ask the owner to approve you.")
     row["crm"] = "owner" if int(row["telegram_id"]) in OWNERS else ("admin" if row["role"] == "manager" else "inspector")
+    if row["crm"] != "owner":
+        p = await S.pool.fetchrow("select id, kind, name from app.crm_partners where user_id=$1", row["id"])
+        if p:  # a partner's login: read-only, and only their own deals
+            row.update(crm="partner", partner_id=p["id"], partner_kind=p["kind"], partner_name=p["name"])
+            ok = PARTNER_PATHS["community" if p["kind"] == "community" else "broker"]
+            if req.method != "GET" or not any(re.fullmatch(x, req.url.path) for x in ok):
+                raise HTTPException(403, "not allowed")
     return row
+
+
+PARTNER_PATHS = {  # what a partner login may open (GET only)
+    "community": [r"/api/crm/me", r"/api/crm/partner/summary"],
+    "broker": [r"/api/crm/me", r"/api/crm/partner/summary", r"/api/crm/objects", r"/api/crm/objects/[0-9a-fA-F-]{32,36}",
+               r"/api/crm/objects/[0-9a-fA-F-]{32,36}/docs/\w+/file", r"/api/crm/tasks"],
+}
 
 
 def need(u, *roles):
@@ -109,6 +123,10 @@ def iso(d):
 
 
 async def can_see(u, oid, c=None):
+    if u["crm"] == "partner":
+        if not await (c or S.pool).fetchval("select 1 from app.crm_objects where id=$1 and partner_id=$2", oid, u["partner_id"]):
+            raise HTTPException(404, "object not found")
+        return
     if u["crm"] != "inspector":
         return
     ok = await (c or S.pool).fetchval("""select 1 from app.crm_objects o where o.id=$1 and (o.owner_id=$2 or o.inspector_id=$2
@@ -139,7 +157,10 @@ async def config():
 @router.get("/api/crm/me")
 async def me(req: Request):
     u = await who(req)
-    return {"id": u["id"].hex, "name": u["name"], "role": u["crm"]}
+    r = {"id": u["id"].hex, "name": u["name"], "role": u["crm"]}
+    if u["crm"] == "partner":
+        r["partner"] = {"name": u["partner_name"], "kind": "community" if u["partner_kind"] == "community" else "broker"}
+    return r
 
 
 # ─────────────────────────────── objects ───────────────────────────────
@@ -148,7 +169,10 @@ select o.*, p.name partner, x.name owner_name, xi.name inspector_name,
        (select max(e.created_at) from app.crm_events e where e.object_id=o.id) last_event,
        (select coalesce(json_object_agg(d.kind, d.na or d.path is not null), '{}')
           from app.crm_docs d where d.object_id=o.id) docs,
-       (select coalesce(json_agg(d.kind), '[]') from app.crm_docs d where d.object_id=o.id and d.na) docs_na
+       (select coalesce(json_agg(d.kind), '[]') from app.crm_docs d where d.object_id=o.id and d.na) docs_na,
+       (select coalesce(json_agg(json_build_object('level', m.level, 'partnerId', m.partner_id, 'partner', mp.name, 'pct', m.pct,
+                                                   'amount', m.amount, 'paidOut', m.paid_out_at is not null) order by m.level), '[]')
+          from app.crm_commissions m join app.crm_partners mp on mp.id=m.partner_id where m.object_id=o.id) comms
 from app.crm_objects o
 left join app.crm_partners p on p.id=o.partner_id
 left join app.inspectors x on x.id=o.owner_id
@@ -226,6 +250,18 @@ def ser(o, u) -> dict:
     }
     if u["crm"] != "inspector":
         r["price"] = float(o["package_price"]); r["paid"] = o["paid"]
+        comms = o["comms"] if isinstance(o["comms"], list) else json.loads(o["comms"] or "[]")
+        net, vat = split_vat(o["package_price"])
+        if u["crm"] == "partner":  # a broker sees their own commission only
+            comms = [m for m in comms if m["partnerId"] == str(u["partner_id"])]
+            r["finance"] = {"price": float(o["package_price"]), "net": net, "vat": vat,
+                            "commission": sum(float(m["amount"]) for m in comms), "status": comm_status(o["paid"], comms)}
+            r["client"] = {"name": o["client_name"], "phone": o["client_phone"], "email": o["client_email"], "lang": o["client_lang"]}
+        else:
+            total = sum(float(m["amount"]) for m in comms)
+            r["finance"] = {"price": float(o["package_price"]), "vat": vat, "net": net, "commissions": [
+                {"level": m["level"], "partner": m["partner"], "pct": float(m["pct"]), "amount": float(m["amount"]), "paidOut": m["paidOut"],
+                 "status": comm_status(o["paid"], [m])} for m in comms], "profit": round(net - total, 2)}
     return r
 
 
@@ -236,6 +272,8 @@ async def list_objects(req: Request, status: str = "active"):
     if u["crm"] == "inspector":
         args.append(u["id"])
         where.append(f"(o.owner_id=${len(args)} or o.inspector_id=${len(args)} or exists (select 1 from app.crm_tasks t where t.object_id=o.id and t.assignee_id=${len(args)}))")
+    if u["crm"] == "partner":
+        args.append(u["partner_id"]); where.append(f"o.partner_id=${len(args)}")
     rows = await S.pool.fetch(OBJ_SQL + " where " + " and ".join(where) + " order by o.updated_at desc limit 2000", *args)
     return {"objects": [ser(r, u) for r in rows]}
 
@@ -282,6 +320,7 @@ async def create_object(req: Request):
                                uuid.UUID(b["ownerId"]) if b.get("ownerId") else u["id"], u["id"])
         await c.execute("insert into app.crm_docs (object_id, kind, done, updated_by) values ($1,'contact',true,$2)", oid, u["id"])
         await log_event(c, oid, "system", "Project created", u["id"])
+        await recalc(oid, c)
     gcal.push(oid)
     return {"id": oid.hex}
 
@@ -298,6 +337,8 @@ async def get_object(oid: uuid.UUID, req: Request):
     ev = await S.pool.fetch("""select e.*, x.name from app.crm_events e left join app.inspectors x on x.id=e.created_by
                                where e.object_id=$1 order by e.created_at desc limit 200""", oid)
     o["events"] = [{"kind": e["kind"], "channel": e["channel"], "body": e["body"], "by": e["name"], "at": ms_(e["created_at"])} for e in ev]
+    if u["crm"] == "partner":  # other partners' money is not theirs to see
+        o["events"] = [e for e in o["events"] if not (e["body"] or "").startswith("Commission ") or u["partner_name"] in e["body"]]
     tk = await S.pool.fetch("""select t.*, x.name from app.crm_tasks t left join app.inspectors x on x.id=t.assignee_id
                                where t.object_id=$1 order by t.done_at nulls first, t.due""", oid)
     o["tasks"] = [task_ser(t) for t in tk]
@@ -379,6 +420,8 @@ async def patch_object(oid: uuid.UUID, req: Request):
         n = await c.execute(f"update app.crm_objects set {', '.join(sets)}, updated_at=now() where id=${len(args)}", *args)
         if n.endswith(" 0"):
             raise HTTPException(404, "object not found")
+        if "price" in b or "partner" in b:
+            await recalc(oid, c)
         if "inspectionDate" in b:
             await c.execute("""insert into app.crm_docs (object_id, kind, done, updated_by) values ($1,'inspection_date',$2,$3)
                                on conflict (object_id, kind) do update set done=excluded.done, updated_at=now()""", oid, bool(b["inspectionDate"]), u["id"])
@@ -580,6 +623,11 @@ def task_ser(t):
 @router.get("/api/crm/tasks")
 async def tasks(req: Request, mine: int = 0):
     u = await who(req)
+    if u["crm"] == "partner":
+        rows = await S.pool.fetch("""select t.*, x.name, o.building, o.unit from app.crm_tasks t
+                                     left join app.inspectors x on x.id=t.assignee_id join app.crm_objects o on o.id=t.object_id
+                                     where t.done_at is null and o.partner_id=$1 order by t.due limit 500""", u["partner_id"])
+        return {"tasks": [{**task_ser(t), "object": f"{t['building']} · {t['unit']}"} for t in rows]}
     only_me = mine or u["crm"] == "inspector"
     rows = await S.pool.fetch(f"""select t.*, x.name, o.building, o.unit from app.crm_tasks t
                                  left join app.inspectors x on x.id=t.assignee_id left join app.crm_objects o on o.id=t.object_id
@@ -873,8 +921,9 @@ async def metrics(req: Request):
     u = await who(req); need(u, "owner")
     months = await S.pool.fetch("""select to_char(created_at at time zone 'Asia/Dubai', 'YYYY-MM') m, count(*) deals,
                                    sum(package_price) revenue, sum(package_price) filter (where paid) paid,
-                                   count(*) filter (where kind='handover') handovers, count(*) filter (where kind='inspection') inspections
-                                   from app.crm_objects where status<>'cancelled' group by 1 order by 1""")
+                                   count(*) filter (where kind='handover') handovers, count(*) filter (where kind='inspection') inspections,
+                                   coalesce(sum((select sum(amount) from app.crm_commissions m where m.object_id=o.id)), 0) comm
+                                   from app.crm_objects o where status<>'cancelled' group by 1 order by 1""")
     ch = await S.pool.fetch("""select channel, count(*) deals, sum(package_price) revenue from app.crm_objects
                                where status<>'cancelled' group by 1 order by 2 desc""")
     pa = await S.pool.fetch("""select p.name, p.kind, count(o.*) deals, coalesce(sum(o.package_price),0) revenue,
@@ -884,8 +933,11 @@ async def metrics(req: Request):
                                group by p.id order by 4 desc, 3 desc""")
     pk = await S.pool.fetch("""select package, count(*) deals, sum(package_price) revenue from app.crm_objects
                                where status<>'cancelled' group by 1 order by 1""")
+    def fin(r):
+        net, vat = split_vat(r["revenue"])
+        return {"vat": vat, "net": net, "commissions": round(float(r["comm"]), 2), "profit": round(net - float(r["comm"]), 2)}
     return {"months": [{"month": r["m"], "deals": r["deals"], "revenue": float(r["revenue"] or 0), "paid": float(r["paid"] or 0),
-                        "handovers": r["handovers"], "inspections": r["inspections"]} for r in months],
+                        "handovers": r["handovers"], "inspections": r["inspections"], **fin(r)} for r in months],
             "channels": [{"channel": r["channel"], "deals": r["deals"], "revenue": float(r["revenue"] or 0)} for r in ch],
             "partners": [{"name": r["name"], "kind": r["kind"], "deals": r["deals"], "revenue": float(r["revenue"]),
                           "thisMonth": r["this_month"], "last": iso(r["last"].astimezone(DUBAI).date()) if r["last"] else None} for r in pa],
@@ -931,10 +983,12 @@ async def export(req: Request, month: str):
 @router.get("/api/crm/users")
 async def users(req: Request):
     u = await who(req)
-    rows = await S.pool.fetch("select id, telegram_id, name, role, approved from app.inspectors order by approved, name")
+    rows = await S.pool.fetch("""select x.id, x.telegram_id, x.name, x.role, x.approved, p.name partner from app.inspectors x
+                                 left join app.crm_partners p on p.user_id=x.id order by x.approved, x.name""")
     show_all = u["crm"] == "owner"
     return {"users": [{"id": r["id"].hex, "name": r["name"], "role": "owner" if r["telegram_id"] and int(r["telegram_id"]) in OWNERS
-                       else ("admin" if r["role"] == "manager" else "inspector"), "approved": r["approved"]}
+                       else ("partner" if r["partner"] else ("admin" if r["role"] == "manager" else "inspector")), "approved": r["approved"],
+                       "partner": r["partner"]}
                       for r in rows if show_all or r["approved"]]}
 
 
@@ -954,6 +1008,210 @@ async def patch_user(xid: uuid.UUID, req: Request):
 async def partners(req: Request):
     await who(req)
     return {"partners": [r["name"] for r in await S.pool.fetch("select name from app.crm_partners order by name")]}
+
+
+# ─────────────────────────────── money: VAT, partner commissions ───────────────────────────────
+VAT = 0.05  # prices are entered with VAT; commissions and profit are counted on the price without it
+
+
+def split_vat(price) -> tuple:
+    price = float(price or 0)
+    net = round(price / (1 + VAT), 2)
+    return net, round(price - net, 2)
+
+
+def comm_status(client_paid: bool, rows: list) -> str:
+    """pending: client hasn't paid yet · due: we owe it · paid: paid out · none."""
+    if not rows:
+        return "none"
+    if all(m.get("paidOut") or m.get("paid_out_at") for m in rows):
+        return "paid"
+    return "due" if client_paid else "pending"
+
+
+async def recalc(oid, c=None):
+    """Work out the deal's commissions from its partner (level 1) and the partner's club (level 2). Paid-out lines stay as they were."""
+    async def run(c):
+        o = await c.fetchrow("select package_price, partner_id from app.crm_objects where id=$1", oid)
+        if not o:
+            return
+        net, _ = split_vat(o["package_price"])
+        want = {}
+        p = await c.fetchrow("select id, kind, pct, parent_id from app.crm_partners where id=$1", o["partner_id"]) if o["partner_id"] else None
+        if p:
+            if float(p["pct"]) > 0:
+                want[1] = (p["id"], float(p["pct"]))
+            if p["parent_id"] and p["kind"] != "community":
+                q = await c.fetchrow("select id, pct from app.crm_partners where id=$1", p["parent_id"])
+                if q and float(q["pct"]) > 0:
+                    want[2] = (q["id"], float(q["pct"]))
+        have = {r["level"]: r for r in await c.fetch("select * from app.crm_commissions where object_id=$1", oid)}
+        for lvl in (1, 2):
+            if have.get(lvl) and have[lvl]["paid_out_at"]:
+                continue  # already paid out: never rewritten
+            if lvl in want:
+                pid, pct = want[lvl]
+                await c.execute("""insert into app.crm_commissions (object_id, level, partner_id, pct, base, amount) values ($1,$2,$3,$4,$5,$6)
+                                   on conflict (object_id, level) do update set partner_id=excluded.partner_id, pct=excluded.pct,
+                                   base=excluded.base, amount=excluded.amount""", oid, lvl, pid, pct, net, round(net * pct / 100, 2))
+            elif lvl in have:
+                await c.execute("delete from app.crm_commissions where object_id=$1 and level=$2", oid, lvl)
+    if c:
+        await run(c)
+    else:
+        async with S.pool.acquire() as c, c.transaction():
+            await run(c)
+
+
+async def recalc_partner(pid):
+    for r in await S.pool.fetch("""select o.id from app.crm_objects o join app.crm_partners p on p.id=o.partner_id
+                                   where o.status<>'cancelled' and (p.id=$1 or p.parent_id=$1)""", pid):
+        await recalc(r["id"])
+
+
+def _money(rows):
+    t = {"pending": 0.0, "due": 0.0, "paid": 0.0}
+    for r in rows:
+        st = "paid" if r["paid_out_at"] else ("due" if r["paid"] else "pending")
+        t[st] += float(r["amount"])
+    return {k: round(v, 2) for k, v in t.items()}
+
+
+@router.get("/api/crm/partners/full")
+async def partners_full(req: Request):
+    u = await who(req); need(u, "owner")
+    ps = await S.pool.fetch("""select p.*, x.name login_name, pp.name parent_name,
+                               (select count(*) from app.crm_objects o where o.partner_id=p.id and o.status<>'cancelled') deals
+                               from app.crm_partners p left join app.inspectors x on x.id=p.user_id
+                               left join app.crm_partners pp on pp.id=p.parent_id order by p.name""")
+    cm = await S.pool.fetch("""select m.partner_id, m.amount, m.paid_out_at, o.paid from app.crm_commissions m
+                               join app.crm_objects o on o.id=m.object_id where o.status<>'cancelled'""")
+    by = {}
+    for r in cm:
+        by.setdefault(r["partner_id"], []).append(r)
+    return {"partners": [{"id": p["id"].hex, "name": p["name"], "kind": p["kind"], "pct": float(p["pct"]),
+                          "parentId": p["parent_id"].hex if p["parent_id"] else None, "parent": p["parent_name"],
+                          "userId": p["user_id"].hex if p["user_id"] else None, "login": p["login_name"], "deals": p["deals"],
+                          "money": _money(by.get(p["id"], []))} for p in ps]}
+
+
+@router.post("/api/crm/partners")
+async def partner_add(req: Request):
+    u = await who(req); need(u, "owner")
+    b = await req.json()
+    async with S.pool.acquire() as c, c.transaction():
+        pid = await partner_id(c, b.get("name"))
+    if not pid:
+        raise HTTPException(400, "name is required")
+    return {"id": pid.hex}
+
+
+@router.patch("/api/crm/partners/{pid}")
+async def partner_edit(pid: uuid.UUID, req: Request):
+    u = await who(req); need(u, "owner")
+    b = await req.json()
+    sets, args = [], []
+    if "pct" in b:
+        try:
+            v = float(str(b["pct"]).replace(",", ".").replace("%", "") or 0)
+        except ValueError:
+            raise HTTPException(400, "commission must be a number")
+        if not 0 <= v <= 100:
+            raise HTTPException(400, "commission must be 0–100 %")
+        args.append(v); sets.append(f"pct=${len(args)}")
+    if "kind" in b:
+        args.append("community" if b["kind"] == "community" else "agent"); sets.append(f"kind=${len(args)}")
+    if "parentId" in b:
+        par = uuid.UUID(b["parentId"]) if b["parentId"] else None
+        if par == pid:
+            raise HTTPException(400, "a partner cannot be its own club")
+        args.append(par); sets.append(f"parent_id=${len(args)}")
+    if "userId" in b:
+        args.append(uuid.UUID(b["userId"]) if b["userId"] else None); sets.append(f"user_id=${len(args)}")
+    if "name" in b and clean(b["name"], 120):
+        args.append(clean(b["name"], 120)); sets.append(f"name=${len(args)}")
+    if not sets:
+        return {"ok": True}
+    args.append(pid)
+    try:
+        await S.pool.execute(f"update app.crm_partners set {', '.join(sets)} where id=${len(args)}", *args)
+    except asyncpg.UniqueViolationError:
+        raise HTTPException(409, "this login is already linked to another partner")
+    S._me_cache.clear()
+    await recalc_partner(pid)
+    return {"ok": True}
+
+
+@router.get("/api/crm/commissions")
+async def commissions(req: Request, partner: str = ""):
+    u = await who(req); need(u, "owner")
+    args, where = [], ""
+    if partner:
+        args.append(uuid.UUID(partner)); where = "and m.partner_id=$1"
+    rows = await S.pool.fetch(f"""select m.*, p.name partner, o.client_name, o.building, o.unit, o.package_price, o.paid, o.stage, o.kind okind,
+                                  o.created_at from app.crm_commissions m join app.crm_partners p on p.id=m.partner_id
+                                  join app.crm_objects o on o.id=m.object_id where o.status<>'cancelled' {where}
+                                  order by (m.paid_out_at is not null), o.created_at desc limit 2000""", *args)
+    return {"rows": [{"objectId": r["object_id"].hex, "level": r["level"], "partner": r["partner"], "partnerId": r["partner_id"].hex,
+                      "client": r["client_name"], "object": f"{r['building']} · {r['unit']}", "price": float(r["package_price"]),
+                      "net": float(r["base"]), "pct": float(r["pct"]), "amount": float(r["amount"]),
+                      "status": "paid" if r["paid_out_at"] else ("due" if r["paid"] else "pending"),
+                      "paidOut": iso(r["paid_out_at"].astimezone(DUBAI).date()) if r["paid_out_at"] else None,
+                      "created": iso(r["created_at"].astimezone(DUBAI).date())} for r in rows]}
+
+
+@router.post("/api/crm/commissions/{oid}/{level}")
+async def commission_paid(oid: uuid.UUID, level: int, req: Request):
+    u = await who(req); need(u, "owner")
+    paid = bool((await req.json()).get("paid"))
+    async with S.pool.acquire() as c, c.transaction():
+        r = await c.fetchrow("""update app.crm_commissions set paid_out_at=case when $3 then now() end, paid_out_by=case when $3 then $4::uuid end
+                                where object_id=$1 and level=$2 returning amount, partner_id""", oid, level, paid, u["id"])
+        if not r:
+            raise HTTPException(404, "no such commission")
+        name = await c.fetchval("select name from app.crm_partners where id=$1", r["partner_id"])
+        await log_event(c, oid, "system", f"Commission {name} {float(r['amount']):,.2f} AED " + ("paid out" if paid else "marked unpaid"), u["id"])
+    if not paid:
+        await recalc(oid)
+    return {"ok": True}
+
+
+@router.get("/api/crm/partner/summary")
+async def partner_summary(req: Request, partner: str = ""):
+    """A partner's own page: brokers see their deals and commissions; a club sees only money and lead counts."""
+    u = await who(req)
+    if u["crm"] == "partner":
+        pid, kind = u["partner_id"], ("community" if u["partner_kind"] == "community" else "broker")
+    else:
+        need(u, "owner")
+        if not partner:
+            raise HTTPException(400, "partner is required")
+        pid = uuid.UUID(partner)
+        kind = "community" if await S.pool.fetchval("select kind from app.crm_partners where id=$1", pid) == "community" else "broker"
+    p = await S.pool.fetchrow("select name, pct from app.crm_partners where id=$1", pid)
+    if not p:
+        raise HTTPException(404, "partner not found")
+    rows = await S.pool.fetch("""select m.amount, m.pct, m.base, m.paid_out_at, o.paid, o.created_at, o.client_name, o.building, o.unit,
+                                 o.stage, o.kind, o.package_price, o.id oid, o.status from app.crm_commissions m
+                                 join app.crm_objects o on o.id=m.object_id where m.partner_id=$1 and o.status<>'cancelled'
+                                 order by o.created_at desc""", pid)
+    leads = await S.pool.fetchval("""select count(*) from app.crm_objects o left join app.crm_partners p on p.id=o.partner_id
+                                     where o.status<>'cancelled' and (o.partner_id=$1 or p.parent_id=$1)""", pid)
+    months = {}
+    for r in rows:
+        m = r["created_at"].astimezone(DUBAI).strftime("%Y-%m")
+        x = months.setdefault(m, {"month": m, "leads": 0, "pending": 0.0, "due": 0.0, "paid": 0.0})
+        x["leads"] += 1
+        x["paid" if r["paid_out_at"] else ("due" if r["paid"] else "pending")] += float(r["amount"])
+    out = {"name": p["name"], "kind": kind, "pct": float(p["pct"]), "leads": leads, "money": _money(rows),
+           "months": sorted(months.values(), key=lambda x: x["month"], reverse=True)}
+    if kind == "broker":
+        out["deals"] = [{"id": r["oid"].hex, "client": r["client_name"], "object": f"{r['building']} · {r['unit']}",
+                         "stage": STAGES[r["kind"]][r["stage"] - 1], "closed": r["status"] == "closed", "price": float(r["package_price"]),
+                         "net": float(r["base"]), "pct": float(r["pct"]), "amount": float(r["amount"]),
+                         "status": "paid" if r["paid_out_at"] else ("due" if r["paid"] else "pending"),
+                         "date": iso(r["created_at"].astimezone(DUBAI).date())} for r in rows]
+    return out
 
 
 # ─────────────────────────────── Snaggit AI hand-off ───────────────────────────────
