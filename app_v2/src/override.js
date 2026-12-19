@@ -64,10 +64,10 @@ function desnagSheet(){sheet(`<h3>De-snagging</h3><p class="mut">Enter the unit 
 
 // manager: people waiting for access
 const _render=render;
-render=function(){_render();try{updatePill()}catch(e){}if(st.role!=='manager'||!st.pending||!st.pending.length||st.route!=='dashboard')return;const m=$('#main');if(!m||$('#pend'))return;
+render=function(){_render();try{updatePill()}catch(e){}if(st.role!=='manager'||!st.pending||!st.pending.length||st.route!=='dashboard')return;const m=$('#main');if(!m)return;const old=$('#pend');if(old)old.remove();
  const d=document.createElement('div');d.className='card';d.id='pend';d.style.marginBottom='14px';
  d.innerHTML=`<h3>Waiting for access (${st.pending.length})</h3><p class="mut sm">They opened the bot but can't see any data until you approve them.</p>`+st.pending.map(p=>`<div class="row" style="justify-content:space-between;align-items:center;margin-top:8px"><b>${esc(p.name)}</b><span><button class="btn2" data-ap="${p.id}" data-ok="0">Decline</button> <button class="btn" data-ap="${p.id}" data-ok="1">Approve</button></span></div>`).join('');
- m.prepend(d);d.querySelectorAll('[data-ap]').forEach(b=>b.onclick=async()=>{try{await api(`/api/inspectors/${b.dataset.ap}/approve`,J('POST',{ok:b.dataset.ok==='1'}));st.pending=st.pending.filter(p=>p.id!==b.dataset.ap);toast(b.dataset.ok==='1'?'Approved':'Declined');render()}catch(e){toast(e.message)}})};
+ m.prepend(d);d.querySelectorAll('[data-ap]').forEach(b=>b.onclick=async()=>{try{await api(`/api/inspectors/${b.dataset.ap}/approve`,J('POST',{ok:b.dataset.ok==='1'}));st.pending=st.pending.filter(p=>p.id!==b.dataset.ap);toast(b.dataset.ok==='1'?'Approved':'Declined');const pc=$('#pend');if(pc)pc.remove();render()}catch(e){toast(e.message)}})};
 
 // ================= report progress: floating pill + live sheet =================
 const STG=['In queue','Preparing photos','Writing summary (AI)','Building PDF','Sending to team'];

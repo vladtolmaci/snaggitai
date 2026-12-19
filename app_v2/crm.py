@@ -1046,10 +1046,10 @@ async def export(req: Request, month: str):
 @router.get("/api/crm/users")
 async def users(req: Request):
     u = await who(req)
-    rows = await S.pool.fetch("""select x.id, x.telegram_id, x.name, x.role, x.approved, p.name partner from app.inspectors x
+    rows = await S.pool.fetch("""select x.id, x.telegram_id, x.name, x.role, x.approved, x.declined, p.name partner from app.inspectors x
                                  left join app.crm_partners p on p.user_id=x.id order by x.approved, x.name""")
     show_all = u["crm"] == "owner"
-    return {"users": [{"id": r["id"].hex, "name": r["name"], "role": "owner" if r["telegram_id"] and int(r["telegram_id"]) in OWNERS
+    return {"users": [{"id": r["id"].hex, "name": S.shown_name(r["name"], r["telegram_id"]), "declined": r["declined"], "role": "owner" if r["telegram_id"] and int(r["telegram_id"]) in OWNERS
                        else ("partner" if r["partner"] else ("admin" if r["role"] == "manager" else "inspector")), "approved": r["approved"],
                        "partner": r["partner"]}
                       for r in rows if not r["partner"] and (show_all or r["approved"])]}
@@ -1059,8 +1059,8 @@ async def users(req: Request):
 async def patch_user(xid: uuid.UUID, req: Request):
     u = await who(req); need(u, "owner")
     b = await req.json()
-    if "approved" in b:
-        await S.pool.execute("update app.inspectors set approved=$1 where id=$2", bool(b["approved"]), xid)
+    if "approved" in b:  # revoking also hides them from the access requests in Snaggit AI
+        await S.pool.execute("update app.inspectors set approved=$1, declined=not $1 where id=$2", bool(b["approved"]), xid)
     if b.get("role") in ("admin", "inspector"):
         await S.pool.execute("update app.inspectors set role=$1 where id=$2", "manager" if b["role"] == "admin" else "inspector", xid)
     S._me_cache.clear()

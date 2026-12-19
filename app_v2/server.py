@@ -13,7 +13,7 @@ Env: BOT_TOKEN, DATABASE_URL (Postgres session-pooler URI of the main project), 
 Regression rules kept: sev/desc keys, clean_unicode/trunc, no json.dumps before JSONB,
 send_document timeout + 3 retries, PDF >= 48 MB split into <= 42 MB parts, uploads only to inspection-reports.
 """
-import asyncio, concurrent.futures, hashlib, hmac, json, logging, os, random, re, sys, tempfile, time, uuid
+import asyncio, concurrent.futures, hashlib, unicodedata, hmac, json, logging, os, random, re, sys, tempfile, time, uuid
 from datetime import datetime, timezone, date
 from urllib.parse import parse_qsl
 
@@ -83,6 +83,13 @@ async def _me_db(u: dict) -> dict:
                                                   approved = app.inspectors.approved or excluded.approved
            returning id, telegram_id, name, role, approved""", int(u["id"]), name, role, role == "manager")
     return dict(row)
+
+
+def shown_name(name, tg_id=None):
+    """Telegram names can be invisible characters only (e.g. U+3164): show something a person can recognise."""
+    n = (name or "").strip()
+    seen = "".join(ch for ch in n if ch not in "\u3164\u115f\u1160\uffa0\u2800" and unicodedata.category(ch) not in ("Cf", "Zs", "Cc"))
+    return n if re.search(r"\w", seen) else (f"Telegram user {tg_id}" if tg_id else "No name")
 
 
 def need_manager(u):
@@ -279,8 +286,10 @@ async def state(req: Request, all: int = 0):
     act = await activity_rows("a.inspection_id in (select id from app.inspections where source='app')")
     pend = []
     if u["role"] == "manager":
-        pend = [{"id": r["id"].hex, "name": r["name"], "since": ms(r["created_at"])} for r in
-                await pool.fetch("select id, name, created_at from app.inspectors where not approved order by created_at desc limit 50")]
+        pend = [{"id": r["id"].hex, "name": shown_name(r["name"], r["telegram_id"]), "since": ms(r["created_at"])} for r in
+                await pool.fetch("""select x.id, x.name, x.telegram_id, x.created_at from app.inspectors x where not approved and not declined
+                                    and not exists (select 1 from app.crm_partners p where p.user_id=x.id)  -- CRM partners aren't inspectors
+                                    order by created_at desc limit 50""")]
     return {"me": {"name": u["name"], "role": u["role"]}, "insp": insp, "time": act, "pending": pend, "now": int(time.time() * 1000)}
 
 
@@ -288,9 +297,11 @@ async def state(req: Request, all: int = 0):
 async def approve(xid: uuid.UUID, req: Request):
     u = await me(req); need_manager(u); b = await req.json()
     if b.get("ok"):
-        await pool.execute("update app.inspectors set approved=true where id=$1", xid)
-    else:
-        await pool.execute("delete from app.inspectors x where id=$1 and not approved and not exists (select 1 from app.members m where m.inspector_id=x.id)", xid)
+        await pool.execute("update app.inspectors set approved=true, declined=false where id=$1", xid)
+    else:  # people with inspection history can't be deleted: hide the request instead
+        n = await pool.execute("delete from app.inspectors x where id=$1 and not approved and not exists (select 1 from app.members m where m.inspector_id=x.id)", xid)
+        if n.endswith(" 0"):
+            await pool.execute("update app.inspectors set declined=true where id=$1 and not approved", xid)
     _me_cache.clear()
     return {"ok": True}
 
