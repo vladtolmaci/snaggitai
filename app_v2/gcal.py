@@ -232,7 +232,12 @@ async def _apply(ev, oid, k):
         if d and (d != o["d"] or t != o["t"]):
             await c.execute(f"update app.crm_objects set {dcol}=$2, {tcol}=$3, updated_at=now() where id=$1", oid, d, t)
             await crm.log_event(c, oid, "system", f"{what} moved in Google Calendar to {d.strftime('%d %b')}" + (f" {t}" if t else ""), None)
-            return 1
+            changed = True
+        else:
+            changed = False
+    if changed:
+        await crm.advance(oid)
+        return 1
     return 0
 
 

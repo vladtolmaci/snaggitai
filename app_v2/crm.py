@@ -45,7 +45,8 @@ GATES = {  # to leave stage N you need these done (and "date" = inspection date 
                  5: ["report_desnag"], 6: ["dewa", "chiller", "service_charge", "poa", "handover"]},
     "inspection": {1: ["contact", "payment", "date"], 2: ["report_primary"]},
 }
-OPTIONAL = ["chiller", "poa"]  # can be marked "not needed for this project"
+OPTIONAL = ["eid", "chiller", "poa"]  # can be marked "not needed for this project"
+NA_LABEL = {"eid": "Not a resident"}  # wording of the "not needed" switch
 UPLOAD_ONLY = [k for k in DOCS if k not in ("contact", "details")]  # a document counts only when its file is in the CRM
 FROM_DETAILS = ["contact"]  # done when the client phone and e-mail are filled in
 CHANNELS = ["Agent / broker", "Repeat client / referral", "Instagram / TikTok", "Website", "Developer", "Other"]
@@ -131,7 +132,7 @@ async def page():
 @router.get("/api/crm/config")
 async def config():
     bot = getattr(getattr(S.tg, "bot", None), "username", None)
-    return {"bot": bot, "gcal": gcal.enabled(), "stages": STAGES, "docs": DOCS, "groups": GROUPS, "optional": OPTIONAL, "uploadOnly": UPLOAD_ONLY, "fromDetails": FROM_DETAILS, "channels": CHANNELS, "ptypes": PTYPES,
+    return {"bot": bot, "gcal": gcal.enabled(), "stages": STAGES, "docs": DOCS, "groups": GROUPS, "optional": OPTIONAL, "naLabel": NA_LABEL, "uploadOnly": UPLOAD_ONLY, "fromDetails": FROM_DETAILS, "channels": CHANNELS, "ptypes": PTYPES,
             "packages": PACKAGES, "followupDays": FOLLOWUP_DAYS}
 
 
@@ -358,13 +359,71 @@ async def patch_object(oid: uuid.UUID, req: Request):
     if b.get("inspectorId") or b.get("inspectionDate") or b.get("reinspectionDate"):
         asyncio.create_task(notify_visit(oid))
     gcal.push(oid)
+    await advance(oid, u["id"])
     return {"ok": True}
+
+
+def gaps(o: dict, frm: int, to: int) -> list:
+    """Required items missing to go from stage frm to stage to."""
+    docs = docs_of(o)
+    out = []
+    for st in range(frm, to):
+        out += [k for k in GATES[o["kind"]].get(st, []) if (not o["inspection_date"] if k == "date" else not docs.get(k))]
+    return list(dict.fromkeys(out))
+
+
+async def set_stage(c, o: dict, to: int, uid, note: str = ""):
+    last = len(STAGES[o["kind"]])
+    nf = today() + timedelta(days=FOLLOWUP_DAYS) if o["kind"] == "handover" and to == 4 and o["stage"] < 4 else None
+    await c.execute("""update app.crm_objects set stage=$1, status=$2, closed_at=$3, next_followup=coalesce($4, case when $1=4 then next_followup end),
+                       updated_at=now() where id=$5""",
+                    to, "closed" if to == last else "active", datetime.now(timezone.utc) if to == last else None, nf, o["id"])
+    await log_event(c, o["id"], "stage", f"{STAGES[o['kind']][o['stage'] - 1]} → {STAGES[o['kind']][to - 1]}" + note, uid)
+
+
+# What moves a project on by itself (never into the last stage: closing stays a person's call).
+AUTO = {"handover": {1: "docs", 2: "date", 3: "report_primary", 4: "reinspection", 5: "report_desnag"},
+        "inspection": {1: "docs", 2: "report_primary"}}
+
+
+async def advance(oid, uid=None):
+    """Move the project forward while the step it is on is complete: documents in → booking; booked → inspection;
+    report in → next column; re-inspection booked → re-inspection. Errors are logged, never raised."""
+    try:
+        for _ in range(6):
+            async with S.pool.acquire() as c, c.transaction():
+                r = await c.fetchrow(OBJ_SQL + " where o.id=$1 for update of o", oid)
+                if not r or r["status"] != "active":
+                    return
+                o = dict(r)
+                step = AUTO[o["kind"]].get(o["stage"])
+                if not step or o["stage"] + 1 >= len(STAGES[o["kind"]]):
+                    return
+                if step == "reinspection":
+                    ok = bool(o["reinspection_date"])
+                else:
+                    ok = not gaps(o, o["stage"], o["stage"] + 1)
+                if not ok:
+                    return
+                await set_stage(c, o, o["stage"] + 1, uid, " · automatically")
+    except Exception as e:
+        S.log.warning(f"crm advance {oid}: {e!r}")
+
+
+async def advance_all():
+    """Once at start: catch up projects whose step was completed while the server was down or by an import."""
+    await asyncio.sleep(25)
+    for r in await S.pool.fetch("select id from app.crm_objects where status='active'"):
+        await advance(r["id"])
 
 
 @router.post("/api/crm/objects/{oid}/stage")
 async def move_stage(oid: uuid.UUID, req: Request):
     u = await who(req); need(u, "owner", "admin")
     b = await req.json()
+    force = bool(b.get("force"))
+    if force:
+        need(u, "owner")
     async with S.pool.acquire() as c, c.transaction():
         r = await c.fetchrow(OBJ_SQL + " where o.id=$1 for update of o", oid)
         if not r:
@@ -374,19 +433,15 @@ async def move_stage(oid: uuid.UUID, req: Request):
         to = int(b["to"]) if b.get("to") else o["stage"] + (1 if b.get("dir", 1) > 0 else -1)
         if to < 1 or to > last or to == o["stage"]:
             raise HTTPException(400, "no such stage")
-        if to > o["stage"]:  # moving forward: every stage passed must be complete
-            gap = []
-            for st in range(o["stage"], to):
-                gap += [k for k in GATES[o["kind"]].get(st, []) if (not o["inspection_date"] if k == "date" else not docs_of(o).get(k))]
+        note = ""
+        if to > o["stage"]:  # moving forward: every stage passed must be complete, unless the owner overrides
+            gap = gaps(o, o["stage"], to)
+            label = lambda k: "Inspection date" if k == "date" else DOCS[k]
+            if gap and not force:
+                raise HTTPException(409, "Missing: " + ", ".join(label(k) for k in gap))
             if gap:
-                raise HTTPException(409, "Missing: " + ", ".join(dict.fromkeys("Inspection date" if k == "date" else DOCS[k] for k in gap)))
-        nf = None
-        if o["kind"] == "handover" and to == 4 and o["stage"] < 4:
-            nf = today() + timedelta(days=FOLLOWUP_DAYS)
-        await c.execute("""update app.crm_objects set stage=$1, status=$2, closed_at=$3, next_followup=coalesce($4, case when $1=4 then next_followup end),
-                           updated_at=now() where id=$5""",
-                        to, "closed" if to == last else "active", datetime.now(timezone.utc) if to == last else None, nf, oid)
-        await log_event(c, oid, "stage", f"{STAGES[o['kind']][o['stage'] - 1]} → {STAGES[o['kind']][to - 1]}", u["id"])
+                note = " · OVERRIDE by owner, missing: " + ", ".join(label(k) for k in gap)
+        await set_stage(c, o, to, u["id"], note)
     return {"ok": True, "stage": to}
 
 
@@ -429,7 +484,8 @@ async def set_doc(oid: uuid.UUID, kind: str, req: Request):
                 await c.execute("""insert into app.crm_docs (object_id, kind, na, updated_by) values ($1,$2,$3,$4)
                                    on conflict (object_id, kind) do update set na=excluded.na, updated_by=excluded.updated_by, updated_at=now()""",
                                 oid, kind, na, u["id"])
-                await log_event(c, oid, "doc", f"{DOCS[kind]}: " + ("not needed for this project" if na else "needed"), u["id"])
+                await log_event(c, oid, "doc", f"{DOCS[kind]}: " + ((NA_LABEL.get(kind, "not needed").lower() + (" — no Emirates ID" if kind == "eid" else " for this project")) if na else "needed"), u["id"])
+            await advance(oid, u["id"])
             return {"ok": True}
         done = bool(b.get("done"))
         if kind in UPLOAD_ONLY and done:
@@ -451,6 +507,7 @@ async def set_doc(oid: uuid.UUID, kind: str, req: Request):
                                on conflict (object_id, kind) do update set done=excluded.done, updated_by=excluded.updated_by, updated_at=now()""",
                             oid, kind, done, u["id"])
         await log_event(c, oid, "doc", f"{DOCS[kind]}: " + (f"uploaded {fname}" if path else ("done" if done else "unchecked")), u["id"])
+    await advance(oid, u["id"])
     return {"ok": True}
 
 
@@ -1016,6 +1073,7 @@ async def on_report_done(iid, urls, uid=None, quiet=False):
                                on conflict (object_id, kind) do update set done=true, path=excluded.path, filename=excluded.filename,
                                updated_by=excluded.updated_by, updated_at=now()""", oid, kind, "url:" + "\n".join(urls), name, uid)
             await log_event(c, oid, "doc", f"{DOCS[kind]}: PDF attached from Snaggit AI · {i['code']}", uid)
+        await advance(oid, uid)
     except Exception as e:
         S.log.warning(f"crm report {iid}: {e!r}")
 
