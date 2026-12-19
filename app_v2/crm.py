@@ -587,7 +587,7 @@ async def set_doc(oid: uuid.UUID, kind: str, req: Request):
                 await c.execute("""insert into app.crm_docs (object_id, kind, waived, updated_by) values ($1,$2,$3,$4)
                                    on conflict (object_id, kind) do update set waived=excluded.waived, updated_by=excluded.updated_by, updated_at=now()""",
                                 oid, kind, w, u["id"])
-                await log_event(c, oid, "doc", f"{DOCS[kind]}: " + ("allowed to go on without it (owner)" if w else "required again"), u["id"])
+                await log_event(c, oid, "doc", f"{DOCS[kind]}: " + ("waived by owner" if w else "waive removed, required again"), u["id"])
             await advance(oid, u["id"])
             return {"ok": True}
         if "na" in b:

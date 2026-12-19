@@ -50,7 +50,8 @@ tbody tr.click{cursor:pointer}tbody tr.click:hover{background:#FAFBFA}
 .chip.red{background:var(--redbg);color:#A11E23}.chip.amb{background:var(--ambbg);color:var(--amb)}.chip.gray{background:var(--bg);color:var(--mu)}
 .prog{display:grid;gap:6px;font-size:12px}.prog i{display:block;height:6px;border-radius:3px;background:var(--line)}
 .prog .d i{background:var(--g)}.prog .c i{background:var(--amb2)}.prog .c span{font-weight:600;color:var(--tx)}.prog span{display:block;margin-top:6px;color:var(--mu)}
-.btn.wv{background:#2B2B2B;color:#FFD54A;border:1px dashed #FFD54A}.btn.wv:hover{background:#000}
+.btn.wv{background:transparent;color:var(--mu);border:1px dashed #C9CEC9;font-weight:500}.btn.wv:hover{color:var(--tx);border-color:var(--mu)}
+.chip.wvd{background:#FFF3D6;color:#8A5A00}
 .ro main button:not(.keep),.ro main label.btn,.ro main input[type=checkbox],.ro main label:has(input[type=checkbox]){display:none!important}
 .ro main input,.ro main select,.ro main textarea,.ro .top input{display:none!important}
 .st-pending{background:#EEF0EE;color:#5B6660}.st-due{background:#FFF3D6;color:#8A5A00}.st-paid{background:#E3EFE7;color:#2E6B45}
@@ -319,8 +320,8 @@ async function objectView(id) {
     if ((CFG.fromDetails || []).includes(k)) return `<div class="li"><span class="${on ? 'ok' : (o.missing.includes(k) ? 'no' : '')}">${on ? '✓' : (o.missing.includes(k) ? '✕' : '○')} ${esc(CFG.docs[k])}</span><span class="sub">${on ? 'from client details' : 'fill in phone and e-mail (Edit)'}</span></div>`;
     if (na) return `<div class="li"><span class="mu">— ${esc(CFG.docs[k])} · ${k === 'eid' ? 'not a resident — no Emirates ID' : 'not needed for this project'}</span><span class="row" style="gap:8px">${naBox}</span></div>`;
     const wv = (o.waived || []).includes(k);
-    const label = esc(CFG.docs[k]) + (wv && !on ? ' <span class="sub">· marked as done by owner, still missing</span>' : up && !on ? ' <span class="sub">· upload required</span>' : '');
-    const own = ME.role === 'owner' && !on ? `<button class="btn sm wv" title="The process goes on as if it were there; it still shows as missing" onclick="waiveDoc('${o.id}','${k}',${!wv})">${wv ? 'Undo' : 'Mark as done'}</button>` : '';
+    const label = esc(CFG.docs[k]) + (wv && !on ? ' <span class="chip wvd" title="The process goes on without it; it still shows as missing">Waived</span>' : up && !on ? ' <span class="sub">· upload required</span>' : '');
+    const own = ME.role === 'owner' && !on ? `<button class="btn sm wv" title="${wv ? 'Make it required again' : 'Let the process go on without it — it still shows as missing'}" onclick="waiveDoc('${o.id}','${k}',${!wv})">${wv ? 'Undo waive' : 'Mark as waived'}</button>` : '';
     return `<div class="li"><span class="${on ? 'ok' : (o.missing.includes(k) ? 'no' : '')}">${on ? '✓' : (o.missing.includes(k) ? '✕' : '○')} ${label}</span>
       <span class="row" style="gap:8px">${f ? `<a href="#" onclick="openDoc('${o.id}','${k}');return false">${esc(f.name)}</a>` : ''}
       <label class="btn sm gh" style="display:flex;align-items:center">${f ? 'Replace' : 'Upload'}<input type="file" hidden onchange="upDoc('${o.id}','${k}',this)"></label>
