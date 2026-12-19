@@ -85,12 +85,14 @@ async def who(req: Request) -> dict:
         S._me_cache[u["id"]] = (row, time.time() + 60)
     else:
         raise HTTPException(401, "sign in")
-    if not row["approved"]:
-        raise HTTPException(403, "Access pending: ask the owner to approve you.")
     row["crm"] = "owner" if int(row["telegram_id"]) in OWNERS else ("admin" if row["role"] == "manager" else "inspector")
+    p = None
     if row["crm"] != "owner":
         p = await S.pool.fetchrow("select id, kind, name from app.crm_partners where user_id=$1", row["id"])
-        if p:  # a partner's login: read-only, and only their own deals
+    if not row["approved"] and not p:
+        raise HTTPException(403, "Access pending: ask the owner to approve you.")
+    if p:
+        if True:  # a partner's login: read-only, and only their own deals
             row.update(crm="partner", partner_id=p["id"], partner_kind=p["kind"], partner_name=p["name"])
             ok = PARTNER_PATHS["broker"]
             if req.method != "GET" or not any(re.fullmatch(x, req.url.path) for x in ok):
@@ -172,6 +174,7 @@ select o.*, p.name partner, x.name owner_name, xi.name inspector_name,
        (select coalesce(json_object_agg(d.kind, d.na or d.path is not null), '{}')
           from app.crm_docs d where d.object_id=o.id) docs,
        (select coalesce(json_agg(d.kind), '[]') from app.crm_docs d where d.object_id=o.id and d.na) docs_na,
+       (select coalesce(json_agg(d.kind), '[]') from app.crm_docs d where d.object_id=o.id and d.waived and d.path is null and not d.na) docs_waived,
        (select coalesce(json_agg(json_build_object('level', m.level, 'partnerId', m.partner_id, 'partner', mp.name, 'pct', m.pct,
                                                    'amount', m.amount, 'custom', m.custom, 'standard', m.standard, 'base', m.base,
                                                    'paidOut', m.paid_out_at is not null) order by m.level), '[]')
@@ -248,18 +251,21 @@ def ser(o, u) -> dict:
         "inspectionTime": o["inspection_time"], "reinspectionTime": o["reinspection_time"], "nextFollowup": iso(o["next_followup"]),
         "inspector": o["inspector_name"], "inspectorId": o["inspector_id"].hex if o["inspector_id"] else None,
         "docs": docs, "na": o["docs_na"] if isinstance(o["docs_na"], list) else json.loads(o["docs_na"] or "[]"), "missing": missing({**o, "docs": docs}),
+        "waived": waived_of(o) if u["crm"] == "owner" else [],
         "created": iso(o["created_at"].astimezone(DUBAI).date()), "lastActivity": iso(last.astimezone(DUBAI).date()),
         "idleDays": (today() - last.astimezone(DUBAI).date()).days,
     }
-    if u["crm"] != "inspector":
-        r["price"] = float(o["package_price"]); r["paid"] = o["paid"]
+    if u["crm"] in ("owner", "admin", "partner"):
+        r["paid"] = o["paid"]
+    if u["crm"] == "owner":
+        r["price"] = float(o["package_price"])
+    if u["crm"] in ("owner", "partner"):
         comms = o["comms"] if isinstance(o["comms"], list) else json.loads(o["comms"] or "[]")
         net, vat = split_vat(o["package_price"])
-        r["customCommission"] = float(o["custom_commission"]) if o["custom_commission"] is not None and u["crm"] != "partner" else None
+        r["customCommission"] = float(o["custom_commission"]) if o["custom_commission"] is not None and u["crm"] == "owner" else None
         if u["crm"] == "partner":  # a broker sees their own commission only
             comms = [m for m in comms if m["partnerId"] == str(u["partner_id"]) and m["level"] == 1]
-            r["finance"] = {"price": float(o["package_price"]), "net": net, "vat": vat,
-                            "commission": sum(float(m["amount"]) for m in comms), "status": comm_status(o["paid"], comms)}
+            r["finance"] = {"commission": sum(float(m["amount"]) for m in comms), "status": comm_status(o["paid"], comms)}
             r["client"] = {"name": o["client_name"], "phone": o["client_phone"], "email": o["client_email"], "lang": o["client_lang"]}
         else:
             total = sum(float(m["amount"]) for m in comms)
@@ -400,6 +406,10 @@ async def patch_object(oid: uuid.UUID, req: Request):
         args.append(k); sets.append(f"kind=${len(args)}")
         # switching pipeline: keep the stage if it exists there, never land on "Closed" by accident
         sets.append(f"stage=case when kind<>${len(args)} then least(stage, {len(STAGES['inspection']) - 1} + (case when ${len(args)}='handover' then 3 else 0 end)) else stage end")
+    if "price" in b and u["crm"] != "owner":
+        b.pop("price")
+    if "customCommission" in b and u["crm"] != "owner":
+        b.pop("customCommission")
     if "price" in b:
         try:
             args.append(max(0.0, float(str(b["price"]).replace(",", ""))))
@@ -452,9 +462,16 @@ async def patch_object(oid: uuid.UUID, req: Request):
     return {"ok": True}
 
 
+def waived_of(o: dict) -> list:
+    w = o.get("docs_waived")
+    return w if isinstance(w, list) else json.loads(w or "[]")
+
+
 def gaps(o: dict, frm: int, to: int) -> list:
-    """Required items missing to go from stage frm to stage to."""
+    """Required items missing to go from stage frm to stage to. Items the owner waived let the process go on."""
     docs = docs_of(o)
+    for k in waived_of(o):
+        docs[k] = True
     out = []
     for st in range(frm, to):
         out += [k for k in GATES[o["kind"]].get(st, []) if (not o["inspection_date"] if k == "date" else not docs.get(k))]
@@ -510,9 +527,7 @@ async def advance_all():
 async def move_stage(oid: uuid.UUID, req: Request):
     u = await who(req); need(u, "owner", "admin")
     b = await req.json()
-    force = bool(b.get("force"))
-    if force:
-        need(u, "owner")
+    force = False  # no override: the owner waives single items instead
     async with S.pool.acquire() as c, c.transaction():
         r = await c.fetchrow(OBJ_SQL + " where o.id=$1 for update of o", oid)
         if not r:
@@ -565,6 +580,16 @@ async def set_doc(oid: uuid.UUID, kind: str, req: Request):
         done = True
     else:
         b = await req.json()
+        if "waive" in b:  # owner: let the process continue as if the item were there; it still shows as missing
+            need(u, "owner")
+            w = bool(b["waive"])
+            async with S.pool.acquire() as c, c.transaction():
+                await c.execute("""insert into app.crm_docs (object_id, kind, waived, updated_by) values ($1,$2,$3,$4)
+                                   on conflict (object_id, kind) do update set waived=excluded.waived, updated_by=excluded.updated_by, updated_at=now()""",
+                                oid, kind, w, u["id"])
+                await log_event(c, oid, "doc", f"{DOCS[kind]}: " + ("allowed to go on without it (owner)" if w else "required again"), u["id"])
+            await advance(oid, u["id"])
+            return {"ok": True}
         if "na" in b:
             if kind not in OPTIONAL:
                 raise HTTPException(400, "this item is required")
@@ -1009,7 +1034,7 @@ async def users(req: Request):
     return {"users": [{"id": r["id"].hex, "name": r["name"], "role": "owner" if r["telegram_id"] and int(r["telegram_id"]) in OWNERS
                        else ("partner" if r["partner"] else ("admin" if r["role"] == "manager" else "inspector")), "approved": r["approved"],
                        "partner": r["partner"]}
-                      for r in rows if show_all or r["approved"]]}
+                      for r in rows if not r["partner"] and (show_all or r["approved"])]}
 
 
 @router.patch("/api/crm/users/{xid}")
@@ -1119,6 +1144,7 @@ async def partners_full(req: Request):
                           "brokers": sum(1 for x in ps if x["parent_id"] == p["id"]),
                           "parentId": p["parent_id"].hex if p["parent_id"] else None, "parent": p["parent_name"],
                           "userId": p["user_id"].hex if p["user_id"] else None, "login": p["login_name"], "deals": p["deals"],
+                          "joined": iso(p["joined_at"].astimezone(DUBAI).date()) if p["joined_at"] else None, "invited": bool(p["invite_hash"]),
                           "money": _money(by.get(p["id"], []))} for p in ps]}
 
 
@@ -1206,6 +1232,44 @@ async def set_prices(req: Request):
     return {"ok": True}
 
 
+@router.post("/api/crm/partners/{pid}/invite")
+async def partner_invite(pid: uuid.UUID, req: Request):
+    """Owner: a personal link for this partner. They open it, sign in with Telegram, and land in their own page."""
+    u = await who(req); need(u, "owner")
+    tok = secrets.token_urlsafe(18)
+    n = await S.pool.execute("update app.crm_partners set invite_hash=$1 where id=$2", hashlib.sha256(tok.encode()).hexdigest(), pid)
+    if n.endswith(" 0"):
+        raise HTTPException(404, "partner not found")
+    base = S.WEBAPP_URL.rstrip("/") or str(req.base_url).rstrip("/")
+    return {"url": f"{base}/crm#join={tok}"}
+
+
+@router.post("/api/crm/partner/join")
+async def partner_join(req: Request):
+    """A partner opened their invite link and signed in with Telegram: tie this login to the partner."""
+    raw = req.headers.get("x-tg-login")
+    if raw:
+        tg = _verify_login_widget(raw)
+        row = await S._me_db(tg)
+    elif req.headers.get("x-init-data"):
+        row = dict(await S.me(req, need_approved=False))
+    else:
+        raise HTTPException(401, "sign in")
+    tok = str((await req.json()).get("token") or "")
+    if int(row["telegram_id"]) in OWNERS:
+        raise HTTPException(400, "This is the owner's account: send the link to the partner.")
+    async with S.pool.acquire() as c, c.transaction():
+        p = await c.fetchrow("select id, name from app.crm_partners where invite_hash=$1 for update", hashlib.sha256(tok.encode()).hexdigest())
+        if not p:
+            raise HTTPException(404, "This invite link is not valid any more. Ask Snaggit for a new one.")
+        other = await c.fetchval("select name from app.crm_partners where user_id=$1 and id<>$2", row["id"], p["id"])
+        if other:
+            raise HTTPException(409, f"This Telegram account is already linked to {other}.")
+        await c.execute("update app.crm_partners set user_id=$1, joined_at=now(), invite_hash=null where id=$2", row["id"], p["id"])
+    S._me_cache.clear()
+    return {"ok": True, "partner": p["name"]}
+
+
 @router.get("/api/crm/commissions")
 async def commissions(req: Request, partner: str = ""):
     u = await who(req); need(u, "owner")
@@ -1275,8 +1339,8 @@ async def partner_summary(req: Request, partner: str = ""):
     if own_n or own:
         out["own"] = {"leads": own_n, "money": _money(own), "months": months(own), "deals": [
             {"id": r["oid"].hex, "client": r["client_name"], "object": f"{r['building']} · {r['unit']}",
-             "stage": STAGES[r["kind"]][r["stage"] - 1], "closed": r["status"] == "closed", "price": float(r["package_price"]),
-             "net": float(r["base"]), "pct": float(r["pct"]), "custom": r["custom"], "amount": float(r["amount"]),
+             "stage": STAGES[r["kind"]][r["stage"] - 1], "closed": r["status"] == "closed",
+             "pct": float(r["pct"]), "custom": r["custom"], "amount": float(r["amount"]),
              "status": "paid" if r["paid_out_at"] else ("due" if r["paid"] else "pending"),
              "date": iso(r["created_at"].astimezone(DUBAI).date())} for r in own]}
     brokers = await S.pool.fetchval("select count(*) from app.crm_partners where parent_id=$1", pid)

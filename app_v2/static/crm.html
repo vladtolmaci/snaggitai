@@ -50,7 +50,7 @@ tbody tr.click{cursor:pointer}tbody tr.click:hover{background:#FAFBFA}
 .chip.red{background:var(--redbg);color:#A11E23}.chip.amb{background:var(--ambbg);color:var(--amb)}.chip.gray{background:var(--bg);color:var(--mu)}
 .prog{display:grid;gap:6px;font-size:12px}.prog i{display:block;height:6px;border-radius:3px;background:var(--line)}
 .prog .d i{background:var(--g)}.prog .c i{background:var(--amb2)}.prog .c span{font-weight:600;color:var(--tx)}.prog span{display:block;margin-top:6px;color:var(--mu)}
-.btn.ovr{background:#2B2B2B;color:#FFD54A;border:1px dashed #FFD54A;font-weight:600}.btn.ovr:hover{background:#000}
+.btn.wv{background:#2B2B2B;color:#FFD54A;border:1px dashed #FFD54A}.btn.wv:hover{background:#000}
 .ro main button:not(.keep),.ro main label.btn,.ro main input[type=checkbox],.ro main label:has(input[type=checkbox]){display:none!important}
 .ro main input,.ro main select,.ro main textarea,.ro .top input{display:none!important}
 .st-pending{background:#EEF0EE;color:#5B6660}.st-due{background:#FFF3D6;color:#8A5A00}.st-paid{background:#E3EFE7;color:#2E6B45}
@@ -198,7 +198,7 @@ async function objects() {
   const [act, cls] = await Promise.all([api('/api/crm/objects?status=active'), mode === 'board' ? api('/api/crm/objects?status=closed') : Promise.resolve({objects: []})]);
   const q = (state.q || '').toLowerCase();
   const match = (o) => !q || [o.building, o.unit, o.client.name, o.client.phone, o.partner, o.developer].join(' ').toLowerCase().includes(q);
-  const price = ME.role !== 'inspector', boss = isBoss();
+  const price = ME.role === 'owner', boss = isBoss();
   const head = `<div class="row"><h1>Projects</h1>
     <div class="seg">${[['board', 'Board'], ['list', 'List']].map(([k, n]) => `<button class="keep ${k === mode ? 'on' : ''}" onclick="state.objMode='${k}';route()">${n}</button>`).join('')}</div>
     <div class="seg">${[['handover', 'Handover · Care+'], ['inspection', 'Inspection · Economy / Care']].map(([k, n]) => `<button class="keep ${k === pipe ? 'on' : ''}" onclick="state.pipe='${k}';route()">${n}</button>`).join('')}</div>
@@ -318,11 +318,13 @@ async function objectView(id) {
     const naBox = opt ? `<label class="sub" style="display:flex;align-items:center;gap:6px;cursor:pointer"><input type="checkbox" ${na ? 'checked' : ''} onchange="naDoc('${o.id}','${k}',this.checked)">${esc((CFG.naLabel || {})[k] || 'Not needed')}</label>` : '';
     if ((CFG.fromDetails || []).includes(k)) return `<div class="li"><span class="${on ? 'ok' : (o.missing.includes(k) ? 'no' : '')}">${on ? '✓' : (o.missing.includes(k) ? '✕' : '○')} ${esc(CFG.docs[k])}</span><span class="sub">${on ? 'from client details' : 'fill in phone and e-mail (Edit)'}</span></div>`;
     if (na) return `<div class="li"><span class="mu">— ${esc(CFG.docs[k])} · ${k === 'eid' ? 'not a resident — no Emirates ID' : 'not needed for this project'}</span><span class="row" style="gap:8px">${naBox}</span></div>`;
-    const label = esc(CFG.docs[k]) + (up && !on ? ' <span class="sub">· upload required</span>' : '');
+    const wv = (o.waived || []).includes(k);
+    const label = esc(CFG.docs[k]) + (wv && !on ? ' <span class="sub">· marked as done by owner, still missing</span>' : up && !on ? ' <span class="sub">· upload required</span>' : '');
+    const own = ME.role === 'owner' && !on ? `<button class="btn sm wv" title="The process goes on as if it were there; it still shows as missing" onclick="waiveDoc('${o.id}','${k}',${!wv})">${wv ? 'Undo' : 'Mark as done'}</button>` : '';
     return `<div class="li"><span class="${on ? 'ok' : (o.missing.includes(k) ? 'no' : '')}">${on ? '✓' : (o.missing.includes(k) ? '✕' : '○')} ${label}</span>
       <span class="row" style="gap:8px">${f ? `<a href="#" onclick="openDoc('${o.id}','${k}');return false">${esc(f.name)}</a>` : ''}
       <label class="btn sm gh" style="display:flex;align-items:center">${f ? 'Replace' : 'Upload'}<input type="file" hidden onchange="upDoc('${o.id}','${k}',this)"></label>
-      ${up ? (f ? `<button class="btn sm" onclick="tickDoc('${o.id}','${k}',false)">Remove</button>` : '') : `<button class="btn sm" onclick="tickDoc('${o.id}','${k}',${!on})">${on ? 'Undo' : 'Mark done'}</button>`}${naBox}</span></div>`;
+      ${up ? (f ? `<button class="btn sm" onclick="tickDoc('${o.id}','${k}',false)">Remove</button>` : '') : `<button class="btn sm" onclick="tickDoc('${o.id}','${k}',${!on})">${on ? 'Undo' : 'Mark done'}</button>`}${own}${naBox}</span></div>`;
   };
   const total = (g) => g.filter((k) => o.docs[k]).length;
   $('#main').innerHTML = `
@@ -332,8 +334,7 @@ async function objectView(id) {
     <div class="row" style="gap:8px;margin-top:8px"><span class="chip">Source: ${esc(o.channel)}</span>${o.partner ? `<span class="chip">Partner: ${esc(o.partner)}</span>` : ''}<span class="chip gray">Owner: ${esc(o.owner || '—')}</span></div></div>
     ${boss ? `${o.stage > 1 ? '<button class="btn" onclick="stage(-1)">← Back a stage</button>' : ''}${o.stage < stages.length ? `<button class="btn pri" onclick="stage(1)">Move to “${esc(stages[o.stage])}”</button>` : ''}` : ''}</div>
   <section class="card"><div class="prog" style="grid-template-columns:repeat(${stages.length},minmax(0,1fr))">${stages.map((n, i) => `<div class="${i + 1 < o.stage || o.status === 'closed' ? 'd' : i + 1 === o.stage ? 'c' : ''}"><i></i><span>${esc(n)}${i + 1 === o.stage && o.status !== 'closed' ? ' · now' : ''}</span></div>`).join('')}</div>
-    ${miss.length ? `<div class="ban">To move on: ${miss.map(esc).join(', ')}.${ME.role === 'owner' && o.status === 'active' && o.stage < stages.length ? `
-      <div style="margin-top:10px"><button class="btn sm ovr" onclick="overrideStage()">🔓 Override — move to “${esc(stages[o.stage])}” anyway</button></div>` : ''}</div>` : ''}
+    ${miss.length ? `<div class="ban">To move on: ${miss.map(esc).join(', ')}.</div>` : ''}
     <div class="sub" style="margin-top:8px">The project moves on by itself once a step is complete: documents uploaded, inspection booked, report attached, re-inspection booked.</div></section>
   <section class="card" id="booking"><div class="row" style="margin-bottom:12px"><h2>Booking</h2><div class="sp"></div><span class="sub">Goes to the team Google Calendar and to the inspector in Telegram</span></div>
     <div class="cols" style="gap:14px">${(o.kind === 'handover' ? [['snag', 'Inspection', o.inspectionDate, o.inspectionTime], ['desnag', 'Re-inspection', o.reinspectionDate, o.reinspectionTime]] : [['snag', 'Inspection', o.inspectionDate, o.inspectionTime]]).map(([k, label, d, tm]) => `
@@ -357,9 +358,9 @@ async function objectView(id) {
           <div><div class="lab">Property</div>${o.ptype ? esc(o.ptype) : '<span class="red">missing</span>'}</div><div><div class="lab">Area</div><b style="font-weight:600">${areaTxt(o)}</b></div>
           <div><div class="lab">Package</div>${esc(o.package)}</div>
           <div style="grid-column:1/-1"><div class="lab">Documents folder</div>${o.driveUrl && /^https:\/\//.test(o.driveUrl) ? `<a href="${esc(o.driveUrl)}" target="_blank" rel="noopener">Open Google Drive folder</a>` : '<span class="sub">—</span>'}${o.imported ? ' <span class="chip gray">imported from Trello</span>' : ''}</div>
-          ${boss ? `<div><div class="lab">Package price (incl. VAT)</div><b style="font-weight:600">${fmt(o.price)} AED</b> · <a href="#" onclick="setPaid(${!o.paid});return false">${o.paid ? 'paid' : 'not paid'}</a></div>` : ME.role === 'partner' && o.finance ? `<div><div class="lab">Package price (incl. VAT)</div><b style="font-weight:600">${fmt(o.price)} AED</b> · ${o.paid ? 'paid' : 'not paid yet'}</div>` : '<div></div>'}
+          ${ME.role === 'owner' ? `<div><div class="lab">Package price (incl. VAT)</div><b style="font-weight:600">${fmt(o.price)} AED</b> · <a href="#" onclick="setPaid(${!o.paid});return false">${o.paid ? 'paid' : 'not paid'}</a></div>` : boss ? `<div><div class="lab">Client payment</div><a href="#" onclick="setPaid(${!o.paid});return false">${o.paid ? 'paid' : 'not paid'}</a></div>` : '<div></div>'}
           ${o.finance && ME.role === 'owner' ? `<div style="grid-column:1/-1"><div class="lab">Money</div>${money(o.finance)}</div>` : ''}
-          ${o.finance && ME.role === 'partner' ? `<div style="grid-column:1/-1"><div class="lab">Your commission</div><b>${fmt(o.finance.commission)} AED</b> <span class="chip st-${o.finance.status}">${stLabel(o.finance.status)}</span> <span class="sub">from ${fmt(o.finance.net)} AED without VAT</span></div>` : ''}
+          ${o.finance && ME.role === 'partner' ? `<div style="grid-column:1/-1"><div class="lab">Your commission</div><b>${fmt(o.finance.commission)} AED</b> <span class="chip st-${o.finance.status}">${stLabel(o.finance.status)}</span></div>` : ''}
           <div><div class="lab">Next developer follow-up</div>${boss ? `<input type="date" value="${o.nextFollowup || ''}" onchange="patch({nextFollowup:this.value||null})" style="border:1px solid #CFD8D3;border-radius:8px;height:34px;padding:0 8px">` : dfmt(o.nextFollowup)}</div>
         </div></section>
       ${CFG.groups[o.kind].map(([g, ks]) => `<section class="card"><div class="row"><h2>${esc(g)}</h2><div class="sp"></div><span class="sub">${total(ks)} of ${ks.length}</span></div>${ks.map(docRow).join('')}</section>`).join('')}
@@ -391,15 +392,11 @@ async function objectView(id) {
   });
   window.unbook = async (k) => { if (!confirm('Cancel this booking? It is removed from the calendar.')) return; await patch(k === 'desnag' ? {reinspectionDate: null, reinspectionTime: null} : {inspectionDate: null, inspectionTime: null}); };
   window.sendVisit = async (k) => { try { await api(`/api/crm/objects/${id}/send-visit`, {method: 'POST', json: {k}}); toast('Sent to ' + (o.inspector || 'inspector') + ' in Telegram'); } catch (e) { toast(e.message); } };
-  window.overrideStage = async () => {
-    if (!confirm(`Owner override: move this project to “${stages[o.stage]}” even though these are missing:\n\n• ${miss.join('\n• ')}\n\nThe override is recorded in the project history.`)) return;
-    try { await api(`/api/crm/objects/${id}/stage`, {method: 'POST', json: {dir: 1, force: true}}); reload(); } catch (e) { toast(e.message); }
-  };
   window.stage = async (dir) => { try { await api(`/api/crm/objects/${id}/stage`, {method: 'POST', json: {dir}}); reload(); } catch (e) { toast(e.message); } };
   $('#fu').onsubmit = async (e) => { e.preventDefault(); const f = Object.fromEntries(new FormData(e.target)); if (!f.body.trim()) return; try { await api(`/api/crm/objects/${id}/events`, {method: 'POST', json: {kind: 'followup', ...f}}); reload(); } catch (err) { toast(err.message); } };
   $('#cm').onsubmit = async (e) => { e.preventDefault(); const f = Object.fromEntries(new FormData(e.target)); if (!f.body.trim()) return; try { await api(`/api/crm/objects/${id}/events`, {method: 'POST', json: {kind: 'comment', body: f.body}}); reload(); } catch (err) { toast(err.message); } };
   window.editObj = () => modal(`<h2 style="margin-bottom:14px">Edit project</h2><form id="ef" class="grid2">
-    ${[['client_name', 'Client name', o.client.name], ['client_phone', 'Phone', o.client.phone], ['client_email', 'Email', o.client.email], ['building', 'Building', o.building], ['unit', 'Unit', o.unit], ['developer', 'Developer', o.developer], ['area', 'Area', o.area], ['price', 'Package price, AED', o.price], ['partner', 'Partner', o.partner || ''], ...(ME.role === 'owner' ? [['customCommission', 'Custom commission, AED (empty = standard %)', o.customCommission ?? '']] : []), ['drive_url', 'Google Drive folder link', o.driveUrl || '']].map(([n, l, v]) => `<label class="f">${l}<input name="${n}" value="${esc(v)}"></label>`).join('')}
+    ${[['client_name', 'Client name', o.client.name], ['client_phone', 'Phone', o.client.phone], ['client_email', 'Email', o.client.email], ['building', 'Building', o.building], ['unit', 'Unit', o.unit], ['developer', 'Developer', o.developer], ['area', 'Area', o.area], ...(ME.role === 'owner' ? [['price', 'Package price, AED', o.price]] : []), ['partner', 'Partner', o.partner || ''], ...(ME.role === 'owner' ? [['customCommission', 'Custom commission, AED (empty = standard %)', o.customCommission ?? '']] : []), ['drive_url', 'Google Drive folder link', o.driveUrl || '']].map(([n, l, v]) => `<label class="f">${l}<input name="${n}" value="${esc(v)}"></label>`).join('')}
     <label class="f">Type<select name="ptype">${CFG.ptypes.map((x) => `<option ${x === o.ptype ? 'selected' : ''}>${x}</option>`).join('')}</select></label>
     <label class="f">Package<select name="package">${CFG.packages.map((x) => `<option ${x === o.package ? 'selected' : ''}>${x}</option>`).join('')}</select></label>
     <label class="f">Channel<select name="channel">${CFG.channels.map((x) => `<option ${x === o.channel ? 'selected' : ''}>${x}</option>`).join('')}</select></label>
@@ -409,6 +406,7 @@ async function objectView(id) {
 window.openDoc = async (id, k) => { try { const r = await api(`/api/crm/objects/${id}/docs/${k}/file`); (r.urls || [r.url]).forEach((u) => window.open(u, '_blank', 'noopener')); } catch (e) { toast(e.message); } };
 window.upDoc = async (id, k, inp) => { const f = inp.files[0]; if (!f) return; const fd = new FormData(); fd.append('file', f); toast('Uploading…'); try { await api(`/api/crm/objects/${id}/docs/${k}`, {method: 'POST', body: fd}); objectView(id); } catch (e) { toast(e.message); } };
 window.naDoc = async (id, k, v) => { try { await api(`/api/crm/objects/${id}/docs/${k}`, {method: 'POST', json: {na: v}}); objectView(id); } catch (e) { toast(e.message); } };
+window.waiveDoc = async (id, k, v) => { try { await api(`/api/crm/objects/${id}/docs/${k}`, {method: 'POST', json: {waive: v}}); objectView(id); } catch (e) { toast(e.message); } };
 window.tickDoc = async (id, k, v) => { try { await api(`/api/crm/objects/${id}/docs/${k}`, {method: 'POST', json: {done: v}}); objectView(id); } catch (e) { toast(e.message); } };
 window.doneTask = async (tid, v) => { try { await api('/api/crm/tasks/' + tid, {method: 'PATCH', json: {done: v}}); route(); } catch (e) { toast(e.message); } };
 
@@ -541,11 +539,11 @@ async function partnerView(id) {
   const mt = (ms) => `<div class="tw"><table><thead><tr><th>Month</th><th class="num">Leads</th><th class="num">Expected</th><th class="num">To pay</th><th class="num">Paid out</th></tr></thead><tbody>
     ${ms.map((m) => `<tr><td>${mfmt(m.month)}</td><td class="num">${m.leads}</td><td class="num">${fmt(m.pending)}</td><td class="num">${fmt(m.due)}</td><td class="num">${fmt(m.paid)}</td></tr>`).join('') || '<tr><td colspan="5" class="empty">Nothing yet.</td></tr>'}</tbody></table></div>`;
   const own = s.own, club = s.club;
-  $('#main').innerHTML = `<div class="row"><div>${id ? '<a href="#commissions">← Partners</a>' : ''}<div class="sub">Commissions are counted on the price without VAT</div><h1>${esc(s.name)}</h1></div></div>
+  $('#main').innerHTML = `<div class="row"><div>${id ? '<a href="#commissions">← Partners</a>' : ''}<div class="sub">Your Snaggit partner page</div><h1>${esc(s.name)}</h1></div></div>
   ${id ? '<div class="ban" style="background:var(--gl);color:var(--gd)">Preview: this is what the partner sees.</div>' : ''}
   ${own ? `<section><h2 style="margin-bottom:10px">My clients <span class="sub">· ${s.pct}%</span></h2>${kp(own)}
-    <div class="tw" style="margin-top:12px"><table><thead><tr><th>Date</th><th>Client</th><th>Property</th><th>Stage</th><th class="num">Price</th><th class="num">Without VAT</th><th class="num">Commission</th><th>Status</th></tr></thead><tbody>
-    ${own.deals.map((d) => `<tr ${id ? '' : `style="cursor:pointer" onclick="go('object','${d.id}')"`}><td>${dfmt(d.date)}</td><td>${esc(d.client)}</td><td>${esc(d.object)}</td><td>${d.closed ? '✓ Completed' : esc(d.stage)}</td><td class="num">${fmt(d.price)}</td><td class="num">${fmt(d.net)}</td><td class="num"><b>${fmt(d.amount)}</b> <span class="sub">${d.custom ? 'agreed' : d.pct + '%'}</span></td><td><span class="chip st-${d.status}">${stLabel(d.status)}</span></td></tr>`).join('') || '<tr><td colspan="8" class="empty">No deals yet.</td></tr>'}</tbody></table></div>
+    <div class="tw" style="margin-top:12px"><table><thead><tr><th>Date</th><th>Client</th><th>Property</th><th>Stage</th><th class="num">Commission</th><th>Status</th></tr></thead><tbody>
+    ${own.deals.map((d) => `<tr ${id ? '' : `style="cursor:pointer" onclick="go('object','${d.id}')"`}><td>${dfmt(d.date)}</td><td>${esc(d.client)}</td><td>${esc(d.object)}</td><td>${d.closed ? '✓ Completed' : esc(d.stage)}</td><td class="num"><b>${fmt(d.amount)}</b> <span class="sub">${d.custom ? 'agreed' : d.pct + '%'}</span></td><td><span class="chip st-${d.status}">${stLabel(d.status)}</span></td></tr>`).join('') || '<tr><td colspan="6" class="empty">No deals yet.</td></tr>'}</tbody></table></div>
     <h2 style="margin:16px 0 10px">By month</h2>${mt(own.months)}</section>` : ''}
   ${club ? `<section><h2 style="margin-bottom:10px">Brokers I brought in <span class="sub">· ${club.brokers} broker${club.brokers === 1 ? '' : 's'} · ${s.clubPct}%</span></h2>${kp(club)}
     <div class="card" style="margin-top:12px"><div class="lab" style="margin-bottom:8px">Where their deals are now</div><div class="row" style="gap:8px;flex-wrap:wrap">
@@ -556,8 +554,7 @@ async function partnerView(id) {
 
 async function commissions() {
   if (ME.role !== 'owner') { $('#main').innerHTML = '<div class="card">Owner only.</div>'; return; }
-  const [ps, cm, us, pr] = await Promise.all([api('/api/crm/partners/full'), api('/api/crm/commissions'), api('/api/crm/users'), api('/api/crm/prices')]);
-  const logins = us.users.filter((u) => u.approved && u.role !== 'owner');
+  const [ps, cm, pr] = await Promise.all([api('/api/crm/partners/full'), api('/api/crm/commissions'), api('/api/crm/prices')]);
   const f = state.cmf || 'due';
   const rows = cm.rows.filter((r) => f === 'all' || r.status === f);
   const tot = (st) => cm.rows.filter((r) => r.status === st).reduce((a, r) => a + r.amount, 0);
@@ -565,14 +562,14 @@ async function commissions() {
   <div class="kpis"><div class="card kpi"><div class="k">To pay</div><div class="v">${fmt(tot('due'))}</div><div class="d">AED · clients have paid</div></div>
     <div class="card kpi"><div class="k">Expected</div><div class="v">${fmt(tot('pending'))}</div><div class="d">AED · clients have not paid yet</div></div>
     <div class="card kpi"><div class="k">Paid out</div><div class="v">${fmt(tot('paid'))}</div><div class="d">AED</div></div></div>
-  <section><h2 style="margin-bottom:10px">Partners</h2><div class="tw"><table><thead><tr><th>Partner</th><th class="num">Own clients</th><th class="num">As club</th><th>Brought in by</th><th>CRM login</th><th class="num">Deals</th><th class="num">To pay</th><th class="num">Paid out</th><th></th></tr></thead><tbody>
+  <section><h2 style="margin-bottom:10px">Partners</h2><div class="tw"><table><thead><tr><th>Partner</th><th class="num">Own clients</th><th class="num">As club</th><th>Brought in by</th><th>Access</th><th class="num">Deals</th><th class="num">To pay</th><th class="num">Paid out</th><th></th></tr></thead><tbody>
   ${ps.partners.map((p) => `<tr><td>${esc(p.name)}</td>
     <td class="num"><input class="btn sm" style="width:64px;text-align:right" value="${p.pct}" onchange="setPartner('${p.id}',{pct:this.value})"> %</td>
     <td class="num"><input class="btn sm" style="width:64px;text-align:right" value="${p.clubPct}" onchange="setPartner('${p.id}',{clubPct:this.value})"> %${p.brokers ? `<div class="sub">${p.brokers} broker${p.brokers === 1 ? '' : 's'}</div>` : ''}</td>
     <td><select class="btn sm" onchange="setPartner('${p.id}',{parentId:this.value})"><option value="">nobody</option>${ps.partners.filter((c) => c.id !== p.id).map((c) => `<option value="${c.id}" ${c.id === p.parentId ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}</select></td>
-    <td><select class="btn sm" onchange="setPartner('${p.id}',{userId:this.value})"><option value="">no login</option>${logins.filter((u) => u.id === p.userId || !u.partner || u.partner === p.name).map((u) => `<option value="${u.id}" ${u.id === p.userId ? 'selected' : ''}>${esc(u.name)}</option>`).join('')}</select></td>
+    <td>${p.userId ? `<span class="chip st-paid">✓ ${esc(p.login || 'signed in')}</span>${p.joined ? ` <span class="sub">${dfmt(p.joined)}</span>` : ''} <a href="#" class="sub" onclick="invite('${p.id}');return false">new link</a>` : `<button class="btn sm ${p.invited ? '' : 'pri'}" onclick="invite('${p.id}')">${p.invited ? 'Link sent · new link' : 'Invite link'}</button>`}</td>
     <td class="num">${p.deals}</td><td class="num">${fmt(p.money.due)}</td><td class="num">${fmt(p.money.paid)}</td><td><a href="#partner/${p.id}">View as partner</a></td></tr>`).join('') || '<tr><td colspan="9" class="empty">No partners yet.</td></tr>'}</tbody></table></div>
-  <div class="sub" style="margin-top:6px">A partner logs in by opening the CRM and signing in with Telegram; approve them in Users &amp; roles, then pick their login here. “Own clients” is their % on deals they bring; “As club” is their % on deals of brokers they brought in (2nd level). On their page they see their own clients in full (read-only) and, for brokers they brought in, only money, lead counts and stages.</div></section>
+  <div class="sub" style="margin-top:6px">Send a partner their invite link: they open it, sign in with Telegram and see only their own page. Partners are not team members and do not appear in Users &amp; roles. A new link replaces the old one. “Own clients” is their % on deals they bring; “As club” is their % on deals of brokers they brought in (2nd level). On their page they see their own clients in full (read-only) and, for brokers they brought in, only money, lead counts and stages.</div></section>
   <section><div class="row" style="margin-bottom:10px"><h2>Commissions</h2><div class="sp"></div><div class="seg">${[['due', 'To pay'], ['pending', 'Expected'], ['paid', 'Paid out'], ['all', 'All']].map(([k, n]) => `<button class="${k === f ? 'on' : ''}" onclick="state.cmf='${k}';route()">${n}</button>`).join('')}</div></div>
   <div class="tw"><table><thead><tr><th>Partner</th><th>Client</th><th>Property</th><th class="num">Price</th><th class="num">Without VAT</th><th class="num">%</th><th class="num">Commission</th><th>Status</th><th></th></tr></thead><tbody>
   ${rows.map((r) => `<tr><td>${esc(r.partner)}${r.level === 2 ? ' <span class="sub">· club</span>' : ''}</td><td><a href="#object/${r.objectId}">${esc(r.client)}</a></td><td>${esc(r.object)}</td><td class="num">${fmt(r.price)}</td><td class="num">${fmt(r.net)}</td><td class="num">${r.custom ? 'custom' : r.pct}${r.standard ? '<div class="sub">list price</div>' : ''}</td><td class="num"><b>${fmt(r.amount)}</b></td>
@@ -583,6 +580,14 @@ async function commissions() {
     <div class="tw"><table id="prt"><thead><tr><th>Type</th>${CFG.packages.map((k) => `<th class="num">${esc(k)}</th>`).join('')}</tr></thead><tbody>
     ${CFG.ptypes.map((pt) => `<tr><td>${esc(pt)}</td>${CFG.packages.map((k) => `<td class="num"><input class="btn sm" style="width:90px;text-align:right" data-k="${esc(k + '|' + pt)}" value="${pr.prices[k + '|' + pt] ?? ''}" inputmode="decimal"></td>`).join('')}</tr>`).join('')}</tbody></table></div></section>`;
 }
+window.invite = async (pid) => {
+  try {
+    const r = await api(`/api/crm/partners/${pid}/invite`, {method: 'POST', json: {}});
+    modal(`<h2 style="margin-bottom:10px">Invite link</h2><div class="sub" style="margin-bottom:10px">Send it to the partner. They open it, sign in with Telegram and get their page. The link works once.</div>
+      <input id="invl" class="btn" style="width:100%;text-align:left" readonly value="${esc(r.url)}">
+      <div class="row" style="margin-top:12px"><div class="sp"></div><button class="btn" onclick="closeModal();route()">Close</button><button class="btn pri" onclick="navigator.clipboard.writeText($('#invl').value).then(()=>toast('Copied'))">Copy link</button></div>`, () => $('#invl').select());
+  } catch (e) { toast(e.message); }
+};
 window.savePrices = async () => {
   const prices = {}; document.querySelectorAll('#prt input').forEach((i) => { prices[i.dataset.k] = i.value.trim(); });
   try { await api('/api/crm/prices', {method: 'POST', json: {prices}}); toast('Prices saved · club commissions recalculated'); route(); } catch (e) { toast(e.message); }
@@ -605,6 +610,14 @@ window.setUser = async (id, b) => { try { await api('/api/crm/users/' + id, {met
 
 async function boot() {
   try { CFG = await (await fetch('/api/crm/config')).json(); } catch (e) { $('#main').innerHTML = '<div class="card red">Server not reachable.</div>'; return; }
+  const jm = location.hash.match(/^#join=([\w-]+)/);
+  if (jm) { sessionStorage.setItem('crmJoin', jm[1]); history.replaceState(null, '', location.pathname); }
+  const join = sessionStorage.getItem('crmJoin');
+  if (join && !TG && !LOGIN) return showLogin('Sign in with Telegram to open your Snaggit partner page.');
+  if (join) {
+    try { await api('/api/crm/partner/join', {method: 'POST', json: {token: join}}); sessionStorage.removeItem('crmJoin'); }
+    catch (e) { sessionStorage.removeItem('crmJoin'); if (e.message !== 'sign in') { $('#main').innerHTML = `<div class="card red">${esc(e.message)}</div>`; return; } }
+  }
   if (!TG && !LOGIN) return showLogin();
   try { ME = await api('/api/crm/me'); } catch (e) { if (e.message !== 'sign in') showLogin(e.message); return; }
   $('#av').textContent = ME.name.split(/\s+/).map((x) => x[0]).join('').slice(0, 2).toUpperCase();
