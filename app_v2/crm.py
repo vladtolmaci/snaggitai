@@ -32,21 +32,24 @@ DOCS = {  # kind -> label
     "payment": "Payment", "contract": "Signed contract", "report_primary": "Primary inspection report",
     "report_desnag": "Re-inspection report", "dewa": "DEWA", "chiller": "Chiller / AC", "service_charge": "Service charge",
     "handover": "Handover appointment", "poa": "Power of attorney",
+    "sent_primary": "Report sent to client (screenshot)", "dev_primary": "Logged in developer's system",
+    "sent_desnag": "Re-inspection report sent to client (screenshot)", "dev_desnag": "Re-inspection logged in developer's system",
     "details": "Client phone, e-mail, type and area",
 }
 GROUPS = {  # what the object card shows, in order
     "handover": [("Documents", ["passport", "eid", "oqood", "contact", "payment", "contract"]),
-                 ("Reports", ["report_primary", "report_desnag"]),
+                 ("Reports", ["report_primary", "sent_primary", "dev_primary", "report_desnag", "sent_desnag", "dev_desnag"]),
                  ("Handover prep", ["dewa", "chiller", "service_charge", "poa", "handover"])],
-    "inspection": [("Documents", ["contact", "payment", "contract"]), ("Reports", ["report_primary"])],
+    "inspection": [("Documents", ["contact", "payment", "contract"]), ("Reports", ["report_primary", "sent_primary", "dev_primary"])],
 }
 GATES = {  # to leave stage N you need these done (and "date" = inspection date set)
-    "handover": {1: ["passport", "eid", "oqood", "contact", "payment", "contract"], 2: ["date"], 3: ["report_primary"],
-                 5: ["report_desnag"], 6: ["dewa", "chiller", "service_charge", "poa", "handover"]},
-    "inspection": {1: ["contact", "payment", "date"], 2: ["report_primary"]},
+    "handover": {1: ["passport", "eid", "oqood", "contact", "payment", "contract"], 2: ["date"],
+                 3: ["report_primary", "sent_primary", "dev_primary"],
+                 5: ["report_desnag", "sent_desnag", "dev_desnag"], 6: ["dewa", "chiller", "service_charge", "poa", "handover"]},
+    "inspection": {1: ["contact", "payment", "date"], 2: ["report_primary", "sent_primary", "dev_primary"]},
 }
-OPTIONAL = ["eid", "chiller", "poa"]  # can be marked "not needed for this project"
-NA_LABEL = {"eid": "Not a resident"}  # wording of the "not needed" switch
+OPTIONAL = ["eid", "chiller", "poa", "dev_primary", "dev_desnag"]  # can be marked "not needed for this project"
+NA_LABEL = {"eid": "Not a resident", "dev_primary": "Not required", "dev_desnag": "Not required"}  # wording of the "not needed" switch
 UPLOAD_ONLY = [k for k in DOCS if k not in ("contact", "details")]  # a document counts only when its file is in the CRM
 FROM_DETAILS = ["contact"]  # done when the client phone and e-mail are filled in
 CHANNELS = ["Agent / broker", "Repeat client / referral", "Instagram / TikTok", "Website", "Developer", "Other"]
@@ -229,7 +232,8 @@ def missing(o: dict) -> list:
                 if not o["inspection_date"]:
                     out.append("date")
             elif not docs.get(k):
-                if (k == "report_primary" and not visit_over(o, "snag")) or (k == "report_desnag" and not visit_over(o, "desnag")):
+                if (k in ("report_primary", "sent_primary", "dev_primary") and not visit_over(o, "snag")) or \
+                        (k in ("report_desnag", "sent_desnag", "dev_desnag") and not visit_over(o, "desnag")):
                     continue
                 out.append(k)
     return out

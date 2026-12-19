@@ -318,7 +318,7 @@ async function objectView(id) {
     const opt = (CFG.optional || []).includes(k), up = (CFG.uploadOnly || []).includes(k);
     const naBox = opt ? `<label class="sub" style="display:flex;align-items:center;gap:6px;cursor:pointer"><input type="checkbox" ${na ? 'checked' : ''} onchange="naDoc('${o.id}','${k}',this.checked)">${esc((CFG.naLabel || {})[k] || 'Not needed')}</label>` : '';
     if ((CFG.fromDetails || []).includes(k)) return `<div class="li"><span class="${on ? 'ok' : (o.missing.includes(k) ? 'no' : '')}">${on ? '✓' : (o.missing.includes(k) ? '✕' : '○')} ${esc(CFG.docs[k])}</span><span class="sub">${on ? 'from client details' : 'fill in phone and e-mail (Edit)'}</span></div>`;
-    if (na) return `<div class="li"><span class="mu">— ${esc(CFG.docs[k])} · ${k === 'eid' ? 'not a resident — no Emirates ID' : 'not needed for this project'}</span><span class="row" style="gap:8px">${naBox}</span></div>`;
+    if (na) return `<div class="li"><span class="mu">— ${esc(CFG.docs[k])} · ${k === 'eid' ? 'not a resident — no Emirates ID' : ((CFG.naLabel || {})[k] || 'Not needed').toLowerCase() + ' for this project'}</span><span class="row" style="gap:8px">${naBox}</span></div>`;
     const wv = (o.waived || []).includes(k);
     const label = esc(CFG.docs[k]) + (wv && !on ? ' <span class="chip wvd" title="The process goes on without it; it still shows as missing">Waived</span>' : up && !on ? ' <span class="sub">· upload required</span>' : '');
     const own = ME.role === 'owner' && !on ? `<button class="btn sm wv" title="${wv ? 'Make it required again' : 'Let the process go on without it — it still shows as missing'}" onclick="waiveDoc('${o.id}','${k}',${!wv})">${wv ? 'Undo waive' : 'Mark as waived'}</button>` : '';
