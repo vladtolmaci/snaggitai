@@ -816,6 +816,8 @@ async def export(req: Request, month: str):
                 links = r["path"][4:].split("\n")
                 async with httpx.AsyncClient(timeout=120, follow_redirects=True) as h:
                     for n, link in enumerate(links, 1):
+                        if ".supabase.co/" not in link:
+                            continue  # Google Drive links need the owner's sign-in: not downloadable here
                         got = await h.get(link)
                         if got.status_code < 300:
                             z.writestr(folder + (f" part {n}" if len(links) > 1 else "") + ".pdf", got.content)
