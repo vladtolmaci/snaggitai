@@ -164,8 +164,29 @@ def docs_of(o: dict) -> dict:
     return docs
 
 
+VISIT_HOURS = 2
+
+
+def visit_over(o: dict, k: str) -> bool:
+    """Has the (re-)inspection already taken place? Until then its report is not expected."""
+    d = o.get("inspection_date" if k == "snag" else "reinspection_date")
+    if not d:
+        return False
+    tm = o.get("inspection_time" if k == "snag" else "reinspection_time")
+    end = o.get("inspection_end" if k == "snag" else "reinspection_end")
+    now = datetime.now(DUBAI)
+    if not tm:
+        return now.date() > d
+    start = datetime.fromisoformat(f"{d.isoformat()}T{tm}:00").replace(tzinfo=DUBAI)
+    fin = datetime.fromisoformat(f"{d.isoformat()}T{end}:00").replace(tzinfo=DUBAI) if end else None
+    if not fin or fin <= start:
+        fin = start + timedelta(hours=VISIT_HOURS)
+    return now >= fin
+
+
 def missing(o: dict) -> list:
-    """Required items still missing for the current stage and every stage before it."""
+    """Required items still missing for the current stage and every stage before it.
+    A report only counts as missing once its visit is over."""
     docs = docs_of(o)
     out = []
     if not (o["client_phone"] and o["client_email"] and o["area"] and o["ptype"]):
@@ -178,6 +199,8 @@ def missing(o: dict) -> list:
                 if not o["inspection_date"]:
                     out.append("date")
             elif not docs.get(k):
+                if (k == "report_primary" and not visit_over(o, "snag")) or (k == "report_desnag" and not visit_over(o, "desnag")):
+                    continue
                 out.append(k)
     return out
 
@@ -342,6 +365,9 @@ async def patch_object(oid: uuid.UUID, req: Request):
             if v and not re.fullmatch(r"([01]\d|2[0-3]):[0-5]\d", v):
                 raise HTTPException(400, "time must be HH:MM")
             args.append(v); sets.append(f"{col}=${len(args)}")
+    for keys, col in ((("inspectionDate", "inspectionTime"), "inspection_end"), (("reinspectionDate", "reinspectionTime"), "reinspection_end")):
+        if any(k in b for k in keys):
+            sets.append(f"{col}=null")  # booked in the CRM: the visit lasts the standard time
     if "inspectorId" in b:
         args.append(uuid.UUID(b["inspectorId"]) if b["inspectorId"] else None); sets.append(f"inspector_id=${len(args)}")
     async with S.pool.acquire() as c, c.transaction():

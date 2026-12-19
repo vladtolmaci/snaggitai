@@ -106,8 +106,12 @@ def _body(o, k):
     tm = o["inspection_time"] if k == "snag" else o["reinspection_time"]
     if tm:
         st = datetime.fromisoformat(f"{d.isoformat()}T{tm}:00")
+        fe = o["inspection_end"] if k == "snag" else o["reinspection_end"]
+        fin = datetime.fromisoformat(f"{d.isoformat()}T{fe}:00") if fe else None
+        if not fin or fin <= st:
+            fin = st + timedelta(hours=VISIT_HOURS)
         start = {"dateTime": st.isoformat(), "timeZone": "Asia/Dubai"}
-        end = {"dateTime": (st + timedelta(hours=VISIT_HOURS)).isoformat(), "timeZone": "Asia/Dubai"}
+        end = {"dateTime": fin.isoformat(), "timeZone": "Asia/Dubai"}
     else:
         start, end = {"date": d.isoformat()}, {"date": (d + timedelta(days=1)).isoformat()}
     from . import crm
@@ -175,6 +179,11 @@ def _when(ev):
     return None, None
 
 
+def _end(ev):
+    e = (ev.get("end") or {}).get("dateTime")
+    return datetime.fromisoformat(e.replace("Z", "+00:00")).astimezone(DUBAI).strftime("%H:%M") if e else None
+
+
 async def pull_once():
     tok = await S.pool.fetchval("select sync_token from app.crm_gcal_state where id=1")
     params = {"maxResults": 250, "showDeleted": "true"}
@@ -222,6 +231,7 @@ async def _apply(ev, oid, k):
     if not link or link["event_id"] != ev["id"] or link["updated"] == ev.get("updated"):
         return 0  # not our current event, or our own write
     dcol, tcol = ("inspection_date", "inspection_time") if k == "snag" else ("reinspection_date", "reinspection_time")
+    ecol = "inspection_end" if k == "snag" else "reinspection_end"
     what = "Re-inspection" if k == "desnag" else "Inspection"
     async with S.pool.acquire() as c, c.transaction():
         o = await c.fetchrow(f"select {dcol} d, {tcol} t from app.crm_objects where id=$1 for update", oid)
@@ -234,6 +244,7 @@ async def _apply(ev, oid, k):
             return 1
         d, t = _when(ev)
         await c.execute("update app.crm_gcal set updated=$3 where object_id=$1 and kind=$2", oid, k, ev.get("updated"))
+        await c.execute(f"update app.crm_objects set {ecol}=$2 where id=$1", oid, _end(ev) if t else None)
         if d and (d != o["d"] or t != o["t"]):
             await c.execute(f"update app.crm_objects set {dcol}=$2, {tcol}=$3, updated_at=now() where id=$1", oid, d, t)
             await crm.log_event(c, oid, "system", f"{what} moved in Google Calendar to {d.strftime('%d %b')}" + (f" {t}" if t else ""), None)
@@ -292,12 +303,14 @@ async def _adopt(ev):
         if k == "desnag" and o["kind"] != "handover":
             k = "snag"
         dcol, tcol = ("inspection_date", "inspection_time") if k == "snag" else ("reinspection_date", "reinspection_time")
+        ecol = "inspection_end" if k == "snag" else "reinspection_end"
         what = "Re-inspection" if k == "desnag" else "Inspection"
         async with S.pool.acquire() as c, c.transaction():
             if await c.fetchval("select 1 from app.crm_gcal where object_id=$1 and kind=$2", o["id"], k):
                 hits = []  # already booked from another event: let a person decide
             else:
-                await c.execute(f"update app.crm_objects set {dcol}=$2, {tcol}=$3, updated_at=now() where id=$1", o["id"], d, t)
+                await c.execute(f"update app.crm_objects set {dcol}=$2, {tcol}=$3, {ecol}=$4, updated_at=now() where id=$1",
+                                o["id"], d, t, _end(ev) if t else None)
                 await c.execute("insert into app.crm_gcal (object_id, kind, event_id, updated) values ($1,$2,$3,$4)",
                                 o["id"], k, ev["id"], ev.get("updated"))
                 await crm.log_event(c, o["id"], "system", f"{what} booked from Google Calendar: {d.strftime('%d %b')}"
