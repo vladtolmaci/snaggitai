@@ -292,6 +292,10 @@ async function newObject() {
         <label class="f" id="ccw" style="display:none">Payout to the partner, AED<input name="customCommission" inputmode="decimal" placeholder="e.g. 2000"><span class="sub">Instead of their standard %: a fixed amount agreed for this deal. Counted against the deal like any commission.</span></label></div></div></section>
     <div class="row"><div class="sp"></div><a class="btn" href="#objects" style="display:flex;align-items:center">Cancel</a><button class="btn pri" type="submit">Create project</button></div>
   </form>`;
+  let PR = {}; try { PR = (await api('/api/crm/prices')).prices; } catch (e) { /* no list yet */ }
+  let auto = '';
+  const fill = () => { const f = $('#nf'); const v = PR[f.package.value + '|' + f.ptype.value]; if (v != null && (!f.price.value || f.price.value === auto)) { f.price.value = auto = String(Math.round(v * 1.05 * 100) / 100); } };
+  $('#nf').package.onchange = fill; $('#nf').ptype.onchange = fill; fill();
   $('#nf').onsubmit = async (e) => {
     e.preventDefault(); const f = Object.fromEntries(new FormData(e.target)); const b = e.submitter; b.disabled = true;
     try {
@@ -527,7 +531,7 @@ const money = (f) => `<div class="tw"><table><tbody>
   <tr><td>Price incl. VAT</td><td class="num">${fmt(f.price)}</td></tr>
   <tr><td class="sub">VAT 5%</td><td class="num sub">− ${fmt(f.vat)}</td></tr>
   <tr><td>Without VAT</td><td class="num">${fmt(f.net)}</td></tr>
-  ${f.commissions.map((m) => `<tr><td class="sub">${m.level === 2 ? 'Club' : 'Partner'} · ${esc(m.partner)} ${m.custom ? 'custom' : m.pct + '%'} <span class="chip st-${m.status}">${stLabel(m.status)}</span></td><td class="num sub">− ${fmt(m.amount)}</td></tr>`).join('')}
+  ${f.commissions.map((m) => `<tr><td class="sub">${m.level === 2 ? 'Club' : 'Partner'} · ${esc(m.partner)} ${m.custom ? 'custom' : m.pct + '%'}${m.standard ? ` <span class="sub">of list price ${fmt(m.base)}</span>` : ''} <span class="chip st-${m.status}">${stLabel(m.status)}</span></td><td class="num sub">− ${fmt(m.amount)}</td></tr>`).join('')}
   <tr><td><b>Profit</b></td><td class="num"><b>${fmt(f.profit)}</b></td></tr></tbody></table></div>`;
 
 async function partnerView(id) {
@@ -552,7 +556,7 @@ async function partnerView(id) {
 
 async function commissions() {
   if (ME.role !== 'owner') { $('#main').innerHTML = '<div class="card">Owner only.</div>'; return; }
-  const [ps, cm, us] = await Promise.all([api('/api/crm/partners/full'), api('/api/crm/commissions'), api('/api/crm/users')]);
+  const [ps, cm, us, pr] = await Promise.all([api('/api/crm/partners/full'), api('/api/crm/commissions'), api('/api/crm/users'), api('/api/crm/prices')]);
   const logins = us.users.filter((u) => u.approved && u.role !== 'owner');
   const f = state.cmf || 'due';
   const rows = cm.rows.filter((r) => f === 'all' || r.status === f);
@@ -571,10 +575,18 @@ async function commissions() {
   <div class="sub" style="margin-top:6px">A partner logs in by opening the CRM and signing in with Telegram; approve them in Users &amp; roles, then pick their login here. “Own clients” is their % on deals they bring; “As club” is their % on deals of brokers they brought in (2nd level). On their page they see their own clients in full (read-only) and, for brokers they brought in, only money, lead counts and stages.</div></section>
   <section><div class="row" style="margin-bottom:10px"><h2>Commissions</h2><div class="sp"></div><div class="seg">${[['due', 'To pay'], ['pending', 'Expected'], ['paid', 'Paid out'], ['all', 'All']].map(([k, n]) => `<button class="${k === f ? 'on' : ''}" onclick="state.cmf='${k}';route()">${n}</button>`).join('')}</div></div>
   <div class="tw"><table><thead><tr><th>Partner</th><th>Client</th><th>Property</th><th class="num">Price</th><th class="num">Without VAT</th><th class="num">%</th><th class="num">Commission</th><th>Status</th><th></th></tr></thead><tbody>
-  ${rows.map((r) => `<tr><td>${esc(r.partner)}${r.level === 2 ? ' <span class="sub">· club</span>' : ''}</td><td><a href="#object/${r.objectId}">${esc(r.client)}</a></td><td>${esc(r.object)}</td><td class="num">${fmt(r.price)}</td><td class="num">${fmt(r.net)}</td><td class="num">${r.custom ? 'custom' : r.pct}</td><td class="num"><b>${fmt(r.amount)}</b></td>
+  ${rows.map((r) => `<tr><td>${esc(r.partner)}${r.level === 2 ? ' <span class="sub">· club</span>' : ''}</td><td><a href="#object/${r.objectId}">${esc(r.client)}</a></td><td>${esc(r.object)}</td><td class="num">${fmt(r.price)}</td><td class="num">${fmt(r.net)}</td><td class="num">${r.custom ? 'custom' : r.pct}${r.standard ? '<div class="sub">list price</div>' : ''}</td><td class="num"><b>${fmt(r.amount)}</b></td>
     <td><span class="chip st-${r.status}">${stLabel(r.status)}</span>${r.paidOut ? ` <span class="sub">${dfmt(r.paidOut)}</span>` : ''}</td>
-    <td>${r.status === 'paid' ? `<button class="btn sm gh" onclick="payComm('${r.objectId}',${r.level},false)">Undo</button>` : `<button class="btn sm ${r.status === 'due' ? 'pri' : ''}" onclick="payComm('${r.objectId}',${r.level},true)">Mark paid</button>`}</td></tr>`).join('') || '<tr><td colspan="9" class="empty">Nothing here.</td></tr>'}</tbody></table></div></section>`;
+    <td>${r.status === 'paid' ? `<button class="btn sm gh" onclick="payComm('${r.objectId}',${r.level},false)">Undo</button>` : `<button class="btn sm ${r.status === 'due' ? 'pri' : ''}" onclick="payComm('${r.objectId}',${r.level},true)">Mark paid</button>`}</td></tr>`).join('') || '<tr><td colspan="9" class="empty">Nothing here.</td></tr>'}</tbody></table></div></section>
+  <section><div class="row" style="margin-bottom:10px"><h2>Standard prices, AED without VAT</h2><div class="sp"></div><button class="btn pri" onclick="savePrices()">Save prices</button></div>
+    <div class="sub" style="margin-bottom:8px">As in the price sheets (+5% VAT on top). Clubs (2nd level) earn their % on this price for the deal's package and property type, whatever the deal closed at. New projects get this price + VAT filled in.</div>
+    <div class="tw"><table id="prt"><thead><tr><th>Type</th>${CFG.packages.map((k) => `<th class="num">${esc(k)}</th>`).join('')}</tr></thead><tbody>
+    ${CFG.ptypes.map((pt) => `<tr><td>${esc(pt)}</td>${CFG.packages.map((k) => `<td class="num"><input class="btn sm" style="width:90px;text-align:right" data-k="${esc(k + '|' + pt)}" value="${pr.prices[k + '|' + pt] ?? ''}" inputmode="decimal"></td>`).join('')}</tr>`).join('')}</tbody></table></div></section>`;
 }
+window.savePrices = async () => {
+  const prices = {}; document.querySelectorAll('#prt input').forEach((i) => { prices[i.dataset.k] = i.value.trim(); });
+  try { await api('/api/crm/prices', {method: 'POST', json: {prices}}); toast('Prices saved · club commissions recalculated'); route(); } catch (e) { toast(e.message); }
+};
 window.setPartner = async (id, b) => { try { await api('/api/crm/partners/' + id, {method: 'PATCH', json: b}); route(); } catch (e) { toast(e.message); } };
 window.addPartner = async () => { const n = prompt('Partner name'); if (!n) return; try { await api('/api/crm/partners', {method: 'POST', json: {name: n}}); route(); } catch (e) { toast(e.message); } };
 window.payComm = async (oid, lvl, paid) => { try { await api(`/api/crm/commissions/${oid}/${lvl}`, {method: 'POST', json: {paid}}); route(); } catch (e) { toast(e.message); } };
