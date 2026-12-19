@@ -1464,8 +1464,9 @@ async def partners_stats(req: Request):
     ps = await S.pool.fetch("select id, name, pct, club_pct, parent_id, access_hash is not null has_link, last_seen_at from app.crm_partners order by name")
     ds = await S.pool.fetch("""select o.partner_id, o.created_at, o.package_price from app.crm_objects o
                                where o.partner_id is not null and o.status<>'cancelled'""")
-    cm = await S.pool.fetch("""select m.partner_id, m.amount, m.paid_out_at, o.paid from app.crm_commissions m
+    cm = await S.pool.fetch("""select m.partner_id, m.amount, m.paid_out_at, o.paid, o.created_at from app.crm_commissions m
                                join app.crm_objects o on o.id=m.object_id where o.status<>'cancelled'""")
+    mk = lambda d: d.astimezone(DUBAI).strftime("%Y-%m")
     out = []
     for p in ps:
         mine = [d for d in ds if d["partner_id"] == p["id"]]
@@ -1478,17 +1479,28 @@ async def partners_stats(req: Request):
             if k in by_m:
                 by_m[k] += 1
         mc = [r for r in cm if r["partner_id"] == p["id"]]
+        bym = {}
+        for d in mine:
+            x = bym.setdefault(mk(d["created_at"]), {"deals": 0, "gross": 0.0, "earned": 0.0, "due": 0.0})
+            x["deals"] += 1; x["gross"] += float(d["package_price"] or 0)
+        for r in mc:
+            x = bym.setdefault(mk(r["created_at"]), {"deals": 0, "gross": 0.0, "earned": 0.0, "due": 0.0})
+            x["earned"] += float(r["amount"])
+            if r["paid"] and not r["paid_out_at"]:
+                x["due"] += float(r["amount"])
         out.append({"id": p["id"].hex, "name": p["name"], "pct": float(p["pct"]), "clubPct": float(p["club_pct"]),
                     "brokers": sum(1 for x in ps if x["parent_id"] == p["id"]),
                     "deals": len(mine), "deals90": sum(1 for d in mine if (now - d["created_at"].astimezone(DUBAI)).days <= 90),
                     "gross": round(sum(float(d["package_price"] or 0) for d in mine), 2),
                     "earned": round(sum(float(r["amount"]) for r in mc), 2), "money": _money(mc),
                     "last": iso(last.astimezone(DUBAI).date()) if last else None, "days": days, "segment": seg,
-                    "months": [by_m[m] for m in months], "link": p["has_link"],
+                    "months": [by_m[m] for m in months], "link": p["has_link"], "byMonth": bym,
                     "seen": iso(p["last_seen_at"].astimezone(DUBAI).date()) if p["last_seen_at"] else None})
     total_m = await S.pool.fetchval("""select count(*) from app.crm_objects where status<>'cancelled'
                                        and to_char(created_at at time zone 'Asia/Dubai','YYYY-MM')=$1""", months[-1])
-    return {"partners": out, "months": months, "dealsThisMonth": total_m}
+    per_m = {r["m"]: r["n"] for r in await S.pool.fetch("""select to_char(created_at at time zone 'Asia/Dubai','YYYY-MM') m, count(*) n
+                                                            from app.crm_objects where status<>'cancelled' group by 1""")}
+    return {"partners": out, "months": months, "dealsThisMonth": total_m, "dealsByMonth": per_m}
 
 
 def _months_back(m: str, k: int) -> str:
@@ -1534,8 +1546,8 @@ async def commission_paid(oid: uuid.UUID, level: int, req: Request):
 
 @router.get("/api/crm/partner/summary")
 async def partner_summary(req: Request, partner: str = ""):
-    """A partner's own page. Their own clients: full detail. Deals of brokers they brought in (club, 2nd level):
-    only money, lead counts and how many deals sit in each stage."""
+    """A partner's page. Every deal that pays them: their own clients (level 1) and clients of brokers they brought in
+    (club, level 2): client, broker, estimate by property type, where the deal is now, their commission. Read-only."""
     u = await who(req)
     if u["crm"] == "partner":
         pid = u["partner_id"]
@@ -1547,45 +1559,32 @@ async def partner_summary(req: Request, partner: str = ""):
     p = await S.pool.fetchrow("select name, pct, club_pct from app.crm_partners where id=$1", pid)
     if not p:
         raise HTTPException(404, "partner not found")
-    rows = await S.pool.fetch("""select m.level, m.amount, m.pct, m.base, m.custom, m.paid_out_at, o.paid, o.created_at, o.client_name,
-                                 o.building, o.unit, o.stage, o.kind, o.package_price, o.id oid, o.status from app.crm_commissions m
-                                 join app.crm_objects o on o.id=m.object_id where m.partner_id=$1 and o.status<>'cancelled'
-                                 order by o.created_at desc""", pid)
+    rows = await S.pool.fetch("""select m.level, m.amount, m.pct, m.base, m.custom, m.standard, m.paid_out_at, o.paid, o.created_at, o.client_name,
+                                 o.building, o.unit, o.stage, o.kind, o.package, o.ptype, o.package_price, o.id oid, o.status, b.name broker
+                                 from app.crm_commissions m join app.crm_objects o on o.id=m.object_id
+                                 left join app.crm_partners b on b.id=o.partner_id
+                                 where m.partner_id=$1 and o.status<>'cancelled' order by o.created_at desc""", pid)
+    price = {(r["package"], r["ptype"]): float(r["price"]) for r in await S.pool.fetch("select package, ptype, price from app.crm_prices")}
 
-    def months(rs):
-        out = {}
-        for r in rs:
-            m = r["created_at"].astimezone(DUBAI).strftime("%Y-%m")
-            x = out.setdefault(m, {"month": m, "leads": 0, "pending": 0.0, "due": 0.0, "paid": 0.0})
-            x["leads"] += 1
-            x["paid" if r["paid_out_at"] else ("due" if r["paid"] else "pending")] += float(r["amount"])
-        return sorted(out.values(), key=lambda x: x["month"], reverse=True)
+    def deal(r):
+        est = price.get((r["package"], r["ptype"]))
+        if est is None and r["package_price"] is not None:
+            est = split_vat(r["package_price"])[0]
+        st = STAGES[r["kind"]]
+        return {"id": r["oid"].hex if r["level"] == 1 else None, "level": r["level"], "client": r["client_name"] or "—",
+                "broker": r["broker"] if r["level"] == 2 else None, "object": f"{r['building']} · {r['unit']}",
+                "type": " · ".join(x for x in (r["ptype"], r["package"]) if x), "estimate": est,
+                "stage": st[r["stage"] - 1], "step": r["stage"], "steps": len(st), "closed": r["status"] == "closed",
+                "pct": float(r["pct"]), "custom": r["custom"], "amount": float(r["amount"]),
+                "status": "paid" if r["paid_out_at"] else ("due" if r["paid"] else "pending"),
+                "date": iso(r["created_at"].astimezone(DUBAI).date()), "month": r["created_at"].astimezone(DUBAI).strftime("%Y-%m")}
 
+    deals = [deal(r) for r in rows]
     own_n = await S.pool.fetchval("select count(*) from app.crm_objects where partner_id=$1 and status<>'cancelled'", pid)
-    own = [r for r in rows if r["level"] == 1]
-    out = {"name": p["name"], "pct": float(p["pct"]), "clubPct": float(p["club_pct"]), "money": _money(rows), "own": None, "club": None}
-    if own_n or own:
-        out["own"] = {"leads": own_n, "money": _money(own), "months": months(own), "deals": [
-            {"id": r["oid"].hex, "client": r["client_name"], "object": f"{r['building']} · {r['unit']}",
-             "stage": STAGES[r["kind"]][r["stage"] - 1], "closed": r["status"] == "closed",
-             "pct": float(r["pct"]), "custom": r["custom"], "amount": float(r["amount"]),
-             "status": "paid" if r["paid_out_at"] else ("due" if r["paid"] else "pending"),
-             "date": iso(r["created_at"].astimezone(DUBAI).date())} for r in own]}
-    brokers = await S.pool.fetchval("select count(*) from app.crm_partners where parent_id=$1", pid)
-    if brokers:
-        club = [r for r in rows if r["level"] == 2]
-        deals = await S.pool.fetch("""select o.kind, o.stage, o.status from app.crm_objects o join app.crm_partners b on b.id=o.partner_id
-                                      where b.parent_id=$1 and o.status<>'cancelled'""", pid)
-        pipe = {}
-        for k in STAGES:
-            for i, n in enumerate(STAGES[k], 1):
-                c = sum(1 for d in deals if d["kind"] == k and d["stage"] == i)
-                if c:
-                    pipe.setdefault(n, 0)
-                    pipe[n] += c
-        out["club"] = {"brokers": brokers, "leads": len(deals), "money": _money(club), "months": months(club),
-                       "pipeline": [{"stage": n, "count": c} for n, c in pipe.items()]}
-    return out
+    brokers = await S.pool.fetch("select id, name from app.crm_partners where parent_id=$1 order by name", pid)
+    return {"name": p["name"], "pct": float(p["pct"]), "clubPct": float(p["club_pct"]),
+            "hasOwn": bool(own_n or any(d["level"] == 1 for d in deals)), "hasClub": bool(brokers),
+            "brokers": [b["name"] for b in brokers], "deals": deals, "current": datetime.now(DUBAI).strftime("%Y-%m")}
 
 
 # ─────────────────────────────── Snaggit AI hand-off ───────────────────────────────
