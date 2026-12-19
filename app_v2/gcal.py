@@ -266,7 +266,9 @@ async def calendars():
 
 
 async def resync_all():
-    """Push every active project with a visit date (first connection)."""
-    for r in await S.pool.fetch("""select id from app.crm_objects where status<>'cancelled'
-                                   and (inspection_date >= current_date - 30 or reinspection_date >= current_date - 30)"""):
+    """Put on the calendar every project with a recent visit date that has no event yet.
+    Projects already linked to an event (ours, or one the team created by hand) are left as they are."""
+    for r in await S.pool.fetch("""select o.id from app.crm_objects o where o.status<>'cancelled' and (
+                                     (o.inspection_date >= current_date - 30 and not exists (select 1 from app.crm_gcal g where g.object_id=o.id and g.kind='snag'))
+                                  or (o.reinspection_date >= current_date - 30 and not exists (select 1 from app.crm_gcal g where g.object_id=o.id and g.kind='desnag')))"""):
         await sync_object(r["id"])
