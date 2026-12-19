@@ -171,14 +171,16 @@ async function dashboard() {
   <div class="row"><div><div class="sub">${new Date().toLocaleDateString('en-GB', {weekday: 'long', day: 'numeric', month: 'long'})}</div><h1>Operations overview</h1></div><div class="sp"></div>
     ${isBoss() ? `<button class="btn pri" onclick="go('new')">+ New project</button>` : ''}</div>
   <div class="kpis">
-    <div class="card kpi"><div class="k">Projects in work</div><div class="v">${d.counts.active}</div><div class="d">${d.counts.handover} handovers · ${d.counts.inspection} inspections</div></div>
+    <div class="card kpi"><div class="k">Projects in work</div><div class="v">${d.counts.active}</div><div class="d">${d.counts.handover} Care+ · ${d.counts.care || 0} Care · ${d.counts.inspection} Economy</div></div>
     <div class="card kpi"><div class="k">Missing documents</div><div class="v ${d.counts.missing ? 'red' : ''}">${d.counts.missing}</div><div class="d">projects blocked at a stage</div></div>
     <div class="card kpi"><div class="k">Follow-ups overdue</div><div class="v ${d.counts.overdue ? 'amb' : ''}">${d.counts.overdue}</div><div class="d">developer not chased in ${CFG.followupDays}+ days</div></div>
     <div class="card kpi"><div class="k">Closed this month</div><div class="v grn">${d.counts.closedMonth}</div><div class="d">projects</div></div>
   </div>
   <section class="card"><div class="row" style="margin-bottom:12px"><h2>Handover pipeline · Care+</h2><div class="sp"></div><a href="#objects">Open board</a></div>
     <div class="pipe" style="grid-template-columns:repeat(${st.length},minmax(0,1fr))">${st.map((n, i) => `<div class="${i === 3 && hp[i] ? 'hot' : ''}" onclick="state.pipe='handover';state.objMode='board';go('objects')"><span class="mu">${i + 1} · ${esc(n)}</span><b>${hp[i]}</b></div>`).join('')}</div>
-    <div class="row" style="margin:14px 0 8px"><h2 style="font-size:14px">Inspection pipeline · Economy / Care</h2></div>
+    <div class="row" style="margin:14px 0 8px"><h2 style="font-size:14px">Care pipeline · inspection + re-inspection</h2></div>
+    <div class="pipe" style="grid-template-columns:repeat(${CFG.stages.care.length},minmax(0,1fr))">${CFG.stages.care.map((n, i) => `<div class="${i === 2 && (d.pipeline.care || [])[i] ? 'hot' : ''}" onclick="state.pipe='care';state.objMode='board';go('objects')"><span class="mu">${i + 1} · ${esc(n)}</span><b>${(d.pipeline.care || [])[i] || 0}</b></div>`).join('')}</div>
+    <div class="row" style="margin:14px 0 8px"><h2 style="font-size:14px">Economy pipeline · one inspection</h2></div>
     <div class="pipe" style="grid-template-columns:repeat(${CFG.stages.inspection.length},minmax(0,1fr))">${CFG.stages.inspection.map((n, i) => `<div onclick="state.pipe='inspection';state.objMode='board';go('objects')"><span class="mu">${i + 1} · ${esc(n)}</span><b>${ip[i]}</b></div>`).join('')}</div>
   </section>
   <div class="cols">
@@ -202,7 +204,7 @@ async function objects() {
   const price = ME.role === 'owner', boss = isBoss();
   const head = `<div class="row"><h1>Projects</h1>
     <div class="seg">${[['board', 'Board'], ['list', 'List']].map(([k, n]) => `<button class="keep ${k === mode ? 'on' : ''}" onclick="state.objMode='${k}';route()">${n}</button>`).join('')}</div>
-    <div class="seg">${[['handover', 'Handover · Care+'], ['inspection', 'Inspection · Economy / Care']].map(([k, n]) => `<button class="keep ${k === pipe ? 'on' : ''}" onclick="state.pipe='${k}';route()">${n}</button>`).join('')}</div>
+    <div class="seg">${[['handover', 'Care+ · handover'], ['care', 'Care'], ['inspection', 'Economy']].map(([k, n]) => `<button class="keep ${k === pipe ? 'on' : ''}" onclick="state.pipe='${k}';route()">${n}</button>`).join('')}</div>
     ${q ? `<span class="chip">“${esc(q)}” <a href="#" onclick="state.q='';$('#q').value='';route();return false">×</a></span>` : ''}
     <div class="sp"></div>${boss ? `<button class="btn pri" onclick="go('new')">+ New project</button>` : ''}</div>`;
   const list = [...act.objects, ...cls.objects.slice(0, 60)].filter((o) => o.kind === pipe && match(o));
@@ -216,7 +218,7 @@ async function objects() {
       <div class="t">${esc(o.building)} · ${esc(o.unit)}</div><div class="mu">${esc(o.client.name)}</div>
       <div class="mu">${o.ptype ? esc(o.ptype) + ' · ' : ''}${areaTxt(o)}${price ? ` · <b style="color:var(--tx);font-weight:500">${fmt(o.price)} AED</b>` : ''}</div>
       <div class="m">${o.missing.length && o.status !== 'closed' ? `<span class="chip red">${o.missing.length} missing</span>` : ''}
-        ${o.nextFollowup && o.status === 'active' && o.stage === 4 && pipe === 'handover' ? `<span class="chip ${o.nextFollowup < todayISO() ? 'amb' : 'gray'}">Follow-up ${dfmt(o.nextFollowup)}</span>` : ''}
+        ${o.nextFollowup && o.status === 'active' && o.stage === ({handover: 4, care: 3})[pipe] ? `<span class="chip ${o.nextFollowup < todayISO() ? 'amb' : 'gray'}">Follow-up ${dfmt(o.nextFollowup)}</span>` : ''}
         ${o.inspectionDate && o.stage <= 3 ? `<span class="chip gray">Insp. ${dfmt(o.inspectionDate)}</span>` : ''}
         ${o.idleDays >= 14 && o.status === 'active' ? `<span class="chip amb">${o.idleDays}d idle</span>` : ''}
         ${o.partner ? `<span class="chip">${esc(o.partner)}</span>` : ''}</div>
@@ -284,7 +286,7 @@ async function newObject() {
       <label class="f">Developer<input name="developer"></label>
       <label class="f">Owner (manager)<select name="ownerId">${users.users.filter((x) => x.approved && x.role !== 'inspector').map((x) => `<option value="${x.id}" ${x.id === ME.id ? 'selected' : ''}>${esc(x.name)}</option>`).join('')}</select></label></div></section>
     <section class="card"><h2 style="margin-bottom:14px">Package *</h2><div class="grid2">
-      <label class="f">Package *<select name="package">${opt(CFG.packages, 'Care')}</select><span class="sub">Care+ runs the handover pipeline, Economy and Care the inspection pipeline.</span></label>
+      <label class="f">Package *<select name="package">${opt(CFG.packages, 'Care')}</select><span class="sub">Care+ runs the handover pipeline, Care — inspection and re-inspection, Economy — one inspection.</span></label>
       <label class="f">Package price, AED *<input name="price" required inputmode="decimal"></label></div></section>
     <section class="card"><h2 style="margin-bottom:14px">Source *</h2><div class="grid2">
       <label class="f">Channel *<select name="channel">${opt(CFG.channels)}</select></label>
@@ -330,7 +332,7 @@ async function objectView(id) {
   const total = (g) => g.filter((k) => o.docs[k]).length;
   $('#main').innerHTML = `
   <div class="row"><div style="flex:1;min-width:260px"><a href="#objects">← Projects</a>
-    <div class="sub" style="margin-top:6px">${esc(o.package)} · ${o.kind === 'handover' ? 'Handover' : 'Inspection only'} · ${esc(o.ptype || 'type ?')} · ${esc(o.developer || 'developer —')}</div>
+    <div class="sub" style="margin-top:6px">${esc(o.package)} · ${({handover: 'Handover', care: 'Inspection + re-inspection', inspection: 'One inspection'})[o.kind]} · ${esc(o.ptype || 'type ?')} · ${esc(o.developer || 'developer —')}</div>
     <h1>${esc(o.building)} · ${esc(o.unit)}</h1>
     <div class="row" style="gap:8px;margin-top:8px"><span class="chip">Source: ${esc(o.channel)}</span>${o.partner ? `<span class="chip">Partner: ${esc(o.partner)}</span>` : ''}<span class="chip gray">Owner: ${esc(o.owner || '—')}</span></div></div>
     ${boss ? `${o.stage > 1 ? '<button class="btn" onclick="stage(-1)">← Back a stage</button>' : ''}${o.stage < stages.length ? `<button class="btn pri" onclick="stage(1)">Move to “${esc(stages[o.stage])}”</button>` : ''}` : ''}</div>
@@ -338,7 +340,7 @@ async function objectView(id) {
     ${miss.length ? `<div class="ban">To move on: ${miss.map(esc).join(', ')}.</div>` : ''}
     <div class="sub" style="margin-top:8px">The project moves on by itself once a step is complete: documents uploaded, inspection booked, report attached, re-inspection booked.</div></section>
   <section class="card" id="booking"><div class="row" style="margin-bottom:12px"><h2>Booking</h2><div class="sp"></div><span class="sub">Goes to the team Google Calendar and to the inspector in Telegram</span></div>
-    <div class="cols" style="gap:14px">${(o.kind === 'handover' ? [['snag', 'Inspection', o.inspectionDate, o.inspectionTime], ['desnag', 'Re-inspection', o.reinspectionDate, o.reinspectionTime]] : [['snag', 'Inspection', o.inspectionDate, o.inspectionTime]]).map(([k, label, d, tm]) => `
+    <div class="cols" style="gap:14px">${(o.kind !== 'inspection' ? [['snag', 'Inspection', o.inspectionDate, o.inspectionTime], ['desnag', 'Re-inspection', o.reinspectionDate, o.reinspectionTime]] : [['snag', 'Inspection', o.inspectionDate, o.inspectionTime]]).map(([k, label, d, tm]) => `
       <form class="bk" data-k="${k}" style="flex:1 1 380px;background:var(--bg);border-radius:12px;padding:14px;display:flex;flex-direction:column;gap:10px">
         <div class="row"><b>${label}</b><div class="sp"></div>${d ? `<span class="chip">Booked · ${new Date(d + 'T00:00:00').toLocaleDateString('en-GB', {weekday: 'short', day: 'numeric', month: 'short'})}${tm ? ' · ' + tm : ''}${o.inspector ? ' · ' + esc(o.inspector) : ''}</span>` : '<span class="chip amb">Not booked</span>'}</div>
         ${boss ? `<div class="row" style="gap:8px">

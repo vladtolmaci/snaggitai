@@ -26,6 +26,7 @@ STAGES = {
     "handover": ["Agreement & docs", "Book inspection", "Primary inspection", "Defect rectification",
                  "Re-inspection", "Handover prep", "Closed"],
     "inspection": ["Booking", "Inspection", "Report sent", "Closed"],
+    "care": ["Booking", "Inspection", "Defect rectification", "Re-inspection", "Closed"],
 }
 DOCS = {  # kind -> label
     "passport": "Passport", "eid": "Emirates ID", "oqood": "Oqood / title deed", "contact": "Email + phone",
@@ -41,12 +42,16 @@ GROUPS = {  # what the object card shows, in order
                  ("Reports", ["report_primary", "sent_primary", "dev_primary", "report_desnag", "sent_desnag", "dev_desnag"]),
                  ("Handover prep", ["dewa", "chiller", "service_charge", "poa", "handover"])],
     "inspection": [("Documents", ["contact", "payment", "contract"]), ("Reports", ["report_primary", "sent_primary", "dev_primary"])],
+    "care": [("Documents", ["contact", "payment", "contract"]),
+             ("Reports", ["report_primary", "sent_primary", "dev_primary", "report_desnag", "sent_desnag", "dev_desnag"])],
 }
 GATES = {  # to leave stage N you need these done (and "date" = inspection date set)
     "handover": {1: ["passport", "eid", "oqood", "contact", "payment", "contract"], 2: ["date"],
                  3: ["report_primary", "sent_primary", "dev_primary"],
                  5: ["report_desnag", "sent_desnag", "dev_desnag"], 6: ["dewa", "chiller", "service_charge", "poa", "handover"]},
     "inspection": {1: ["contact", "payment", "date"], 2: ["report_primary", "sent_primary", "dev_primary"]},
+    "care": {1: ["contact", "payment", "date"], 2: ["report_primary", "sent_primary", "dev_primary"],
+             4: ["report_desnag", "sent_desnag", "dev_desnag"]},
 }
 OPTIONAL = ["eid", "chiller", "poa", "dev_primary", "dev_desnag"]  # can be marked "not needed for this project"
 NA_LABEL = {"eid": "Not a resident", "dev_primary": "Not required", "dev_desnag": "Not required"}  # wording of the "not needed" switch
@@ -59,7 +64,11 @@ PACKAGES = ["Economy", "Care", "Care+"]
 
 def kind_of(package: str) -> str:
     """Care+ includes the handover service; Economy and Care are inspections only."""
-    return "handover" if package == "Care+" else "inspection"
+    return {"Care+": "handover", "Care": "care"}.get(package, "inspection")
+
+
+DEFECT_STAGE = {"handover": 4, "care": 3}   # developer fixing defects: follow up every FOLLOWUP_DAYS
+REINSP_STAGE = {"handover": 5, "care": 4}   # re-inspection
 
 
 # ─────────────────────────────── auth ───────────────────────────────
@@ -409,7 +418,7 @@ async def patch_object(oid: uuid.UUID, req: Request):
         k = kind_of(b["package"])
         args.append(k); sets.append(f"kind=${len(args)}")
         # switching pipeline: keep the stage if it exists there, never land on "Closed" by accident
-        sets.append(f"stage=case when kind<>${len(args)} then least(stage, {len(STAGES['inspection']) - 1} + (case when ${len(args)}='handover' then 3 else 0 end)) else stage end")
+        sets.append(f"stage=case when kind<>${len(args)} then least(stage, {len(STAGES[k]) - 1}) else stage end")
     if "price" in b and u["crm"] != "owner":
         b.pop("price")
     if "customCommission" in b and u["crm"] != "owner":
@@ -484,16 +493,18 @@ def gaps(o: dict, frm: int, to: int) -> list:
 
 async def set_stage(c, o: dict, to: int, uid, note: str = ""):
     last = len(STAGES[o["kind"]])
-    nf = today() + timedelta(days=FOLLOWUP_DAYS) if o["kind"] == "handover" and to == 4 and o["stage"] < 4 else None
-    await c.execute("""update app.crm_objects set stage=$1, status=$2, closed_at=$3, next_followup=coalesce($4, case when $1=4 then next_followup end),
+    ds = DEFECT_STAGE.get(o["kind"])
+    nf = today() + timedelta(days=FOLLOWUP_DAYS) if ds and to == ds and o["stage"] < ds else None
+    await c.execute("""update app.crm_objects set stage=$1::int, status=$2, closed_at=$3, next_followup=coalesce($4, case when $1::int=$6::int then next_followup end),
                        updated_at=now() where id=$5""",
-                    to, "closed" if to == last else "active", datetime.now(timezone.utc) if to == last else None, nf, o["id"])
+                    to, "closed" if to == last else "active", datetime.now(timezone.utc) if to == last else None, nf, o["id"], ds or -1)
     await log_event(c, o["id"], "stage", f"{STAGES[o['kind']][o['stage'] - 1]} → {STAGES[o['kind']][to - 1]}" + note, uid)
 
 
 # What moves a project on by itself (never into the last stage: closing stays a person's call).
 AUTO = {"handover": {1: "docs", 2: "date", 3: "report_primary", 4: "reinspection", 5: "report_desnag"},
-        "inspection": {1: "docs", 2: "report_primary"}}
+        "inspection": {1: "docs", 2: "report_primary"},
+        "care": {1: "docs", 2: "report_primary", 3: "reinspection"}}
 
 
 async def advance(oid, uid=None):
@@ -958,7 +969,7 @@ async def dashboard(req: Request):
                                             and date_trunc('month', closed_at at time zone 'Asia/Dubai') = date_trunc('month', now() at time zone 'Asia/Dubai')""")
     week = await calendar(req, t.isoformat(), (t + timedelta(days=7)).isoformat())
     return {"counts": {"active": len(objs), "handover": sum(o["kind"] == "handover" for o in objs),
-                       "inspection": sum(o["kind"] == "inspection" for o in objs),
+                       "inspection": sum(o["kind"] == "inspection" for o in objs), "care": sum(o["kind"] == "care" for o in objs),
                        "missing": len({a["id"] for a in attention if a["level"] == 3}),
                        "overdue": len({a["id"] for a in attention if a["level"] == 2}), "closedMonth": closed_month},
             "pipeline": pipe, "attention": attention[:50], "week": week["events"][:30]}
@@ -1420,7 +1431,7 @@ async def notify_visit(oid, k=None, force=False):
     if not o or not o["telegram_id"]:
         return False
     if k is None:
-        k = "desnag" if o["reinspection_date"] and o["reinspection_date"] >= today() and (o["kind"] == "handover" and o["stage"] >= 5) else "snag"
+        k = "desnag" if o["reinspection_date"] and o["reinspection_date"] >= today() and (o["kind"] in REINSP_STAGE and o["stage"] >= REINSP_STAGE[o["kind"]]) else "snag"
     d = o["reinspection_date"] if k == "desnag" else o["inspection_date"]
     if not d and not force:
         return False

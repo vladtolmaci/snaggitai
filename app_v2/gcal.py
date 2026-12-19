@@ -300,7 +300,7 @@ async def _adopt(ev):
     hits = _match(title, projects)
     if len(hits) == 1:
         o = hits[0]
-        if k == "desnag" and o["kind"] != "handover":
+        if k == "desnag" and o["kind"] not in ("handover", "care"):
             k = "snag"
         dcol, tcol = ("inspection_date", "inspection_time") if k == "snag" else ("reinspection_date", "reinspection_time")
         ecol = "inspection_end" if k == "snag" else "reinspection_end"
