@@ -88,6 +88,18 @@ def _verify_login_widget(raw: str) -> dict:
 
 
 async def who(req: Request) -> dict:
+    key = req.headers.get("x-partner-key")
+    if key:  # a partner's personal link: the only way partners get in
+        p = await S.pool.fetchrow("select id, kind, name, last_seen_at from app.crm_partners where access_hash=$1",
+                                  hashlib.sha256(key.encode()).hexdigest())
+        if not p:
+            raise HTTPException(401, "This link is not valid any more. Ask Snaggit for a new one.")
+        if req.method != "GET" or not any(re.fullmatch(x, req.url.path) for x in PARTNER_PATHS["broker"]):
+            raise HTTPException(403, "not allowed")
+        if not p["last_seen_at"] or (datetime.now(DUBAI) - p["last_seen_at"]).total_seconds() > 600:
+            await S.pool.execute("update app.crm_partners set last_seen_at=now() where id=$1", p["id"])
+        return {"id": p["id"], "name": p["name"], "telegram_id": 0, "role": "partner", "approved": True, "crm": "partner",
+                "partner_id": p["id"], "partner_kind": p["kind"], "partner_name": p["name"]}
     if req.headers.get("x-init-data"):
         row = dict(await S.me(req, need_approved=False))
     elif req.headers.get("x-tg-login"):
@@ -101,14 +113,10 @@ async def who(req: Request) -> dict:
     p = None
     if row["crm"] != "owner":
         p = await S.pool.fetchrow("select id, kind, name from app.crm_partners where user_id=$1", row["id"])
-    if not row["approved"] and not p:
+    if p:  # partners don't sign in with Telegram: only their personal link opens their page
+        raise HTTPException(403, "Partners open Snaggit through their personal link.")
+    if not row["approved"]:
         raise HTTPException(403, "Access pending: ask the owner to approve you.")
-    if p:
-        if True:  # a partner's login: read-only, and only their own deals
-            row.update(crm="partner", partner_id=p["id"], partner_kind=p["kind"], partner_name=p["name"])
-            ok = PARTNER_PATHS["broker"]
-            if req.method != "GET" or not any(re.fullmatch(x, req.url.path) for x in ok):
-                raise HTTPException(403, "not allowed")
     return row
 
 
@@ -1012,7 +1020,7 @@ CRM_START = "2027-01"   # months before this come from the Google Sheet (app.crm
 TEST_FROM = "2026-12"   # test run: the CRM also counts these months next to the sheet, for comparison
 EXPENSE_CATS = ["Salaries", "Fees / bank", "Designs", "Consumables", "Amortization", "Accounting", "Marketing",
                 "Transportation", "Reinvest", "Other"]
-BELOW_LINE = ["Top-ups", "Reinvest"]   # as in the sheet: paid out of profit, not part of Expenses
+BELOW_LINE = ["Reinvest"]   # paid out of profit, not part of Expenses (top-ups are an ordinary expense; sheet gross had them taken off and was restored)
 AUTO_CATS = ["Partner payouts", "Top-ups", "Tax"]   # counted from the deals (commissions, 5% VAT); typed in only for months before the CRM
 TARGETS = {"plan_min": 0.85, "per_inspector_max": 25, "remote_share_plan": 0.37, "payout_share_max": 0.15,
            "remote_ticket_min": 4000, "report_hours_max": 24, "top_partner_max": 0.25, "reserve_min": 30000}
@@ -1336,7 +1344,9 @@ async def partners_full(req: Request):
                           "brokers": sum(1 for x in ps if x["parent_id"] == p["id"]),
                           "parentId": p["parent_id"].hex if p["parent_id"] else None, "parent": p["parent_name"],
                           "userId": p["user_id"].hex if p["user_id"] else None, "login": p["login_name"], "deals": p["deals"],
-                          "joined": iso(p["joined_at"].astimezone(DUBAI).date()) if p["joined_at"] else None, "invited": bool(p["invite_hash"]),
+                          "joined": iso(p["joined_at"].astimezone(DUBAI).date()) if p["joined_at"] else None, "invited": bool(p["invite_hash"]), "link": bool(p["access_hash"]),
+                          "linkDate": iso(p["access_created_at"].astimezone(DUBAI).date()) if p["access_created_at"] else None,
+                          "seen": iso(p["last_seen_at"].astimezone(DUBAI).date()) if p["last_seen_at"] else None,
                           "money": _money(by.get(p["id"], []))} for p in ps]}
 
 
@@ -1426,40 +1436,66 @@ async def set_prices(req: Request):
 
 @router.post("/api/crm/partners/{pid}/invite")
 async def partner_invite(pid: uuid.UUID, req: Request):
-    """Owner: a personal link for this partner. They open it, sign in with Telegram, and land in their own page."""
+    """Owner: the partner's personal link. Opening it is the partner's only way in (read-only, their own page).
+    A new link replaces the old one, which stops working."""
     u = await who(req); need(u, "owner")
-    tok = secrets.token_urlsafe(18)
-    n = await S.pool.execute("update app.crm_partners set invite_hash=$1 where id=$2", hashlib.sha256(tok.encode()).hexdigest(), pid)
+    tok = secrets.token_urlsafe(24)
+    n = await S.pool.execute("update app.crm_partners set access_hash=$1, access_created_at=now(), last_seen_at=null, invite_hash=null where id=$2",
+                             hashlib.sha256(tok.encode()).hexdigest(), pid)
     if n.endswith(" 0"):
         raise HTTPException(404, "partner not found")
     base = S.WEBAPP_URL.rstrip("/") or str(req.base_url).rstrip("/")
-    return {"url": f"{base}/crm#join={tok}"}
+    return {"url": f"{base}/crm#key={tok}"}
 
 
-@router.post("/api/crm/partner/join")
-async def partner_join(req: Request):
-    """A partner opened their invite link and signed in with Telegram: tie this login to the partner."""
-    raw = req.headers.get("x-tg-login")
-    if raw:
-        tg = _verify_login_widget(raw)
-        row = await S._me_db(tg)
-    elif req.headers.get("x-init-data"):
-        row = dict(await S.me(req, need_approved=False))
-    else:
-        raise HTTPException(401, "sign in")
-    tok = str((await req.json()).get("token") or "")
-    if int(row["telegram_id"]) in OWNERS:
-        raise HTTPException(400, "This is the owner's account: send the link to the partner.")
-    async with S.pool.acquire() as c, c.transaction():
-        p = await c.fetchrow("select id, name from app.crm_partners where invite_hash=$1 for update", hashlib.sha256(tok.encode()).hexdigest())
-        if not p:
-            raise HTTPException(404, "This invite link is not valid any more. Ask Snaggit for a new one.")
-        other = await c.fetchval("select name from app.crm_partners where user_id=$1 and id<>$2", row["id"], p["id"])
-        if other:
-            raise HTTPException(409, f"This Telegram account is already linked to {other}.")
-        await c.execute("update app.crm_partners set user_id=$1, joined_at=now(), invite_hash=null where id=$2", row["id"], p["id"])
-    S._me_cache.clear()
-    return {"ok": True, "partner": p["name"]}
+@router.post("/api/crm/partners/{pid}/revoke")
+async def partner_revoke(pid: uuid.UUID, req: Request):
+    u = await who(req); need(u, "owner")
+    await S.pool.execute("update app.crm_partners set access_hash=null, access_created_at=null where id=$1", pid)
+    return {"ok": True}
+
+
+@router.get("/api/crm/partners/stats")
+async def partners_stats(req: Request):
+    """Owner: who brings what. Deals, money and the date of each partner's last client, with a segment by that date."""
+    u = await who(req); need(u, "owner")
+    now = datetime.now(DUBAI)
+    months = [_months_back(now.strftime("%Y-%m"), k) for k in range(5, -1, -1)]
+    ps = await S.pool.fetch("select id, name, pct, club_pct, parent_id, access_hash is not null has_link, last_seen_at from app.crm_partners order by name")
+    ds = await S.pool.fetch("""select o.partner_id, o.created_at, o.package_price from app.crm_objects o
+                               where o.partner_id is not null and o.status<>'cancelled'""")
+    cm = await S.pool.fetch("""select m.partner_id, m.amount, m.paid_out_at, o.paid from app.crm_commissions m
+                               join app.crm_objects o on o.id=m.object_id where o.status<>'cancelled'""")
+    out = []
+    for p in ps:
+        mine = [d for d in ds if d["partner_id"] == p["id"]]
+        last = max((d["created_at"] for d in mine), default=None)
+        days = (now - last.astimezone(DUBAI)).days if last else None
+        seg = "none" if days is None else "active" if days <= 30 else "slowing" if days <= 60 else "sleeping" if days <= 120 else "lost"
+        by_m = {m: 0 for m in months}
+        for d in mine:
+            k = d["created_at"].astimezone(DUBAI).strftime("%Y-%m")
+            if k in by_m:
+                by_m[k] += 1
+        mc = [r for r in cm if r["partner_id"] == p["id"]]
+        out.append({"id": p["id"].hex, "name": p["name"], "pct": float(p["pct"]), "clubPct": float(p["club_pct"]),
+                    "brokers": sum(1 for x in ps if x["parent_id"] == p["id"]),
+                    "deals": len(mine), "deals90": sum(1 for d in mine if (now - d["created_at"].astimezone(DUBAI)).days <= 90),
+                    "gross": round(sum(float(d["package_price"] or 0) for d in mine), 2),
+                    "earned": round(sum(float(r["amount"]) for r in mc), 2), "money": _money(mc),
+                    "last": iso(last.astimezone(DUBAI).date()) if last else None, "days": days, "segment": seg,
+                    "months": [by_m[m] for m in months], "link": p["has_link"],
+                    "seen": iso(p["last_seen_at"].astimezone(DUBAI).date()) if p["last_seen_at"] else None})
+    total_m = await S.pool.fetchval("""select count(*) from app.crm_objects where status<>'cancelled'
+                                       and to_char(created_at at time zone 'Asia/Dubai','YYYY-MM')=$1""", months[-1])
+    return {"partners": out, "months": months, "dealsThisMonth": total_m}
+
+
+def _months_back(m: str, k: int) -> str:
+    y, mo = map(int, m.split("-")); mo -= k
+    while mo < 1:
+        mo += 12; y -= 1
+    return f"{y:04d}-{mo:02d}"
 
 
 @router.get("/api/crm/commissions")

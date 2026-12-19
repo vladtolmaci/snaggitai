@@ -70,6 +70,16 @@ input.pl:hover,.er input:hover{border-color:var(--line)}input.pl:focus,.er input
 .trend .bx i{width:38%;max-width:22px;border-radius:4px 4px 1px 1px;min-height:1px}.trend em{position:absolute;left:12%;right:12%;border-top:2px dashed #8A9A91}
 .g1{background:#B9DCCB}.g2{background:var(--g)}.trend b{font-size:11px;font-weight:500}.trend span{font-size:11px;color:var(--mu);white-space:nowrap}.trend .fut i{opacity:.35}
 .lg{font-size:12px;color:var(--mu);display:flex;gap:6px;align-items:center}.lg i{display:inline-block;width:10px;height:10px;border-radius:3px;margin-left:8px}.lg i.g3{border-top:2px dashed #8A9A91;height:0;border-radius:0;width:14px}
+.mt td,.mt th{padding:10px 14px}.mt tr.yr td{background:#FAFBFA;font-weight:600;border-top:1px solid #CFD8D3}.mt tr.sel td{background:var(--gl)}
+.mc{display:flex;align-items:center;gap:10px;justify-content:flex-end}.mc span{min-width:70px}.mc i{width:90px;height:8px;background:var(--line2);border-radius:4px;overflow:hidden;display:block}.mc b{display:block;height:100%;border-radius:4px}.neg{background:var(--red)}
+.segs{display:grid;grid-template-columns:repeat(6,1fr);gap:10px}.segs button{background:#fff;border:1px solid var(--line);border-radius:14px;padding:12px 14px;text-align:left;cursor:pointer;display:grid;grid-template-columns:auto 1fr;column-gap:8px;align-items:center}
+.segs button.on{border-color:var(--g);box-shadow:0 0 0 1px var(--g)}.segs i{width:10px;height:10px;border-radius:50%;grid-row:1}.segs b{font-size:24px;grid-row:1}.segs span{grid-column:1/3;font-size:13px}.segs em{grid-column:1/3;font-size:11px;color:var(--mu);font-style:normal}
+.pl-h,.pl-r{display:grid;grid-template-columns:1.4fr 1fr 1.6fr 1.3fr .7fr .7fr;gap:14px;align-items:center;padding:10px 18px}.pl-h{font-size:12px;color:var(--mu);border-bottom:1px solid var(--line);background:#FAFBFA}
+.pl-r{border-bottom:1px solid var(--line2);cursor:pointer}.pl-r:hover{background:#FAFBFA}.pl-h .num,.pl-r .num{text-align:right}
+.dot{display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:6px}
+.gb{display:flex;align-items:center;gap:10px}.gb i{flex:1;height:10px;background:var(--line2);border-radius:5px;overflow:hidden}.gb i b{display:block;height:100%;background:var(--g);border-radius:5px}.gb span{min-width:62px;text-align:right;font-variant-numeric:tabular-nums}
+.spk{display:flex;align-items:flex-end;gap:3px;height:32px}.spk i{width:10px;background:#7FBFA2;border-radius:2px}.spk b{margin-left:8px;font-size:15px}.spk .sub{font-size:11px}
+@media(max-width:900px){.segs{grid-template-columns:repeat(3,1fr)}.pl-h{display:none}.pl-r{grid-template-columns:1fr 1fr}}
 .chip.wvd{background:#FFF3D6;color:#8A5A00}
 .ro main button:not(.keep),.ro main label.btn,.ro main input[type=checkbox],.ro main label:has(input[type=checkbox]){display:none!important}
 .ro main input,.ro main select,.ro main textarea,.ro .top input{display:none!important}
@@ -128,15 +138,17 @@ const dfmt = (iso) => { if (!iso) return '—'; const [y, m, d] = iso.split('-')
 const mfmt = (ym) => { const [y, m] = ym.split('-'); return `${MON[+m - 1]} ${y}`; };
 const areaTxt = (o) => o.area == null ? '<span class="red">area ?</span>' : `${fmt(o.area)} ${o.areaUnit === 'm2' ? 'm²' : 'sq ft'}`;
 const todayISO = () => new Date(Date.now() + 4 * 3600e3).toISOString().slice(0, 10);
-let CFG, ME, LOGIN = localStorage.getItem('crmLogin');
+let CFG, ME, LOGIN = localStorage.getItem('crmLogin'), PKEY = null;
+try { PKEY = localStorage.getItem('crmPartnerKey'); } catch (e) {}
 let state = {view: 'dashboard', id: null};
 
 function toast(t) { const d = document.createElement('div'); d.className = 'toast'; d.textContent = t; document.body.append(d); setTimeout(() => d.remove(), 3200); }
 async function api(path, opt = {}) {
   const h = opt.headers || {};
-  if (TG) h['x-init-data'] = TG.initData; else if (LOGIN) h['x-tg-login'] = encodeURIComponent(LOGIN);
+  if (PKEY) h['x-partner-key'] = PKEY; else if (TG) h['x-init-data'] = TG.initData; else if (LOGIN) h['x-tg-login'] = encodeURIComponent(LOGIN);
   if (opt.json !== undefined) { h['content-type'] = 'application/json'; opt.body = JSON.stringify(opt.json); }
   const r = await fetch(path, {...opt, headers: h});
+  if (r.status === 401 && PKEY) { try { localStorage.removeItem('crmPartnerKey'); } catch (e) {} PKEY = null; $('#nav').innerHTML = ''; $('#main').innerHTML = '<div class="card">This link is not valid any more. Ask Snaggit for a new one.</div>'; throw new Error('sign in'); }
   if (r.status === 401 && !TG) { localStorage.removeItem('crmLogin'); LOGIN = null; showLogin(); throw new Error('sign in'); }
   if (!r.ok) { let m = r.statusText; try { m = (await r.json()).detail || m; } catch (e) {} throw new Error(m); }
   return opt.raw ? r : r.json();
@@ -157,7 +169,7 @@ function showLogin(msg) {
 window.onTgAuth = (user) => { LOGIN = JSON.stringify(user); localStorage.setItem('crmLogin', LOGIN); boot(); };
 
 const NAV = [['dashboard', 'Dashboard'], ['objects', 'Projects'], ['calendar', 'Calendar'], ['tasks', 'Tasks']];
-const OWN = [['finance', 'Finance'], ['metrics', 'Metrics'], ['commissions', 'Partners & commissions'], ['users', 'Users & roles']];
+const OWN = [['finance', 'Finance'], ['metrics', 'Metrics'], ['commissions', 'Partners'], ['users', 'Users & roles']];
 const isBoss = () => ME && (ME.role === 'owner' || ME.role === 'admin');
 const PNAV = () => ME.partner && ME.partner.own ? [['partner', 'My commissions'], ['objects', 'My deals'], ['tasks', 'Tasks']] : [['partner', 'My commissions']];
 function drawNav(badge) {
@@ -565,7 +577,7 @@ async function finance() {
     return `<div class="pbar ${p != null && p < .85 && !m.future ? 'lo' : ''}"><i style="width:${p ? Math.min(100, p * 100) : 0}%"></i></div>
     <div class="d">plan <input class="pl" data-plan="${pk}" value="${pl == null ? '' : N(pl)}" placeholder="—">${p != null && !m.future ? ` · <b>${Math.round(p * 100)}%</b>` : ''}</div>`; };
   // expenses of the month, biggest first
-  const above = [f.categories[0], 'Partner payouts', ...f.categories.slice(1, 3), 'Tax', ...f.categories.slice(3).filter((c) => !f.belowLine.includes(c))];
+  const above = [f.categories[0], 'Partner payouts', 'Top-ups', ...f.categories.slice(1, 3), 'Tax', ...f.categories.slice(3).filter((c) => !f.belowLine.includes(c))];
   const auto = (c) => f.autoCategories.includes(c) && !sheet;
   const mx = Math.max(1, ...above.map((c) => m.expenses[c] || 0));
   const eRow = (c) => { const v = m.expenses[c]; const tv = m.test && f.autoCategories.includes(c) ? m.test[c] : null;
@@ -590,9 +602,9 @@ async function finance() {
   <div class="cols">
     <section class="card"><div class="row"><h2>Expenses</h2><div class="sp"></div><b>${N(m.expensesTotal)}</b></div>
       <div style="margin-top:8px">${above.map(eRow).join('')}</div>
-      <div class="row" style="margin-top:14px"><h2 style="font-size:14px">Out of profit</h2><div class="sp"></div><span class="sub">not in expenses, as in the sheet</span></div>
+      <div class="row" style="margin-top:14px"><h2 style="font-size:14px">Out of profit</h2><div class="sp"></div><span class="sub">not in expenses</span></div>
       <div style="margin-top:4px">${f.belowLine.map(eRow).join('')}</div>
-      <div class="er tot"><span>Left after top-ups & reinvest</span><i></i><span class="num ${m.afterBelow < 0 ? 'red' : ''}">${N(m.afterBelow)}</span></div></section>
+      <div class="er tot"><span>Left after reinvest</span><i></i><span class="num ${m.afterBelow < 0 ? 'red' : ''}">${N(m.afterBelow)}</span></div></section>
     <section class="card"><h2>Operations</h2><div style="margin-top:8px">
       ${[['Leads', 'leads', m.leads, null], ['Care+ deals', 'remote', m.remote, 'remote'], ['Inspections', 'inspections', m.inspections, 'inspections'], ['Inspectors', 'inspectors', m.inspectors, null]].map(([t, k, v, pk]) =>
         `<div class="er"><span>${t}</span><i>${pk && m.plan[pk] ? `<b style="width:${Math.min(100, (v || 0) / m.plan[pk] * 100)}%"></b>` : ''}</i><span class="num">${(sheet && !m.future) || k === 'leads' ? `<input data-hist="${k}" value="${v == null ? '' : N(v)}" placeholder="—">` : N(v)}</span>${pk ? `<span class="tv">plan <input class="pl" data-plan="${pk}" value="${m.plan[pk] == null ? '' : N(m.plan[pk])}" placeholder="—"></span>` : '<span class="tv"></span>'}</div>`).join('')}
@@ -608,8 +620,7 @@ async function finance() {
       <b>${x.net != null ? N(Math.round(x.net / 1000)) + 'k' : ''}</b><span>${mfmt(x.month).replace(' 20', " '")}</span></div>`).join('')}</div>
     <div class="sub" style="margin-top:6px">Click a month to open it. Number under each bar is net profit.</div></section>
   <section><button class="btn sm" id="tbl">${FIN.table ? 'Hide' : 'Show'} all months as a table</button>
-  ${FIN.table ? `<div class="tw" style="margin-top:10px"><table class="fin"><thead><tr><th>Month</th><th class="num">Deals</th><th class="num">Plan</th><th class="num">Gross</th><th class="num">Plan</th><th class="num">Expenses</th><th class="num">Net profit</th><th class="num">Plan</th><th class="num">Top-ups</th></tr></thead><tbody>
-    ${[...past].reverse().map((x) => `<tr class="click" data-m="${x.month}"><td>${mfmt(x.month)}</td><td class="num">${N(x.deals)}</td><td class="num mu">${N(x.plan.deals)}</td><td class="num">${N(x.gross)}</td><td class="num mu">${N(x.plan.gross)}</td><td class="num">${N(x.expensesTotal)}</td><td class="num ${x.net < 0 ? 'red' : ''}"><b>${N(x.net)}</b></td><td class="num mu">${N(x.plan.net)}</td><td class="num">${N(x.expenses['Top-ups'])}</td></tr>`).join('')}</tbody></table></div>` : ''}</section>`;
+  ${FIN.table ? monthTable(past, N) : ''}</section>`;
   const open = (mm) => { FIN.month = mm; finance(); };
   $('#pm').onclick = () => open(all[i - 1].month); $('#nm').onclick = () => open(all[i + 1].month);
   if ($('#tm')) $('#tm').onclick = () => open(cur);
@@ -623,6 +634,22 @@ async function finance() {
   wire('input[data-plan]', (el) => save(el, '/api/crm/finance/plan', {month: m.month, field: el.dataset.plan, value: el.value}));
   wire('input[data-exp]', (el) => save(el, '/api/crm/finance/expense', {month: m.month, category: el.dataset.exp, amount: el.value}));
   wire('input[data-hist]', (el) => save(el, '/api/crm/finance/history', {month: m.month, field: el.dataset.hist, value: el.value}));
+}
+function monthTable(past, N) {
+  const mxG = Math.max(1, ...past.map((x) => x.gross || 0)), mxN = Math.max(1, ...past.map((x) => Math.abs(x.net || 0)));
+  const chip = (fact, plan) => { if (fact == null || !plan) return '<span class="mu">—</span>'; const p = fact / plan; return `<span class="chip ${p >= 1 ? '' : p >= .85 ? 'amb' : 'red'}">${Math.round(p * 100)}%</span>`; };
+  const marg = (x) => x.net != null && x.gross ? Math.round(x.net / x.gross * 100) + '%' : '—';
+  const cell = (v, mx, cls) => `<td class="num"><div class="mc"><span>${N(v)}</span><i><b class="${cls}" style="width:${Math.max(0, (v || 0) / mx * 100)}%"></b></i></div></td>`;
+  const years = [...new Set(past.map((x) => x.month.slice(0, 4)))].sort().reverse();
+  const sum = (xs, k) => xs.reduce((a, x) => a + (x[k] || 0), 0);
+  return `<div class="tw" style="margin-top:10px"><table class="mt"><thead><tr><th>Month</th><th class="num">Deals</th><th class="num">Gross, AED</th><th class="num">Expenses, AED</th><th class="num">Net profit, AED</th><th class="num">Margin</th><th class="num">Net vs plan</th></tr></thead><tbody>
+  ${years.map((y) => { const xs = past.filter((x) => x.month.startsWith(y)).reverse(); const g = sum(xs, 'gross'), n = sum(xs, 'net'), pn = sum(xs.filter((x) => x.plan.net), 'net'), pp = xs.reduce((a, x) => a + (x.plan.net || 0), 0);
+    return `<tr class="yr"><td>${y}</td><td class="num">${N(sum(xs, 'deals'))}</td><td class="num">${N(g)}</td><td class="num">${N(sum(xs, 'expensesTotal'))}</td><td class="num">${N(n)}</td><td class="num">${g ? Math.round(n / g * 100) + '%' : '—'}</td><td class="num">${chip(pn, pp)}</td></tr>` +
+    xs.map((x) => `<tr class="click ${x.month === FIN.month ? 'sel' : ''}" data-m="${x.month}"><td>${mfmt(x.month).split(' ')[0]}${x.source === 'sheet' ? '' : ' <span class="chip gray">CRM</span>'}</td>
+      <td class="num">${N(x.deals)}${x.plan.deals ? `<span class="mu"> / ${N(x.plan.deals)}</span>` : ''}</td>
+      ${cell(x.gross, mxG, 'g1')}<td class="num mu">${N(x.expensesTotal)}</td>${cell(x.net, mxN, x.net < 0 ? 'neg' : 'g2')}
+      <td class="num">${marg(x)}</td><td class="num">${chip(x.net, x.plan.net)}</td></tr>`).join(''); }).join('')}</tbody></table></div>
+  <div class="sub" style="margin-top:6px">Deals: fact / plan. Click a month to open it.</div>`;
 }
 function shiftM(m, d) { let [y, mo] = m.split('-').map(Number); mo += d; while (mo < 1) { mo += 12; y--; } while (mo > 12) { mo -= 12; y++; } return `${y}-${String(mo).padStart(2, '0')}`; }
 
@@ -655,40 +682,80 @@ async function partnerView(id) {
   ${!own && !club ? '<div class="card empty">No deals yet.</div>' : ''}`;
 }
 
+const SEG = {active: ['Active', 'last client ≤ 30 days', '#007E50'], slowing: ['Slowing down', '31–60 days', '#F59E00'], sleeping: ['Sleeping', '61–120 days', '#C9741A'], lost: ['Lost', 'over 120 days', '#C62A2F'], none: ['No clients yet', '', '#A3AEA8']};
 async function commissions() {
   if (ME.role !== 'owner') { $('#main').innerHTML = '<div class="card">Owner only.</div>'; return; }
-  const [ps, cm, pr] = await Promise.all([api('/api/crm/partners/full'), api('/api/crm/commissions'), api('/api/crm/prices')]);
-  const f = state.cmf || 'due';
-  const rows = cm.rows.filter((r) => f === 'all' || r.status === f);
-  const tot = (st) => cm.rows.filter((r) => r.status === st).reduce((a, r) => a + r.amount, 0);
-  $('#main').innerHTML = `<div class="row"><div><div class="sub">Visible only to you · commissions are counted on the price without VAT (price ÷ 1.05)</div><h1>Partners &amp; commissions</h1></div><div class="sp"></div><button class="btn pri" onclick="addPartner()">+ Partner</button></div>
-  <div class="kpis"><div class="card kpi"><div class="k">To pay</div><div class="v">${fmt(tot('due'))}</div><div class="d">AED · clients have paid</div></div>
-    <div class="card kpi"><div class="k">Expected</div><div class="v">${fmt(tot('pending'))}</div><div class="d">AED · clients have not paid yet</div></div>
-    <div class="card kpi"><div class="k">Paid out</div><div class="v">${fmt(tot('paid'))}</div><div class="d">AED</div></div></div>
-  <section><h2 style="margin-bottom:10px">Partners</h2><div class="tw"><table><thead><tr><th>Partner</th><th class="num">Own clients</th><th class="num">As club</th><th>Brought in by</th><th>Access</th><th class="num">Deals</th><th class="num">To pay</th><th class="num">Paid out</th><th></th></tr></thead><tbody>
-  ${ps.partners.map((p) => `<tr><td>${esc(p.name)}</td>
-    <td class="num"><input class="btn sm" style="width:64px;text-align:right" value="${p.pct}" onchange="setPartner('${p.id}',{pct:this.value})"> %</td>
-    <td class="num"><input class="btn sm" style="width:64px;text-align:right" value="${p.clubPct}" onchange="setPartner('${p.id}',{clubPct:this.value})"> %${p.brokers ? `<div class="sub">${p.brokers} broker${p.brokers === 1 ? '' : 's'}</div>` : ''}</td>
-    <td><select class="btn sm" onchange="setPartner('${p.id}',{parentId:this.value})"><option value="">nobody</option>${ps.partners.filter((c) => c.id !== p.id).map((c) => `<option value="${c.id}" ${c.id === p.parentId ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}</select></td>
-    <td>${p.userId ? `<span class="chip st-paid">✓ ${esc(p.login || 'signed in')}</span>${p.joined ? ` <span class="sub">${dfmt(p.joined)}</span>` : ''} <a href="#" class="sub" onclick="invite('${p.id}');return false">new link</a>` : `<button class="btn sm ${p.invited ? '' : 'pri'}" onclick="invite('${p.id}')">${p.invited ? 'Link sent · new link' : 'Invite link'}</button>`}</td>
-    <td class="num">${p.deals}</td><td class="num">${fmt(p.money.due)}</td><td class="num">${fmt(p.money.paid)}</td><td><a href="#partner/${p.id}">View as partner</a></td></tr>`).join('') || '<tr><td colspan="9" class="empty">No partners yet.</td></tr>'}</tbody></table></div>
-  <div class="sub" style="margin-top:6px">Send a partner their invite link: they open it, sign in with Telegram and see only their own page. Partners are not team members and do not appear in Users &amp; roles. A new link replaces the old one. “Own clients” is their % on deals they bring; “As club” is their % on deals of brokers they brought in (2nd level). On their page they see their own clients in full (read-only) and, for brokers they brought in, only money, lead counts and stages.</div></section>
-  <section><div class="row" style="margin-bottom:10px"><h2>Commissions</h2><div class="sp"></div><div class="seg">${[['due', 'To pay'], ['pending', 'Expected'], ['paid', 'Paid out'], ['all', 'All']].map(([k, n]) => `<button class="${k === f ? 'on' : ''}" onclick="state.cmf='${k}';route()">${n}</button>`).join('')}</div></div>
-  <div class="tw"><table><thead><tr><th>Partner</th><th>Client</th><th>Property</th><th class="num">Price</th><th class="num">Without VAT</th><th class="num">%</th><th class="num">Commission</th><th>Status</th><th></th></tr></thead><tbody>
-  ${rows.map((r) => `<tr><td>${esc(r.partner)}${r.level === 2 ? ' <span class="sub">· club</span>' : ''}</td><td><a href="#object/${r.objectId}">${esc(r.client)}</a></td><td>${esc(r.object)}</td><td class="num">${fmt(r.price)}</td><td class="num">${fmt(r.net)}</td><td class="num">${r.custom ? 'custom' : r.pct}${r.standard ? '<div class="sub">list price</div>' : ''}</td><td class="num"><b>${fmt(r.amount)}</b></td>
+  const [st, cm] = await Promise.all([api('/api/crm/partners/stats'), api('/api/crm/commissions')]);
+  const N = (v) => v == null ? '—' : Number(v).toLocaleString('en-US', {maximumFractionDigits: 0});
+  const seg = state.pseg || 'all', sort = state.psort || 'gross';
+  let ps = st.partners.filter((p) => seg === 'all' || p.segment === seg);
+  ps = [...ps].sort((a, b) => sort === 'last' ? (a.days ?? 1e9) - (b.days ?? 1e9) : sort === 'name' ? a.name.localeCompare(b.name) : (b[sort] || 0) - (a[sort] || 0));
+  const mxG = Math.max(1, ...st.partners.map((p) => p.gross)), mxM = Math.max(1, ...st.partners.flatMap((p) => p.months));
+  const cnt = (k) => st.partners.filter((p) => p.segment === k).length;
+  const thisM = st.partners.reduce((a, p) => a + p.months[5], 0);
+  const tot = (s) => cm.rows.filter((r) => r.status === s).reduce((a, r) => a + r.amount, 0);
+  const f = state.cmf || 'due', rows = cm.rows.filter((r) => f === 'all' || r.status === f);
+  const ago = (d) => d == null ? 'never' : d === 0 ? 'today' : d === 1 ? 'yesterday' : `${d} days ago`;
+  const k = (t, v, d, c) => `<div class="card kpi"><div class="k">${t}</div><div class="v ${c || ''}">${v}</div><div class="d">${d}</div></div>`;
+  $('#main').innerHTML = `<div class="row"><div><div class="sub">Visible only to you · counted from projects in the CRM</div><h1>Partners</h1></div></div>
+  <div class="kpis">
+    ${k('Active partners', cnt('active'), `brought a client in the last 30 days · of ${st.partners.length}`)}
+    ${k('Deals from partners · ' + mfmt(st.months[5]), thisM, `of ${st.dealsThisMonth} deals this month · ${st.dealsThisMonth ? Math.round(thisM / st.dealsThisMonth * 100) : 0}%`)}
+    ${k('To pay partners', N(tot('due')), 'AED · their clients have paid', tot('due') ? 'amb' : '')}
+    ${k('Expected', N(tot('pending')), 'AED · clients have not paid yet')}
+  </div>
+  <div class="segs">${['active', 'slowing', 'sleeping', 'lost', 'none'].map((s) => `<button class="${seg === s ? 'on' : ''}" data-seg="${s}"><i style="background:${SEG[s][2]}"></i><b>${cnt(s)}</b><span>${SEG[s][0]}</span><em>${SEG[s][1]}</em></button>`).join('')}
+    <button class="${seg === 'all' ? 'on' : ''}" data-seg="all"><i style="background:var(--tx)"></i><b>${st.partners.length}</b><span>All partners</span><em>&nbsp;</em></button></div>
+  <section class="card" style="padding:0">
+    <div class="row" style="padding:14px 18px 6px"><h2>${seg === 'all' ? 'All partners' : SEG[seg][0]}</h2><div class="sp"></div><span class="sub">Sort</span>
+      <div class="seg">${[['gross', 'Money'], ['deals', 'Deals'], ['last', 'Last client'], ['name', 'Name']].map(([v, n]) => `<button data-sort="${v}" class="${sort === v ? 'on' : ''}">${n}</button>`).join('')}</div></div>
+    <div class="pl-h"><span>Partner</span><span>Last client</span><span>Brought, AED incl. VAT</span><span>Deals · last 6 months</span><span class="num">Earned</span><span class="num">To pay</span></div>
+    ${ps.map((p) => `<div class="pl-r" data-p="${p.id}">
+      <span><b>${esc(p.name)}</b><div class="sub">${p.pct}%${p.clubPct ? ` · club ${p.clubPct}%${p.brokers ? `, ${p.brokers} broker${p.brokers === 1 ? '' : 's'}` : ''}` : ''}</div></span>
+      <span><span class="dot" style="background:${SEG[p.segment][2]}"></span>${ago(p.days)}${p.last ? `<div class="sub">${dfmt(p.last)}</div>` : ''}</span>
+      <span class="gb"><i><b style="width:${p.gross / mxG * 100}%"></b></i><span>${N(p.gross)}</span></span>
+      <span class="spk">${p.months.map((v, j) => `<i title="${mfmt(st.months[j])}: ${v}" style="height:${v ? 4 + v / mxM * 26 : 2}px;${v ? '' : 'background:var(--line)'}"></i>`).join('')}<b>${p.deals}</b><span class="sub">total</span></span>
+      <span class="num">${N(p.earned)}</span><span class="num ${p.money.due ? 'amb' : 'mu'}"><b>${N(p.money.due)}</b></span></div>`).join('') || '<div class="empty" style="padding:20px">Nobody here.</div>'}
+    <div class="sub" style="padding:10px 18px 14px">Click a partner to see their page as they see it.</div>
+  </section>
+  <section><div class="row" style="margin-bottom:10px"><h2>Payouts</h2><div class="sp"></div><div class="seg">${[['due', 'To pay'], ['pending', 'Expected'], ['paid', 'Paid out'], ['all', 'All']].map(([kk, n]) => `<button class="${kk === f ? 'on' : ''}" data-cmf="${kk}">${n}</button>`).join('')}</div></div>
+  <div class="tw"><table><thead><tr><th>Partner</th><th>Client · property</th><th class="num">Commission, AED</th><th>Status</th><th></th></tr></thead><tbody>
+  ${rows.map((r) => `<tr><td>${esc(r.partner)}${r.level === 2 ? ' <span class="chip gray">club</span>' : ''}</td><td><a href="#object/${r.objectId}">${esc(r.client)}</a><div class="sub">${esc(r.object)} · price ${N(r.price)}</div></td>
+    <td class="num"><b>${N(r.amount)}</b><div class="sub">${r.custom ? 'agreed amount' : r.pct + '%' + (r.standard ? ' of list price' : '')}</div></td>
     <td><span class="chip st-${r.status}">${stLabel(r.status)}</span>${r.paidOut ? ` <span class="sub">${dfmt(r.paidOut)}</span>` : ''}</td>
-    <td>${r.status === 'paid' ? `<button class="btn sm gh" onclick="payComm('${r.objectId}',${r.level},false)">Undo</button>` : `<button class="btn sm ${r.status === 'due' ? 'pri' : ''}" onclick="payComm('${r.objectId}',${r.level},true)">Mark paid</button>`}</td></tr>`).join('') || '<tr><td colspan="9" class="empty">Nothing here.</td></tr>'}</tbody></table></div></section>
-  <section><div class="row" style="margin-bottom:10px"><h2>Standard prices, AED without VAT</h2><div class="sp"></div><button class="btn pri" onclick="savePrices()">Save prices</button></div>
-    <div class="sub" style="margin-bottom:8px">As in the price sheets (+5% VAT on top). Clubs (2nd level) earn their % on this price for the deal's package and property type, whatever the deal closed at. New projects get this price + VAT filled in.</div>
-    <div class="tw"><table id="prt"><thead><tr><th>Type</th>${CFG.packages.map((k) => `<th class="num">${esc(k)}</th>`).join('')}</tr></thead><tbody>
-    ${CFG.ptypes.map((pt) => `<tr><td>${esc(pt)}</td>${CFG.packages.map((k) => `<td class="num"><input class="btn sm" style="width:90px;text-align:right" data-k="${esc(k + '|' + pt)}" value="${pr.prices[k + '|' + pt] ?? ''}" inputmode="decimal"></td>`).join('')}</tr>`).join('')}</tbody></table></div></section>`;
+    <td class="num">${r.status === 'paid' ? `<button class="btn sm gh" onclick="payComm('${r.objectId}',${r.level},false)">Undo</button>` : `<button class="btn sm ${r.status === 'due' ? 'pri' : ''}" onclick="payComm('${r.objectId}',${r.level},true)">Mark paid</button>`}</td></tr>`).join('') || '<tr><td colspan="5" class="empty">Nothing here.</td></tr>'}</tbody></table></div></section>
+  <section><button class="btn" id="pset">⚙ ${state.pset ? 'Hide settings' : 'Settings: commissions, links, prices, add partner'}</button><div id="psb"></div></section>`;
+  $('#main').querySelectorAll('[data-seg]').forEach((b) => b.onclick = () => { state.pseg = b.dataset.seg; commissions(); });
+  $('#main').querySelectorAll('[data-sort]').forEach((b) => b.onclick = () => { state.psort = b.dataset.sort; commissions(); });
+  $('#main').querySelectorAll('[data-cmf]').forEach((b) => b.onclick = () => { state.cmf = b.dataset.cmf; commissions(); });
+  $('#main').querySelectorAll('[data-p]').forEach((r) => r.onclick = () => go('partner', r.dataset.p));
+  $('#pset').onclick = () => { state.pset = !state.pset; commissions(); };
+  if (state.pset) await partnerSettings();
 }
+async function partnerSettings() {
+  const [ps, pr] = await Promise.all([api('/api/crm/partners/full'), api('/api/crm/prices')]);
+  $('#psb').innerHTML = `<div class="card" style="margin-top:12px"><div class="row"><h2>Partners: commission and access</h2><div class="sp"></div><button class="btn pri sm" onclick="addPartner()">+ Add partner</button></div>
+  <div class="sub" style="margin:6px 0 10px">“Own %” is paid on deals they bring (price without VAT). “Club %” is paid on deals of brokers they brought in, counted on the list price. The personal link is the partner's only way in: no Telegram, read-only, only their own deals. A new link stops the old one.</div>
+  <div class="tw"><table><thead><tr><th>Partner</th><th class="num">Own %</th><th class="num">Club %</th><th>Brought in by</th><th>Personal link</th></tr></thead><tbody>
+  ${ps.partners.map((p) => `<tr><td>${esc(p.name)}</td>
+    <td class="num"><input class="btn sm" style="width:64px;text-align:right" value="${p.pct}" onchange="setPartner('${p.id}',{pct:this.value})"></td>
+    <td class="num"><input class="btn sm" style="width:64px;text-align:right" value="${p.clubPct}" onchange="setPartner('${p.id}',{clubPct:this.value})"></td>
+    <td><select class="btn sm" onchange="setPartner('${p.id}',{parentId:this.value})"><option value="">nobody</option>${ps.partners.filter((c) => c.id !== p.id).map((c) => `<option value="${c.id}" ${c.id === p.parentId ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}</select></td>
+    <td>${p.link ? `<span class="chip ${p.seen ? 'st-paid' : 'gray'}">${p.seen ? 'opened ' + dfmt(p.seen) : 'not opened yet'}</span> <button class="btn sm" onclick="invite('${p.id}')">New link</button> <button class="btn sm wv" onclick="revokeLink('${p.id}')">Turn off</button>`
+      : `<button class="btn sm pri" onclick="invite('${p.id}')">Create link</button>`}</td></tr>`).join('') || '<tr><td colspan="5" class="empty">No partners yet.</td></tr>'}</tbody></table></div></div>
+  <div class="card" style="margin-top:12px"><div class="row"><h2>Standard prices, AED without VAT</h2><div class="sp"></div><button class="btn pri sm" onclick="savePrices()">Save prices</button></div>
+    <div class="sub" style="margin:6px 0 10px">As in the price sheets (+5% VAT on top). Club % is counted on this price. New projects get this price + VAT filled in.</div>
+    <div class="tw"><table id="prt"><thead><tr><th>Type</th>${CFG.packages.map((kk) => `<th class="num">${esc(kk)}</th>`).join('')}</tr></thead><tbody>
+    ${CFG.ptypes.map((pt) => `<tr><td>${esc(pt)}</td>${CFG.packages.map((kk) => `<td class="num"><input class="btn sm" style="width:90px;text-align:right" data-k="${esc(kk + '|' + pt)}" value="${pr.prices[kk + '|' + pt] ?? ''}" inputmode="decimal"></td>`).join('')}</tr>`).join('')}</tbody></table></div></div>`;
+}
+window.revokeLink = async (pid) => { if (!confirm('Turn off this partner\'s link? They lose access until you create a new one.')) return; try { await api(`/api/crm/partners/${pid}/revoke`, {method: 'POST', json: {}}); commissions(); } catch (e) { toast(e.message); } };
+
 window.invite = async (pid) => {
   try {
     const r = await api(`/api/crm/partners/${pid}/invite`, {method: 'POST', json: {}});
-    modal(`<h2 style="margin-bottom:10px">Invite link</h2><div class="sub" style="margin-bottom:10px">Send it to the partner. They open it, sign in with Telegram and get their page. The link works once.</div>
+    modal(`<h2 style="margin-bottom:10px">Invite link</h2><div class="sub" style="margin-bottom:10px">Send it to the partner. Opening it shows their own page, read-only. No sign-in. Anyone with this link can open it, so send it only to the partner. A new link stops this one.</div>
       <input id="invl" class="btn" style="width:100%;text-align:left" readonly value="${esc(r.url)}">
-      <div class="row" style="margin-top:12px"><div class="sp"></div><button class="btn" onclick="closeModal();route()">Close</button><button class="btn pri" onclick="navigator.clipboard.writeText($('#invl').value).then(()=>toast('Copied'))">Copy link</button></div>`, () => $('#invl').select());
+      <div class="row" style="margin-top:12px"><div class="sp"></div><button class="btn" onclick="closeModal();commissions()">Close</button><button class="btn pri" onclick="navigator.clipboard.writeText($('#invl').value).then(()=>toast('Copied'))">Copy link</button></div>`, () => $('#invl').select());
   } catch (e) { toast(e.message); }
 };
 window.savePrices = async () => {
@@ -713,13 +780,14 @@ window.setUser = async (id, b) => { try { await api('/api/crm/users/' + id, {met
 
 async function boot() {
   try { CFG = await (await fetch('/api/crm/config')).json(); } catch (e) { $('#main').innerHTML = '<div class="card red">Server not reachable.</div>'; return; }
-  const jm = location.hash.match(/^#join=([\w-]+)/);
-  if (jm) { sessionStorage.setItem('crmJoin', jm[1]); history.replaceState(null, '', location.pathname); }
-  const join = sessionStorage.getItem('crmJoin');
-  if (join && !TG && !LOGIN) return showLogin('Sign in with Telegram to open your Snaggit partner page.');
-  if (join) {
-    try { await api('/api/crm/partner/join', {method: 'POST', json: {token: join}}); sessionStorage.removeItem('crmJoin'); }
-    catch (e) { sessionStorage.removeItem('crmJoin'); if (e.message !== 'sign in') { $('#main').innerHTML = `<div class="card red">${esc(e.message)}</div>`; return; } }
+  const km = location.hash.match(/^#key=([\w-]+)/);  // a partner's personal link
+  if (km) { PKEY = km[1]; try { localStorage.setItem('crmPartnerKey', PKEY); } catch (e) {} history.replaceState(null, '', location.pathname); }
+  if (location.hash.startsWith('#join=')) { history.replaceState(null, '', location.pathname); $('#main').innerHTML = '<div class="card">This link is old. Ask Snaggit for your new personal link.</div>'; return; }
+  if (PKEY) {
+    try { ME = await api('/api/crm/me'); } catch (e) { return; }
+    $('#av').textContent = ME.name.split(/\s+/).map((x) => x[0]).join('').slice(0, 2).toUpperCase();
+    document.body.classList.add('ro'); $('#q').style.display = 'none';
+    return route();
   }
   if (!TG && !LOGIN) return showLogin();
   try { ME = await api('/api/crm/me'); } catch (e) { if (e.message !== 'sign in') showLogin(e.message); return; }
