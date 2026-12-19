@@ -38,19 +38,19 @@ DOCS = {  # kind -> label
     "details": "Client phone, e-mail, type and area",
 }
 GROUPS = {  # what the object card shows, in order
-    "handover": [("Documents", ["passport", "eid", "oqood", "contact", "payment", "contract"]),
+    "handover": [("Documents", ["passport", "eid", "oqood", "contact", "contract"]),
                  ("Reports", ["report_primary", "sent_primary", "dev_primary", "report_desnag", "sent_desnag", "dev_desnag"]),
                  ("Handover prep", ["dewa", "chiller", "service_charge", "poa", "handover"])],
-    "inspection": [("Documents", ["contact", "payment", "contract"]), ("Reports", ["report_primary", "sent_primary", "dev_primary"])],
-    "care": [("Documents", ["contact", "payment", "contract"]),
+    "inspection": [("Documents", ["contact", "contract"]), ("Reports", ["report_primary", "sent_primary", "dev_primary"])],
+    "care": [("Documents", ["contact", "contract"]),
              ("Reports", ["report_primary", "sent_primary", "dev_primary", "report_desnag", "sent_desnag", "dev_desnag"])],
 }
 GATES = {  # to leave stage N you need these done (and "date" = inspection date set)
-    "handover": {1: ["passport", "eid", "oqood", "contact", "payment", "contract"], 2: ["date"],
+    "handover": {1: ["passport", "eid", "oqood", "contact", "contract"], 2: ["date"],
                  3: ["report_primary", "sent_primary", "dev_primary"],
                  5: ["report_desnag", "sent_desnag", "dev_desnag"], 6: ["dewa", "chiller", "service_charge", "poa", "handover"]},
-    "inspection": {1: ["contact", "payment", "date"], 2: ["report_primary", "sent_primary", "dev_primary"]},
-    "care": {1: ["contact", "payment", "date"], 2: ["report_primary", "sent_primary", "dev_primary"],
+    "inspection": {1: ["contact", "date"], 2: ["report_primary", "sent_primary", "dev_primary"]},
+    "care": {1: ["contact", "date"], 2: ["report_primary", "sent_primary", "dev_primary"],
              4: ["report_desnag", "sent_desnag", "dev_desnag"]},
 }
 OPTIONAL = ["eid", "chiller", "poa", "dev_primary", "dev_desnag"]  # can be marked "not needed for this project"
@@ -258,7 +258,8 @@ def ser(o, u) -> dict:
         "client": {"name": o["client_name"], "phone": o["client_phone"], "email": o["client_email"], "lang": o["client_lang"]},
         "building": o["building"], "unit": o["unit"], "ptype": o["ptype"], "area": float(o["area"]) if o["area"] is not None else None, "areaUnit": o["area_unit"],
         "driveUrl": o["drive_url"], "imported": bool(o["trello_url"]),
-        "developer": o["developer"], "package": o["package"], "channel": o["channel"], "partner": o["partner"],
+        "developer": o["developer"], "package": o["package"], "channel": o["channel"],
+        "partner": o["partner"] if u["crm"] == "owner" else None,  # who brought the deal: owner only
         "owner": o["owner_name"], "ownerId": o["owner_id"].hex if o["owner_id"] else None,
         "inspectionDate": iso(o["inspection_date"]), "reinspectionDate": iso(o["reinspection_date"]),
         "inspectionTime": o["inspection_time"], "reinspectionTime": o["reinspection_time"], "nextFollowup": iso(o["next_followup"]),
@@ -340,7 +341,7 @@ async def create_object(req: Request):
         except ValueError:
             raise HTTPException(400, "Custom commission must be a number")
     async with S.pool.acquire() as c, c.transaction():
-        pid = await partner_id(c, b.get("partner"))
+        pid = await partner_id(c, b.get("partner") if u["crm"] == "owner" else None)
         oid = await c.fetchval("""insert into app.crm_objects (kind, client_name, client_phone, client_email, client_lang, building, unit, ptype,
                                   area, area_unit, developer, package, package_price, channel, partner_id, owner_id, created_by, next_followup)
                                   values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,null) returning id""",
@@ -421,6 +422,8 @@ async def patch_object(oid: uuid.UUID, req: Request):
         sets.append(f"stage=case when kind<>${len(args)} then least(stage, {len(STAGES[k]) - 1}) else stage end")
     if "price" in b and u["crm"] != "owner":
         b.pop("price")
+    if "partner" in b and u["crm"] != "owner":
+        b.pop("partner")
     if "customCommission" in b and u["crm"] != "owner":
         b.pop("customCommission")
     if "price" in b:
@@ -1066,7 +1069,7 @@ async def patch_user(xid: uuid.UUID, req: Request):
 
 @router.get("/api/crm/partners")
 async def partners(req: Request):
-    await who(req)
+    u = await who(req); need(u, "owner")
     return {"partners": [r["name"] for r in await S.pool.fetch("select name from app.crm_partners order by name")]}
 
 

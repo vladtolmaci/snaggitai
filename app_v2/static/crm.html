@@ -267,7 +267,7 @@ async function objects() {
 
 // ───────── new object
 async function newObject() {
-  const [users0, partners] = await Promise.all([api('/api/crm/users'), api('/api/crm/partners')]);
+  const [users0, partners] = await Promise.all([api('/api/crm/users'), ME.role === 'owner' ? api('/api/crm/partners') : {partners: []}]);
   const users = {...users0, users: users0.users.filter((x) => x.role !== 'partner')};
   const opt = (a, sel) => a.map((x) => `<option ${x === sel ? 'selected' : ''}>${esc(x)}</option>`).join('');
   $('#main').innerHTML = `
@@ -290,9 +290,9 @@ async function newObject() {
       <label class="f">Package price, AED *<input name="price" required inputmode="decimal"></label></div></section>
     <section class="card"><h2 style="margin-bottom:14px">Source *</h2><div class="grid2">
       <label class="f">Channel *<select name="channel">${opt(CFG.channels)}</select></label>
-      <label class="f">Partner<input name="partner" list="pl" placeholder="Agent, agency, client…"><datalist id="pl">${partners.partners.map((p) => `<option value="${esc(p)}">`).join('')}</datalist></label>
+      ${ME.role === 'owner' ? `<label class="f">Partner<input name="partner" list="pl" placeholder="Agent, agency, client…"><datalist id="pl">${partners.partners.map((p) => `<option value="${esc(p)}">`).join('')}</datalist></label>
       <div class="f"><label style="display:flex;align-items:center;gap:8px;cursor:pointer"><input type="checkbox" id="cc" onchange="$('#ccw').style.display=this.checked?'':'none'"> Custom commission</label>
-        <label class="f" id="ccw" style="display:none">Payout to the partner, AED<input name="customCommission" inputmode="decimal" placeholder="e.g. 2000"><span class="sub">Instead of their standard %: a fixed amount agreed for this deal. Counted against the deal like any commission.</span></label></div></div></section>
+        <label class="f" id="ccw" style="display:none">Payout to the partner, AED<input name="customCommission" inputmode="decimal" placeholder="e.g. 2000"><span class="sub">Instead of their standard %: a fixed amount agreed for this deal. Counted against the deal like any commission.</span></label></div>` : ''}</div></section>
     <div class="row"><div class="sp"></div><a class="btn" href="#objects" style="display:flex;align-items:center">Cancel</a><button class="btn pri" type="submit">Create project</button></div>
   </form>`;
   let PR = {}; try { PR = (await api('/api/crm/prices')).prices; } catch (e) { /* no list yet */ }
@@ -302,7 +302,7 @@ async function newObject() {
   $('#nf').onsubmit = async (e) => {
     e.preventDefault(); const f = Object.fromEntries(new FormData(e.target)); const b = e.submitter; b.disabled = true;
     try {
-      const r = await api('/api/crm/objects', {method: 'POST', json: {channel: f.channel, partner: f.partner, package: f.package, price: f.price, ownerId: f.ownerId, customCommission: $('#cc').checked ? f.customCommission : '',
+      const r = await api('/api/crm/objects', {method: 'POST', json: {channel: f.channel, partner: f.partner, package: f.package, price: f.price, ownerId: f.ownerId, customCommission: $('#cc') && $('#cc').checked ? f.customCommission : '',
         client: {name: f.name, phone: f.phone, email: f.email, lang: f.lang}, property: {building: f.building, unit: f.unit, ptype: f.ptype, area: f.area, areaUnit: f.areaUnit, developer: f.developer}}});
       go('object', r.id);
     } catch (err) { toast(err.message); b.disabled = false; }
@@ -399,7 +399,7 @@ async function objectView(id) {
   $('#fu').onsubmit = async (e) => { e.preventDefault(); const f = Object.fromEntries(new FormData(e.target)); if (!f.body.trim()) return; try { await api(`/api/crm/objects/${id}/events`, {method: 'POST', json: {kind: 'followup', ...f}}); reload(); } catch (err) { toast(err.message); } };
   $('#cm').onsubmit = async (e) => { e.preventDefault(); const f = Object.fromEntries(new FormData(e.target)); if (!f.body.trim()) return; try { await api(`/api/crm/objects/${id}/events`, {method: 'POST', json: {kind: 'comment', body: f.body}}); reload(); } catch (err) { toast(err.message); } };
   window.editObj = () => modal(`<h2 style="margin-bottom:14px">Edit project</h2><form id="ef" class="grid2">
-    ${[['client_name', 'Client name', o.client.name], ['client_phone', 'Phone', o.client.phone], ['client_email', 'Email', o.client.email], ['building', 'Building', o.building], ['unit', 'Unit', o.unit], ['developer', 'Developer', o.developer], ['area', 'Area', o.area], ...(ME.role === 'owner' ? [['price', 'Package price, AED', o.price]] : []), ['partner', 'Partner', o.partner || ''], ...(ME.role === 'owner' ? [['customCommission', 'Custom commission, AED (empty = standard %)', o.customCommission ?? '']] : []), ['drive_url', 'Google Drive folder link', o.driveUrl || '']].map(([n, l, v]) => `<label class="f">${l}<input name="${n}" value="${esc(v)}"></label>`).join('')}
+    ${[['client_name', 'Client name', o.client.name], ['client_phone', 'Phone', o.client.phone], ['client_email', 'Email', o.client.email], ['building', 'Building', o.building], ['unit', 'Unit', o.unit], ['developer', 'Developer', o.developer], ['area', 'Area', o.area], ...(ME.role === 'owner' ? [['price', 'Package price, AED', o.price]] : []), ...(ME.role === 'owner' ? [['partner', 'Partner', o.partner || ''], ['customCommission', 'Custom commission, AED (empty = standard %)', o.customCommission ?? '']] : []), ['drive_url', 'Google Drive folder link', o.driveUrl || '']].map(([n, l, v]) => `<label class="f">${l}<input name="${n}" value="${esc(v)}"></label>`).join('')}
     <label class="f">Type<select name="ptype">${CFG.ptypes.map((x) => `<option ${x === o.ptype ? 'selected' : ''}>${x}</option>`).join('')}</select></label>
     <label class="f">Package<select name="package">${CFG.packages.map((x) => `<option ${x === o.package ? 'selected' : ''}>${x}</option>`).join('')}</select></label>
     <label class="f">Channel<select name="channel">${CFG.channels.map((x) => `<option ${x === o.channel ? 'selected' : ''}>${x}</option>`).join('')}</select></label>
