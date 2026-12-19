@@ -548,6 +548,9 @@ async function finance() {
   const grp = (t) => `<tr class="grp"><td>${t}</td>${ms.map((m) => `<td class="${cls(m)}"></td>`).join('')}</tr>`;
   const head = `<thead><tr><th></th>${ms.map((m) => `<th class="num ${cls(m)}">${mfmt(m.month)}${m.source === 'sheet' ? ' <span class="sub" title="From the Google Sheet">·s</span>' : ''}</th>`).join('')}</tr></thead>`;
   const pct = (a, b) => (a != null && b) ? a / b : null;
+  const histIn = (m, k, v, d = 0) => (m.future || (k !== 'leads' && m.month >= f.crmStart)) ? N(v, d) : `<input data-hist="${m.month}|${k}" value="${v == null ? '' : v}" placeholder="—">`;
+  const tst = (m, k) => m.test ? {v: N(m.test[k]), c: 'au'} : {v: '', c: ''};
+  const hasTest = ms.some((m) => m.test);
   const planIn = (m, k) => `<input data-plan="${m.month}|${k}" value="${m.plan[k] == null ? '' : m.plan[k]}" placeholder="—">`;
   const expIn = (m, c) => (f.autoCategories.includes(c) && m.month >= f.crmStart) ? `<span class="au" title="Counted from the deals">${m.future ? '—' : N(m.expenses[c])}</span>`
     : `<input data-exp="${m.month}|${c}" value="${m.expenses[c] == null ? '' : m.expenses[c]}" placeholder="—">`;
@@ -566,7 +569,7 @@ async function finance() {
   ];
   const sc = $('#main').querySelector('.tw.finx'); const keep = sc ? sc.scrollLeft : null;
   $('#main').innerHTML = `
-  <div class="row"><div><div class="sub">Visible only to you · counted from the deals from ${mfmt(f.crmStart)}, earlier months from the Google Sheet</div><h1>Finance</h1></div><div class="sp"></div>
+  <div class="row"><div><div class="sub">Visible only to you · counted from the deals from ${mfmt(f.crmStart)}; earlier months are typed in, as in the Google Sheet</div><h1>Finance</h1></div><div class="sp"></div>
     <div class="seg">${[['last12', 'Last 12 months'], ['y2026', '2026'], ['y2027', '2027'], ['all', 'All']].map(([v, t]) => `<button data-r="${v}" class="${FIN.range === v ? 'on' : ''}">${t}</button>`).join('')}</div></div>
   <div class="kpis">
     ${k('Deals · ' + mfmt(cur), N(tm.deals), comp(tm.deals, tm.plan.deals))}
@@ -574,15 +577,18 @@ async function finance() {
     ${k('Net profit · ' + mfmt(cur), N(tm.net), 'AED · ' + comp(tm.net, tm.plan.net), tm.net < 0 ? 'red' : '')}
     ${k('Expenses · ' + mfmt(cur), N(tm.expensesTotal), 'AED · plus top-ups ' + N(tm.expenses['Top-ups']) + ' from profit')}
   </div>
+  ${cur < f.crmStart ? `<div class="ban" style="background:var(--ambbg);color:var(--amb)">Test run until ${mfmt(f.crmStart)}: ${mfmt(cur)} counts are typed in from the sheet. The grey rows show what the CRM counted from its deals, so you can compare. From 1 ${mfmt(f.crmStart)} the CRM counts on its own.</div>` : ''}
   ${tm.noPrice ? `<div class="ban">${tm.noPrice} deal${tm.noPrice === 1 ? '' : 's'} in ${mfmt(cur)} ha${tm.noPrice === 1 ? 's' : 've'} no package price, so gross and tax are short. <a href="#objects">Open projects</a></div>` : ''}
   <section class="card"><h2 style="margin-bottom:6px">Checks · ${mfmt(cur)}</h2><div class="sub" style="margin-bottom:6px">Targets from your 2027 metrics sheet.</div>
     ${checks.map(([t, v, f1, ok, tg]) => `<div class="li"><span>${t} <span class="sub">· ${tg}</span></span><b class="${v == null ? 'mu' : good(ok(v))}">${v == null ? '—' : f1(v)}</b></div>`).join('')}</section>
   <section><h2 style="margin-bottom:10px">Dashboard</h2><div class="tw finx"><table class="fin">${head}<tbody>
-    ${row('Leads', (m) => N(m.leads))}
-    ${row('Deals', (m) => N(m.deals))}
+    ${row('Leads', (m) => histIn(m, 'leads', m.leads))}
+    ${row('Deals', (m) => histIn(m, 'deals', m.deals))}
+    ${hasTest ? row('<span class="au">CRM counted (test)</span>', (m) => tst(m, 'deals')) : ''}
     ${row('Conversion', (m) => P(pct(m.deals, m.leads)))}
     ${row('Average ticket', (m) => N(m.ticket))}
-    ${row('Gross, incl. VAT', (m) => N(m.gross))}
+    ${row('Gross, incl. VAT', (m) => histIn(m, 'gross', m.gross))}
+    ${hasTest ? row('<span class="au">CRM counted (test)</span>', (m) => tst(m, 'gross')) : ''}
     ${row('Expenses', (m) => N(m.expensesTotal))}
     ${row('Net profit', (m) => ({v: N(m.net), c: m.net < 0 ? 'red' : ''}), {tot: 1})}
     ${row('Net margin', (m) => P(pct(m.net, m.gross)))}
@@ -595,12 +601,12 @@ async function finance() {
     ${row('Done', (m) => { const v = pct(m.deals, m.plan.deals); return {v: P(v), c: v == null || m.future ? '' : good(v >= T.plan_min)}; })}
     ${grp('REMOTE (CARE+)')}
     ${row('Plan', (m) => planIn(m, 'remote'))}
-    ${row('Fact', (m) => N(m.remote))}
+    ${row('Fact', (m) => histIn(m, 'remote', m.remote))}
     ${row('Share of deals', (m) => P(m.remoteShare))}
     ${grp('INSPECTIONS')}
     ${row('Plan', (m) => planIn(m, 'inspections'))}
-    ${row('Fact', (m) => N(m.inspections))}
-    ${row('Inspectors', (m) => N(m.inspectors))}
+    ${row('Fact', (m) => histIn(m, 'inspections', m.inspections))}
+    ${row('Inspectors', (m) => histIn(m, 'inspectors', m.inspectors))}
     ${row('Per inspector', (m) => ({v: N(m.perInspector, 1), c: m.perInspector > T.per_inspector_max ? 'red' : ''}))}
     ${grp('GROSS, AED')}
     ${row('Plan', (m) => planIn(m, 'gross'))}
@@ -615,10 +621,10 @@ async function finance() {
     ${row('Deviation', (m) => { const v = (m.net != null && m.plan.net != null) ? m.net - m.plan.net : null; return {v: v == null ? '—' : (v > 0 ? '+' : '') + N(v), c: v == null ? '' : good(v >= 0)}; })}
   </tbody></table></div></section>
   <section><h2 style="margin-bottom:4px">Expenses, AED</h2><div class="sub" style="margin-bottom:10px">Partner payouts, top-ups and tax (5% VAT) are counted from the deals. A top-up is the agreed commission minus what the partner's % would have paid. Type the rest in.</div><div class="tw finx"><table class="fin">${head}<tbody>
-    ${above.map((c) => row(esc(c) + (f.autoCategories.includes(c) ? ' <span class="sub">auto</span>' : ''), (m) => expIn(m, c))).join('')}
+    ${above.map((c) => row(esc(c) + (f.autoCategories.includes(c) ? ' <span class="sub">auto</span>' : ''), (m) => expIn(m, c)) + (hasTest && f.autoCategories.includes(c) ? row('<span class="au">· CRM counted (test)</span>', (m) => tst(m, c)) : '')).join('')}
     ${row('Total expenses', (m) => N(m.expensesTotal), {tot: 1})}
     ${grp('OUT OF PROFIT (NOT IN EXPENSES, AS IN THE SHEET)')}
-    ${f.belowLine.map((c) => row(esc(c) + (f.autoCategories.includes(c) ? ' <span class="sub">auto</span>' : ''), (m) => expIn(m, c))).join('')}
+    ${f.belowLine.map((c) => row(esc(c) + (f.autoCategories.includes(c) ? ' <span class="sub">auto</span>' : ''), (m) => expIn(m, c)) + (hasTest && f.autoCategories.includes(c) ? row('<span class="au">· CRM counted (test)</span>', (m) => tst(m, c)) : '')).join('')}
   </tbody></table></div></section>`;
   $('#main').querySelectorAll('.seg button').forEach((b) => b.onclick = () => { FIN.range = b.dataset.r; finance(); });
   $('#main').querySelectorAll('.tw.finx').forEach((el) => { el.scrollLeft = keep != null ? keep : el.scrollWidth; });
@@ -627,6 +633,7 @@ async function finance() {
     try { await api(url, {method: 'POST', json: body}); toast('Saved'); finance(); } catch (e) { toast(e.message); inp.value = inp.defaultValue; }
   };
   $('#main').querySelectorAll('input[data-plan]').forEach((i) => { const [m, fld] = i.dataset.plan.split('|'); i.onchange = () => save(i, '/api/crm/finance/plan', {month: m, field: fld, value: i.value}); i.onkeydown = (e) => { if (e.key === 'Enter') i.blur(); }; });
+  $('#main').querySelectorAll('input[data-hist]').forEach((i) => { const [m, fld] = i.dataset.hist.split('|'); i.onchange = () => save(i, '/api/crm/finance/history', {month: m, field: fld, value: i.value}); i.onkeydown = (e) => { if (e.key === 'Enter') i.blur(); }; });
   $('#main').querySelectorAll('input[data-exp]').forEach((i) => { const [m, c] = i.dataset.exp.split('|'); i.onchange = () => save(i, '/api/crm/finance/expense', {month: m, category: c, amount: i.value}); i.onkeydown = (e) => { if (e.key === 'Enter') i.blur(); }; });
 }
 function shiftM(m, d) { let [y, mo] = m.split('-').map(Number); mo += d; while (mo < 1) { mo += 12; y--; } while (mo > 12) { mo -= 12; y++; } return `${y}-${String(mo).padStart(2, '0')}`; }

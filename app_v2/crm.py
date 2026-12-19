@@ -1008,7 +1008,8 @@ async def metrics(req: Request):
 
 
 # ─────────────────────────────── finance: P&L by month, expenses, plan vs fact ───────────────────────────────
-CRM_START = "2026-12"   # months before this come from the Google Sheet (app.crm_history); from here on, from the CRM
+CRM_START = "2027-01"   # months before this come from the Google Sheet (app.crm_history); from here on, from the CRM
+TEST_FROM = "2026-12"   # test run: the CRM also counts these months next to the sheet, for comparison
 EXPENSE_CATS = ["Salaries", "Fees / bank", "Designs", "Consumables", "Amortization", "Accounting", "Marketing",
                 "Transportation", "Reinvest", "Other"]
 BELOW_LINE = ["Top-ups", "Reinvest"]   # as in the sheet: paid out of profit, not part of Expenses
@@ -1041,7 +1042,7 @@ async def finance(req: Request):
                                   coalesce((select sum(greatest(m.amount - coalesce(m.standard_amount, m.amount), 0))
                                             from app.crm_commissions m where m.object_id=o.id and m.custom), 0) topup
                                   from app.crm_objects o where o.status<>'cancelled'
-                                  and to_char(o.created_at at time zone 'Asia/Dubai','YYYY-MM') >= $1""", CRM_START)
+                                  and to_char(o.created_at at time zone 'Asia/Dubai','YYYY-MM') >= $1""", TEST_FROM)
     insp = {r["m"]: r for r in await S.pool.fetch("""
         with d as (select distinct on (lower(regexp_replace(coalesce(i.meta->>'project',''),'\\W','','g')),
                                        lower(regexp_replace(coalesce(i.meta->>'unit',''),'\\W','','g')), i.kind,
@@ -1061,27 +1062,29 @@ async def finance(req: Request):
     for m in _months(first, last):
         future = m > cur
         e = dict(exp.get(m, {}))
+        h = hist.get(m)
+        leads = float(h["leads"]) if h and h["leads"] is not None else None
+        ds = [d for d in deals if d["m"] == m]
+        auto = {"Tax": round(sum(split_vat(d["package_price"])[1] for d in ds), 2),
+                "Partner payouts": round(sum(float(d["payout"]) for d in ds), 2),
+                "Top-ups": round(sum(float(d["topup"]) for d in ds), 2)}
+        crm_n, crm_gross = len(ds), sum(float(d["package_price"] or 0) for d in ds)   # with VAT, like the sheet
         if m >= CRM_START:
-            ds = [d for d in deals if d["m"] == m]
-            n = len(ds); gross = sum(float(d["package_price"] or 0) for d in ds)   # with VAT, like the sheet
+            n, gross = crm_n, crm_gross
             remote = sum(1 for d in ds if d["kind"] == "handover")
             remote_gross = sum(float(d["package_price"] or 0) for d in ds if d["kind"] == "handover")
-            e["Tax"] = round(sum(split_vat(d["package_price"])[1] for d in ds), 2)
-            e["Partner payouts"] = round(sum(float(d["payout"]) for d in ds), 2)
-            e["Top-ups"] = round(sum(float(d["topup"]) for d in ds), 2)
+            e.update(auto)
             by_p = {}
             for d in ds:
                 if d["partner_id"]:
                     by_p[d["partner_id"]] = by_p.get(d["partner_id"], 0) + 1
             top_share = (max(by_p.values()) / n) if by_p and n else None
-            leads = None
         else:
             h = hist.get(m)
             n = float(h["deals"]) if h and h["deals"] is not None else None
             gross = float(h["gross"]) if h and h["gross"] is not None else None
             remote = float(h["remote"]) if h and h["remote"] is not None else None
             remote_gross, top_share = None, None
-            leads = float(h["leads"]) if h and h["leads"] is not None else None
         total_exp = round(sum(v for c, v in e.items() if c not in BELOW_LINE), 2) if e else (None if future else 0.0)
         net = round(gross - total_exp, 2) if gross is not None and total_exp is not None and not future else None
         after = round(net - sum(e.get(c, 0) for c in BELOW_LINE), 2) if net is not None else None
@@ -1105,7 +1108,8 @@ async def finance(req: Request):
             "perInspector": (inspections / inspectors) if (not future and inspections and inspectors) else None,
             "gross": None if future else (round(gross, 2) if gross is not None else None),
             "expenses": e, "expensesTotal": None if future else total_exp, "net": net, "afterBelow": after,
-            "noPrice": sum(1 for d in ds if not d["package_price"]) if m >= CRM_START and not future else 0,
+            "noPrice": sum(1 for d in ds if not d["package_price"]) if not future else 0,
+            "test": {"deals": crm_n, "gross": round(crm_gross, 2), **auto} if TEST_FROM <= m < CRM_START and not future else None,
             "ticket": (gross / n) if (not future and gross is not None and n) else None,
             "remoteTicket": (remote_gross / remote) if (remote_gross is not None and remote) else None,
             "payoutShare": (payouts / gross) if (not future and gross) else None, "topPartnerShare": top_share,
@@ -1114,7 +1118,7 @@ async def finance(req: Request):
             "cum": {"planGross": cum_pg if pl else None, "factGross": None if future else cum_fg,
                     "planNet": cum_pn if pl else None, "factNet": None if future else cum_fn},
         })
-    return {"months": rows, "categories": EXPENSE_CATS, "autoCategories": AUTO_CATS, "belowLine": BELOW_LINE, "crmStart": CRM_START, "targets": TARGETS, "current": cur}
+    return {"months": rows, "categories": EXPENSE_CATS, "autoCategories": AUTO_CATS, "belowLine": BELOW_LINE, "crmStart": CRM_START, "testFrom": TEST_FROM, "targets": TARGETS, "current": cur}
 
 
 @router.post("/api/crm/finance/expense")
@@ -1136,6 +1140,25 @@ async def finance_expense(req: Request):
             raise HTTPException(400, "amount must be a number")
         await S.pool.execute("""insert into app.crm_expenses (month, category, amount) values ($1,$2,$3)
                                 on conflict (month, category) do update set amount=excluded.amount""", m, cat, a)
+    return {"ok": True}
+
+
+@router.post("/api/crm/finance/history")
+async def finance_history(req: Request):
+    """Sheet-era months (before CRM_START): totals typed in. Leads are typed in for every month."""
+    u = await who(req); need(u, "owner")
+    b = await req.json()
+    m, f = str(b.get("month") or ""), b.get("field")
+    if not re.fullmatch(r"\d{4}-\d{2}", m) or f not in ("leads", "deals", "gross", "remote", "inspections", "inspectors"):
+        raise HTTPException(400, "bad cell")
+    if f != "leads" and m >= CRM_START:
+        raise HTTPException(400, f"from {CRM_START} this is counted by the CRM")
+    v = str(b.get("value") if b.get("value") is not None else "").replace(",", "").replace(" ", "").strip()
+    try:
+        val = float(v) if v else None
+    except ValueError:
+        raise HTTPException(400, "must be a number")
+    await S.pool.execute(f"""insert into app.crm_history (month, {f}) values ($1,$2) on conflict (month) do update set {f}=excluded.{f}""", m, val)
     return {"ok": True}
 
 
