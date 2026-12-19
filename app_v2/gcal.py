@@ -10,7 +10,7 @@ Push: every change of a project's inspection / re-inspection date, time, inspect
 Pull: every 2 minutes the calendar's changes are read (incremental sync token); an event of a CRM project that was
 moved in Google moves the date in the CRM, an event deleted in Google clears the date. Only events the CRM made are touched.
 """
-import asyncio, json, os, time, uuid
+import asyncio, json, os, re, time, uuid
 from datetime import date, datetime, timedelta, timezone
 
 import httpx
@@ -199,11 +199,16 @@ async def pull_once():
     n = 0
     if tok:  # the first, full listing only gives us the starting point
         for ev in changed:
-            p = (ev.get("extendedProperties") or {}).get("private") or {}
-            if not p.get("crm") or p.get("kind") not in ("snag", "desnag"):
-                continue
             try:
-                n += await _apply(ev, uuid.UUID(p["crm"]), p["kind"])
+                p = (ev.get("extendedProperties") or {}).get("private") or {}
+                if p.get("crm") and p.get("kind") in ("snag", "desnag"):
+                    n += await _apply(ev, uuid.UUID(p["crm"]), p["kind"])
+                    continue
+                link = await S.pool.fetchrow("select object_id, kind from app.crm_gcal where event_id=$1", ev.get("id"))
+                if link:  # an event the team made by hand that is already tied to a project
+                    n += await _apply(ev, link["object_id"], link["kind"])
+                elif ev.get("status") != "cancelled":
+                    n += await _adopt(ev)
             except Exception as e:
                 S.log.warning(f"gcal pull {ev.get('id')}: {e!r}")
     await S.pool.execute("""insert into app.crm_gcal_state (id, sync_token, updated_at) values (1,$1,now())
@@ -238,6 +243,80 @@ async def _apply(ev, oid, k):
     if changed:
         await crm.advance(oid)
         return 1
+    return 0
+
+
+# ─────────────────────────────── events the team adds by hand ───────────────────────────────
+VISIT_WORDS = re.compile(r"snag|inspection|инспекц|приёмк|приемк", re.I)
+DESNAG = re.compile(r"de[\s\-]*snag|desnag|re[\s\-]*inspection|повторн", re.I)
+GENERIC = {"the", "tower", "towers", "residence", "residences", "building", "by", "at", "park", "bay", "house", "and"}
+ALIASES = {"p4": ["peninsula four", "peninsula 4"], "p2": ["peninsula two", "peninsula 2"]}
+
+
+def _norm(s):
+    return re.sub(r"[^a-z0-9]", "", str(s or "").lower())
+
+
+def _match(title, projects):
+    """Projects whose unit and building both appear in the event title."""
+    low = title.lower()
+    words = re.findall(r"[a-z0-9]+(?:[-/][a-z0-9]+)*", low)
+    toks = {_norm(w) for w in words}
+    for i in range(len(words) - 2):  # "B 3 320" → b3320
+        toks.add(_norm("".join(words[i:i + 3]))); toks.add(_norm("".join(words[i:i + 2])))
+    out = []
+    for o in projects:
+        if _norm(o["unit"]) not in toks:
+            continue
+        b = o["building"].lower()
+        names = [b] + ALIASES.get(_norm(b), [])
+        if any(all(w in low for w in re.findall(r"[a-z0-9]+", n) if w not in GENERIC) and re.findall(r"[a-z0-9]+", n) for n in names):
+            out.append(o)
+    return out
+
+
+async def _adopt(ev):
+    """A visit the team put on the calendar by hand: tie it to its project, or tell the team once that it could not."""
+    title = (ev.get("summary") or "").strip()
+    if not VISIT_WORDS.search(title):
+        return 0
+    from . import crm
+    k = "desnag" if DESNAG.search(title) else "snag"
+    d, t = _when(ev)
+    if not d:
+        return 0
+    projects = await S.pool.fetch("select id, building, unit, kind, stage from app.crm_objects where status='active'")
+    hits = _match(title, projects)
+    if len(hits) == 1:
+        o = hits[0]
+        if k == "desnag" and o["kind"] != "handover":
+            k = "snag"
+        dcol, tcol = ("inspection_date", "inspection_time") if k == "snag" else ("reinspection_date", "reinspection_time")
+        what = "Re-inspection" if k == "desnag" else "Inspection"
+        async with S.pool.acquire() as c, c.transaction():
+            if await c.fetchval("select 1 from app.crm_gcal where object_id=$1 and kind=$2", o["id"], k):
+                hits = []  # already booked from another event: let a person decide
+            else:
+                await c.execute(f"update app.crm_objects set {dcol}=$2, {tcol}=$3, updated_at=now() where id=$1", o["id"], d, t)
+                await c.execute("insert into app.crm_gcal (object_id, kind, event_id, updated) values ($1,$2,$3,$4)",
+                                o["id"], k, ev["id"], ev.get("updated"))
+                await crm.log_event(c, o["id"], "system", f"{what} booked from Google Calendar: {d.strftime('%d %b')}"
+                                    + (f" {t}" if t else "") + f" («{title[:80]}»)", None)
+        if hits:
+            await crm.advance(o["id"])
+            S.log.info(f"gcal adopt {ev['id']} → {o['id']} {k}")
+            return 1
+    if await S.pool.fetchval("insert into app.crm_gcal_seen (event_id, summary) values ($1,$2) on conflict do nothing returning 1",
+                             ev["id"], title[:200]):
+        esc = S._html.escape
+        why = ("matches several projects" if len(_match(title, projects)) > 1 else
+               "is already booked from another event" if _match(title, projects) else "has no project with this building and unit")
+        text = (f"📅 Calendar event not linked to the CRM\n<b>{esc(title[:120])}</b> · {d.strftime('%d %b')}" + (f" {t}" if t else "")
+                + f"\n\nIt {why}. Name it like <i>Snagging Pelagos 1502</i> or <i>De-snagging Pelagos 1502</i>, "
+                  "or create the project in the CRM.")
+        for r in await S.pool.fetch("select telegram_id, role from app.inspectors where telegram_id is not null and approved"):
+            if int(r["telegram_id"]) in crm.OWNERS or r["role"] == "manager":
+                await crm.send(r["telegram_id"], text, ("Open CRM", crm.crm_link()))
     return 0
 
 
@@ -277,3 +356,6 @@ async def resync_all():
                                      (o.inspection_date >= current_date - 30 and not exists (select 1 from app.crm_gcal g where g.object_id=o.id and g.kind='snag'))
                                   or (o.reinspection_date >= current_date - 30 and not exists (select 1 from app.crm_gcal g where g.object_id=o.id and g.kind='desnag')))"""):
         await sync_object(r["id"])
+    for r in await S.pool.fetch("""select distinct g.object_id from app.crm_gcal g join app.crm_objects o on o.id=g.object_id
+                                   where (g.kind='snag' and o.inspection_date is null) or (g.kind='desnag' and o.reinspection_date is null)"""):
+        await sync_object(r["object_id"])  # date cleared while the sync was off: take the event off the calendar
