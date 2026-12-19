@@ -92,7 +92,7 @@ async def who(req: Request) -> dict:
         p = await S.pool.fetchrow("select id, kind, name from app.crm_partners where user_id=$1", row["id"])
         if p:  # a partner's login: read-only, and only their own deals
             row.update(crm="partner", partner_id=p["id"], partner_kind=p["kind"], partner_name=p["name"])
-            ok = PARTNER_PATHS["community" if p["kind"] == "community" else "broker"]
+            ok = PARTNER_PATHS["broker"]
             if req.method != "GET" or not any(re.fullmatch(x, req.url.path) for x in ok):
                 raise HTTPException(403, "not allowed")
     return row
@@ -159,7 +159,9 @@ async def me(req: Request):
     u = await who(req)
     r = {"id": u["id"].hex, "name": u["name"], "role": u["crm"]}
     if u["crm"] == "partner":
-        r["partner"] = {"name": u["partner_name"], "kind": "community" if u["partner_kind"] == "community" else "broker"}
+        own = await S.pool.fetchval("select count(*) from app.crm_objects where partner_id=$1 and status<>'cancelled'", u["partner_id"])
+        club = await S.pool.fetchval("select count(*) from app.crm_partners where parent_id=$1", u["partner_id"])
+        r["partner"] = {"name": u["partner_name"], "own": own > 0, "club": club > 0}
     return r
 
 
@@ -171,7 +173,7 @@ select o.*, p.name partner, x.name owner_name, xi.name inspector_name,
           from app.crm_docs d where d.object_id=o.id) docs,
        (select coalesce(json_agg(d.kind), '[]') from app.crm_docs d where d.object_id=o.id and d.na) docs_na,
        (select coalesce(json_agg(json_build_object('level', m.level, 'partnerId', m.partner_id, 'partner', mp.name, 'pct', m.pct,
-                                                   'amount', m.amount, 'paidOut', m.paid_out_at is not null) order by m.level), '[]')
+                                                   'amount', m.amount, 'custom', m.custom, 'paidOut', m.paid_out_at is not null) order by m.level), '[]')
           from app.crm_commissions m join app.crm_partners mp on mp.id=m.partner_id where m.object_id=o.id) comms
 from app.crm_objects o
 left join app.crm_partners p on p.id=o.partner_id
@@ -252,8 +254,9 @@ def ser(o, u) -> dict:
         r["price"] = float(o["package_price"]); r["paid"] = o["paid"]
         comms = o["comms"] if isinstance(o["comms"], list) else json.loads(o["comms"] or "[]")
         net, vat = split_vat(o["package_price"])
+        r["customCommission"] = float(o["custom_commission"]) if o["custom_commission"] is not None and u["crm"] != "partner" else None
         if u["crm"] == "partner":  # a broker sees their own commission only
-            comms = [m for m in comms if m["partnerId"] == str(u["partner_id"])]
+            comms = [m for m in comms if m["partnerId"] == str(u["partner_id"]) and m["level"] == 1]
             r["finance"] = {"price": float(o["package_price"]), "net": net, "vat": vat,
                             "commission": sum(float(m["amount"]) for m in comms), "status": comm_status(o["paid"], comms)}
             r["client"] = {"name": o["client_name"], "phone": o["client_phone"], "email": o["client_email"], "lang": o["client_lang"]}
@@ -261,6 +264,7 @@ def ser(o, u) -> dict:
             total = sum(float(m["amount"]) for m in comms)
             r["finance"] = {"price": float(o["package_price"]), "vat": vat, "net": net, "commissions": [
                 {"level": m["level"], "partner": m["partner"], "pct": float(m["pct"]), "amount": float(m["amount"]), "paidOut": m["paidOut"],
+                 "custom": bool(m.get("custom")),
                  "status": comm_status(o["paid"], [m])} for m in comms], "profit": round(net - total, 2)}
     return r
 
@@ -309,6 +313,12 @@ async def create_object(req: Request):
         price = max(0.0, float(str(b.get("price") or 0).replace(",", "")))
     except ValueError:
         raise HTTPException(400, "Package price must be a number")
+    custom = None
+    if str(b.get("customCommission") or "").strip():
+        try:
+            custom = max(0.0, float(str(b["customCommission"]).replace(",", "")))
+        except ValueError:
+            raise HTTPException(400, "Custom commission must be a number")
     async with S.pool.acquire() as c, c.transaction():
         pid = await partner_id(c, b.get("partner"))
         oid = await c.fetchval("""insert into app.crm_objects (kind, client_name, client_phone, client_email, client_lang, building, unit, ptype,
@@ -318,6 +328,8 @@ async def create_object(req: Request):
                                f["building"], f["unit"], f["ptype"], area, "m2" if pr.get("areaUnit") == "m2" else "sqft",
                                clean(pr.get("developer"), 120), pkg, price, f["channel"], pid,
                                uuid.UUID(b["ownerId"]) if b.get("ownerId") else u["id"], u["id"])
+        if custom is not None:
+            await c.execute("update app.crm_objects set custom_commission=$1 where id=$2", custom, oid)
         await c.execute("insert into app.crm_docs (object_id, kind, done, updated_by) values ($1,'contact',true,$2)", oid, u["id"])
         await log_event(c, oid, "system", "Project created", u["id"])
         await recalc(oid, c)
@@ -395,6 +407,13 @@ async def patch_object(oid: uuid.UUID, req: Request):
         sets.append(f"package_price=${len(args)}")
     if "paid" in b:
         args.append(bool(b["paid"])); sets.append(f"paid=${len(args)}")
+    if "customCommission" in b:  # empty = back to the partner's standard %
+        v = str(b["customCommission"] if b["customCommission"] is not None else "").strip()
+        try:
+            args.append(max(0.0, float(v.replace(",", ""))) if v else None)
+        except ValueError:
+            raise HTTPException(400, "Custom commission must be a number")
+        sets.append(f"custom_commission=${len(args)}")
     for k, col in (("inspectionDate", "inspection_date"), ("reinspectionDate", "reinspection_date"), ("nextFollowup", "next_followup")):
         if k in b:
             args.append(date.fromisoformat(b[k]) if b[k] else None); sets.append(f"{col}=${len(args)}")
@@ -420,7 +439,7 @@ async def patch_object(oid: uuid.UUID, req: Request):
         n = await c.execute(f"update app.crm_objects set {', '.join(sets)}, updated_at=now() where id=${len(args)}", *args)
         if n.endswith(" 0"):
             raise HTTPException(404, "object not found")
-        if "price" in b or "partner" in b:
+        if "price" in b or "partner" in b or "customCommission" in b:
             await recalc(oid, c)
         if "inspectionDate" in b:
             await c.execute("""insert into app.crm_docs (object_id, kind, done, updated_by) values ($1,'inspection_date',$2,$3)
@@ -1032,28 +1051,30 @@ def comm_status(client_paid: bool, rows: list) -> str:
 async def recalc(oid, c=None):
     """Work out the deal's commissions from its partner (level 1) and the partner's club (level 2). Paid-out lines stay as they were."""
     async def run(c):
-        o = await c.fetchrow("select package_price, partner_id from app.crm_objects where id=$1", oid)
+        o = await c.fetchrow("select package_price, partner_id, custom_commission from app.crm_objects where id=$1", oid)
         if not o:
             return
         net, _ = split_vat(o["package_price"])
-        want = {}
-        p = await c.fetchrow("select id, kind, pct, parent_id from app.crm_partners where id=$1", o["partner_id"]) if o["partner_id"] else None
+        want = {}  # level -> (partner, pct, amount, custom)
+        p = await c.fetchrow("select id, pct, parent_id from app.crm_partners where id=$1", o["partner_id"]) if o["partner_id"] else None
         if p:
-            if float(p["pct"]) > 0:
-                want[1] = (p["id"], float(p["pct"]))
-            if p["parent_id"] and p["kind"] != "community":
-                q = await c.fetchrow("select id, pct from app.crm_partners where id=$1", p["parent_id"])
-                if q and float(q["pct"]) > 0:
-                    want[2] = (q["id"], float(q["pct"]))
+            if o["custom_commission"] is not None:  # agreed a fixed payout for this deal
+                want[1] = (p["id"], 0, round(float(o["custom_commission"]), 2), True)
+            elif float(p["pct"]) > 0:
+                want[1] = (p["id"], float(p["pct"]), round(net * float(p["pct"]) / 100, 2), False)
+            if p["parent_id"] and p["parent_id"] != p["id"]:
+                q = await c.fetchrow("select id, club_pct from app.crm_partners where id=$1", p["parent_id"])
+                if q and float(q["club_pct"]) > 0:
+                    want[2] = (q["id"], float(q["club_pct"]), round(net * float(q["club_pct"]) / 100, 2), False)
         have = {r["level"]: r for r in await c.fetch("select * from app.crm_commissions where object_id=$1", oid)}
         for lvl in (1, 2):
             if have.get(lvl) and have[lvl]["paid_out_at"]:
                 continue  # already paid out: never rewritten
             if lvl in want:
-                pid, pct = want[lvl]
-                await c.execute("""insert into app.crm_commissions (object_id, level, partner_id, pct, base, amount) values ($1,$2,$3,$4,$5,$6)
+                pid, pct, amount, custom = want[lvl]
+                await c.execute("""insert into app.crm_commissions (object_id, level, partner_id, pct, base, amount, custom) values ($1,$2,$3,$4,$5,$6,$7)
                                    on conflict (object_id, level) do update set partner_id=excluded.partner_id, pct=excluded.pct,
-                                   base=excluded.base, amount=excluded.amount""", oid, lvl, pid, pct, net, round(net * pct / 100, 2))
+                                   base=excluded.base, amount=excluded.amount, custom=excluded.custom""", oid, lvl, pid, pct, net, amount, custom)
             elif lvl in have:
                 await c.execute("delete from app.crm_commissions where object_id=$1 and level=$2", oid, lvl)
     if c:
@@ -1089,7 +1110,8 @@ async def partners_full(req: Request):
     by = {}
     for r in cm:
         by.setdefault(r["partner_id"], []).append(r)
-    return {"partners": [{"id": p["id"].hex, "name": p["name"], "kind": p["kind"], "pct": float(p["pct"]),
+    return {"partners": [{"id": p["id"].hex, "name": p["name"], "pct": float(p["pct"]), "clubPct": float(p["club_pct"]),
+                          "brokers": sum(1 for x in ps if x["parent_id"] == p["id"]),
                           "parentId": p["parent_id"].hex if p["parent_id"] else None, "parent": p["parent_name"],
                           "userId": p["user_id"].hex if p["user_id"] else None, "login": p["login_name"], "deals": p["deals"],
                           "money": _money(by.get(p["id"], []))} for p in ps]}
@@ -1119,8 +1141,14 @@ async def partner_edit(pid: uuid.UUID, req: Request):
         if not 0 <= v <= 100:
             raise HTTPException(400, "commission must be 0–100 %")
         args.append(v); sets.append(f"pct=${len(args)}")
-    if "kind" in b:
-        args.append("community" if b["kind"] == "community" else "agent"); sets.append(f"kind=${len(args)}")
+    if "clubPct" in b:
+        try:
+            v = float(str(b["clubPct"]).replace(",", ".").replace("%", "") or 0)
+        except ValueError:
+            raise HTTPException(400, "club commission must be a number")
+        if not 0 <= v <= 100:
+            raise HTTPException(400, "club commission must be 0–100 %")
+        args.append(v); sets.append(f"club_pct=${len(args)}")
     if "parentId" in b:
         par = uuid.UUID(b["parentId"]) if b["parentId"] else None
         if par == pid:
@@ -1154,7 +1182,7 @@ async def commissions(req: Request, partner: str = ""):
                                   order by (m.paid_out_at is not null), o.created_at desc limit 2000""", *args)
     return {"rows": [{"objectId": r["object_id"].hex, "level": r["level"], "partner": r["partner"], "partnerId": r["partner_id"].hex,
                       "client": r["client_name"], "object": f"{r['building']} · {r['unit']}", "price": float(r["package_price"]),
-                      "net": float(r["base"]), "pct": float(r["pct"]), "amount": float(r["amount"]),
+                      "net": float(r["base"]), "pct": float(r["pct"]), "amount": float(r["amount"]), "custom": r["custom"],
                       "status": "paid" if r["paid_out_at"] else ("due" if r["paid"] else "pending"),
                       "paidOut": iso(r["paid_out_at"].astimezone(DUBAI).date()) if r["paid_out_at"] else None,
                       "created": iso(r["created_at"].astimezone(DUBAI).date())} for r in rows]}
@@ -1178,39 +1206,57 @@ async def commission_paid(oid: uuid.UUID, level: int, req: Request):
 
 @router.get("/api/crm/partner/summary")
 async def partner_summary(req: Request, partner: str = ""):
-    """A partner's own page: brokers see their deals and commissions; a club sees only money and lead counts."""
+    """A partner's own page. Their own clients: full detail. Deals of brokers they brought in (club, 2nd level):
+    only money, lead counts and how many deals sit in each stage."""
     u = await who(req)
     if u["crm"] == "partner":
-        pid, kind = u["partner_id"], ("community" if u["partner_kind"] == "community" else "broker")
+        pid = u["partner_id"]
     else:
         need(u, "owner")
         if not partner:
             raise HTTPException(400, "partner is required")
         pid = uuid.UUID(partner)
-        kind = "community" if await S.pool.fetchval("select kind from app.crm_partners where id=$1", pid) == "community" else "broker"
-    p = await S.pool.fetchrow("select name, pct from app.crm_partners where id=$1", pid)
+    p = await S.pool.fetchrow("select name, pct, club_pct from app.crm_partners where id=$1", pid)
     if not p:
         raise HTTPException(404, "partner not found")
-    rows = await S.pool.fetch("""select m.amount, m.pct, m.base, m.paid_out_at, o.paid, o.created_at, o.client_name, o.building, o.unit,
-                                 o.stage, o.kind, o.package_price, o.id oid, o.status from app.crm_commissions m
+    rows = await S.pool.fetch("""select m.level, m.amount, m.pct, m.base, m.custom, m.paid_out_at, o.paid, o.created_at, o.client_name,
+                                 o.building, o.unit, o.stage, o.kind, o.package_price, o.id oid, o.status from app.crm_commissions m
                                  join app.crm_objects o on o.id=m.object_id where m.partner_id=$1 and o.status<>'cancelled'
                                  order by o.created_at desc""", pid)
-    leads = await S.pool.fetchval("""select count(*) from app.crm_objects o left join app.crm_partners p on p.id=o.partner_id
-                                     where o.status<>'cancelled' and (o.partner_id=$1 or p.parent_id=$1)""", pid)
-    months = {}
-    for r in rows:
-        m = r["created_at"].astimezone(DUBAI).strftime("%Y-%m")
-        x = months.setdefault(m, {"month": m, "leads": 0, "pending": 0.0, "due": 0.0, "paid": 0.0})
-        x["leads"] += 1
-        x["paid" if r["paid_out_at"] else ("due" if r["paid"] else "pending")] += float(r["amount"])
-    out = {"name": p["name"], "kind": kind, "pct": float(p["pct"]), "leads": leads, "money": _money(rows),
-           "months": sorted(months.values(), key=lambda x: x["month"], reverse=True)}
-    if kind == "broker":
-        out["deals"] = [{"id": r["oid"].hex, "client": r["client_name"], "object": f"{r['building']} · {r['unit']}",
-                         "stage": STAGES[r["kind"]][r["stage"] - 1], "closed": r["status"] == "closed", "price": float(r["package_price"]),
-                         "net": float(r["base"]), "pct": float(r["pct"]), "amount": float(r["amount"]),
-                         "status": "paid" if r["paid_out_at"] else ("due" if r["paid"] else "pending"),
-                         "date": iso(r["created_at"].astimezone(DUBAI).date())} for r in rows]
+
+    def months(rs):
+        out = {}
+        for r in rs:
+            m = r["created_at"].astimezone(DUBAI).strftime("%Y-%m")
+            x = out.setdefault(m, {"month": m, "leads": 0, "pending": 0.0, "due": 0.0, "paid": 0.0})
+            x["leads"] += 1
+            x["paid" if r["paid_out_at"] else ("due" if r["paid"] else "pending")] += float(r["amount"])
+        return sorted(out.values(), key=lambda x: x["month"], reverse=True)
+
+    own_n = await S.pool.fetchval("select count(*) from app.crm_objects where partner_id=$1 and status<>'cancelled'", pid)
+    own = [r for r in rows if r["level"] == 1]
+    out = {"name": p["name"], "pct": float(p["pct"]), "clubPct": float(p["club_pct"]), "money": _money(rows), "own": None, "club": None}
+    if own_n or own:
+        out["own"] = {"leads": own_n, "money": _money(own), "months": months(own), "deals": [
+            {"id": r["oid"].hex, "client": r["client_name"], "object": f"{r['building']} · {r['unit']}",
+             "stage": STAGES[r["kind"]][r["stage"] - 1], "closed": r["status"] == "closed", "price": float(r["package_price"]),
+             "net": float(r["base"]), "pct": float(r["pct"]), "custom": r["custom"], "amount": float(r["amount"]),
+             "status": "paid" if r["paid_out_at"] else ("due" if r["paid"] else "pending"),
+             "date": iso(r["created_at"].astimezone(DUBAI).date())} for r in own]}
+    brokers = await S.pool.fetchval("select count(*) from app.crm_partners where parent_id=$1", pid)
+    if brokers:
+        club = [r for r in rows if r["level"] == 2]
+        deals = await S.pool.fetch("""select o.kind, o.stage, o.status from app.crm_objects o join app.crm_partners b on b.id=o.partner_id
+                                      where b.parent_id=$1 and o.status<>'cancelled'""", pid)
+        pipe = {}
+        for k in STAGES:
+            for i, n in enumerate(STAGES[k], 1):
+                c = sum(1 for d in deals if d["kind"] == k and d["stage"] == i)
+                if c:
+                    pipe.setdefault(n, 0)
+                    pipe[n] += c
+        out["club"] = {"brokers": brokers, "leads": len(deals), "money": _money(club), "months": months(club),
+                       "pipeline": [{"stage": n, "count": c} for n, c in pipe.items()]}
     return out
 
 
