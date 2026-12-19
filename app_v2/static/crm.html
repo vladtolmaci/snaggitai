@@ -51,6 +51,12 @@ tbody tr.click{cursor:pointer}tbody tr.click:hover{background:#FAFBFA}
 .prog{display:grid;gap:6px;font-size:12px}.prog i{display:block;height:6px;border-radius:3px;background:var(--line)}
 .prog .d i{background:var(--g)}.prog .c i{background:var(--amb2)}.prog .c span{font-weight:600;color:var(--tx)}.prog span{display:block;margin-top:6px;color:var(--mu)}
 .btn.wv{background:transparent;color:var(--mu);border:1px dashed #C9CEC9;font-weight:500}.btn.wv:hover{color:var(--tx);border-color:var(--mu)}
+.fin td,.fin th{padding:8px 10px;white-space:nowrap}.fin th:first-child,.fin td:first-child{position:sticky;left:0;background:#fff;z-index:1;min-width:190px}
+.fin thead th:first-child{background:#FAFBFA;z-index:2}.fin tr.grp td{background:#FAFBFA;font-weight:600;font-size:12px;color:var(--mu);letter-spacing:.3px}
+.fin tr.tot td{font-weight:600;border-top:1px solid #CFD8D3}.fin td.now,.fin th.now{background:#F3FAF6}.fin td.fut{color:#A3AEA8}
+.fin input{width:78px;height:28px;border:1px solid transparent;border-radius:6px;background:transparent;text-align:right;padding:0 6px;font-variant-numeric:tabular-nums}
+.fin input:hover{border-color:var(--line)}.fin input:focus{border-color:var(--g);background:#fff;outline:0}.fin .au{color:var(--mu);font-style:italic}
+.seg{display:inline-flex;background:#fff;border:1px solid #CFD8D3;border-radius:12px;padding:3px}.seg button{border:0;background:transparent;height:34px;padding:0 14px;border-radius:9px;cursor:pointer}.seg button.on{background:var(--gl);color:var(--gd);font-weight:600}
 .chip.wvd{background:#FFF3D6;color:#8A5A00}
 .ro main button:not(.keep),.ro main label.btn,.ro main input[type=checkbox],.ro main label:has(input[type=checkbox]){display:none!important}
 .ro main input,.ro main select,.ro main textarea,.ro .top input{display:none!important}
@@ -138,7 +144,7 @@ function showLogin(msg) {
 window.onTgAuth = (user) => { LOGIN = JSON.stringify(user); localStorage.setItem('crmLogin', LOGIN); boot(); };
 
 const NAV = [['dashboard', 'Dashboard'], ['objects', 'Projects'], ['calendar', 'Calendar'], ['tasks', 'Tasks']];
-const OWN = [['metrics', 'Metrics'], ['commissions', 'Partners & commissions'], ['users', 'Users & roles']];
+const OWN = [['finance', 'Finance'], ['metrics', 'Metrics'], ['commissions', 'Partners & commissions'], ['users', 'Users & roles']];
 const isBoss = () => ME && (ME.role === 'owner' || ME.role === 'admin');
 const PNAV = () => ME.partner && ME.partner.own ? [['partner', 'My commissions'], ['objects', 'My deals'], ['tasks', 'Tasks']] : [['partner', 'My commissions']];
 function drawNav(badge) {
@@ -156,7 +162,7 @@ async function route() {
   if (ME.role === 'partner' && !PNAV().some(([x]) => x === v) && !(v === 'object' && ME.partner.own)) v = 'partner';
   state = {...state, view: v, id};
   drawNav(state.badge);
-  const fn = {dashboard, objects, object: objectView, calendar, tasks, metrics, users, new: newObject, commissions, partner: partnerView}[v] || dashboard;
+  const fn = {dashboard, objects, object: objectView, calendar, tasks, metrics, finance, users, new: newObject, commissions, partner: partnerView}[v] || dashboard;
   try { await fn(id); } catch (e) { if (e.message !== 'sign in') $('#main').innerHTML = `<div class="card red">${esc(e.message)}</div>`; }
   window.scrollTo(0, 0);
 }
@@ -525,6 +531,105 @@ async function metrics() {
     catch (e) { toast(e.message); }
   };
 }
+
+// ───────── finance (owner): the "snaggit" sheet, counted by itself
+let FIN = {range: 'last12'};
+async function finance() {
+  if (ME.role !== 'owner') { $('#main').innerHTML = '<div class="card">Owner only.</div>'; return; }
+  const f = await api('/api/crm/finance');
+  const T = f.targets, cur = f.current, all = f.months;
+  const pick = {last12: (m) => m.month <= cur && m.month > shiftM(cur, -12), y2026: (m) => m.month.startsWith('2026'), y2027: (m) => m.month.startsWith('2027'), all: () => true}[FIN.range];
+  const ms = all.filter(pick);
+  const N = (v, d = 0) => v == null ? '—' : Number(v).toLocaleString('en-US', {maximumFractionDigits: d});
+  const P = (v) => v == null ? '—' : Math.round(v * 100) + '%';
+  const cls = (m) => m.month === cur ? 'now' : m.future ? 'fut' : '';
+  const good = (ok) => ok == null ? '' : ok ? 'grn' : 'red';
+  const row = (label, fn, opt = {}) => `<tr class="${opt.tot ? 'tot' : ''}"><td>${label}</td>${ms.map((m) => { const r = fn(m); const o = typeof r === 'object' && r ? r : {v: r}; return `<td class="num ${cls(m)} ${o.c || ''}">${o.v}</td>`; }).join('')}</tr>`;
+  const grp = (t) => `<tr class="grp"><td>${t}</td>${ms.map((m) => `<td class="${cls(m)}"></td>`).join('')}</tr>`;
+  const head = `<thead><tr><th></th>${ms.map((m) => `<th class="num ${cls(m)}">${mfmt(m.month)}${m.source === 'sheet' ? ' <span class="sub" title="From the Google Sheet">·s</span>' : ''}</th>`).join('')}</tr></thead>`;
+  const pct = (a, b) => (a != null && b) ? a / b : null;
+  const planIn = (m, k) => `<input data-plan="${m.month}|${k}" value="${m.plan[k] == null ? '' : m.plan[k]}" placeholder="—">`;
+  const expIn = (m, c) => (f.autoCategories.includes(c) && m.month >= f.crmStart) ? `<span class="au" title="Counted from the deals">${m.future ? '—' : N(m.expenses[c])}</span>`
+    : `<input data-exp="${m.month}|${c}" value="${m.expenses[c] == null ? '' : m.expenses[c]}" placeholder="—">`;
+  const above = [f.categories[0], 'Partner payouts', ...f.categories.slice(1, 3), 'Tax', ...f.categories.slice(3).filter((c) => !f.belowLine.includes(c))];
+  const tm = all.find((m) => m.month === cur) || {plan: {}, expenses: {}};
+  const k = (t, v, d, c) => `<div class="card kpi"><div class="k">${t}</div><div class="v ${c || ''}">${v}</div><div class="d">${d}</div></div>`;
+  const comp = (a, b) => b ? Math.round(a / b * 100) + '% of plan ' + N(b) : 'no plan';
+  const checks = [
+    ['Plan done', tm.plan.gross ? tm.gross / tm.plan.gross : null, P, (v) => v >= T.plan_min, '≥ ' + P(T.plan_min)],
+    ['Partner payouts of gross', tm.payoutShare, P, (v) => v <= T.payout_share_max, '≤ ' + P(T.payout_share_max)],
+    ['Care+ share of deals', tm.remoteShare, P, (v) => v >= T.remote_share_plan, 'plan ' + P(T.remote_share_plan)],
+    ['Care+ average ticket', tm.remoteTicket, (v) => N(v) + ' AED', (v) => v >= T.remote_ticket_min, '≥ ' + N(T.remote_ticket_min)],
+    ['Inspections per inspector', tm.perInspector, (v) => N(v, 1), (v) => v <= T.per_inspector_max, '≤ ' + T.per_inspector_max],
+    ['Report sent after visit', tm.reportHours, (v) => N(v, 1) + ' h', (v) => v <= T.report_hours_max, '≤ ' + T.report_hours_max + ' h'],
+    ['Largest partner share', tm.topPartnerShare, P, (v) => v <= T.top_partner_max, '≤ ' + P(T.top_partner_max)],
+  ];
+  const sc = $('#main').querySelector('.tw.finx'); const keep = sc ? sc.scrollLeft : null;
+  $('#main').innerHTML = `
+  <div class="row"><div><div class="sub">Visible only to you · counted from the deals from ${mfmt(f.crmStart)}, earlier months from the Google Sheet</div><h1>Finance</h1></div><div class="sp"></div>
+    <div class="seg">${[['last12', 'Last 12 months'], ['y2026', '2026'], ['y2027', '2027'], ['all', 'All']].map(([v, t]) => `<button data-r="${v}" class="${FIN.range === v ? 'on' : ''}">${t}</button>`).join('')}</div></div>
+  <div class="kpis">
+    ${k('Deals · ' + mfmt(cur), N(tm.deals), comp(tm.deals, tm.plan.deals))}
+    ${k('Gross · ' + mfmt(cur), N(tm.gross), 'AED incl. VAT · ' + comp(tm.gross, tm.plan.gross))}
+    ${k('Net profit · ' + mfmt(cur), N(tm.net), 'AED · ' + comp(tm.net, tm.plan.net), tm.net < 0 ? 'red' : '')}
+    ${k('Expenses · ' + mfmt(cur), N(tm.expensesTotal), 'AED · plus top-ups ' + N(tm.expenses['Top-ups']) + ' from profit')}
+  </div>
+  ${tm.noPrice ? `<div class="ban">${tm.noPrice} deal${tm.noPrice === 1 ? '' : 's'} in ${mfmt(cur)} ha${tm.noPrice === 1 ? 's' : 've'} no package price, so gross and tax are short. <a href="#objects">Open projects</a></div>` : ''}
+  <section class="card"><h2 style="margin-bottom:6px">Checks · ${mfmt(cur)}</h2><div class="sub" style="margin-bottom:6px">Targets from your 2027 metrics sheet.</div>
+    ${checks.map(([t, v, f1, ok, tg]) => `<div class="li"><span>${t} <span class="sub">· ${tg}</span></span><b class="${v == null ? 'mu' : good(ok(v))}">${v == null ? '—' : f1(v)}</b></div>`).join('')}</section>
+  <section><h2 style="margin-bottom:10px">Dashboard</h2><div class="tw finx"><table class="fin">${head}<tbody>
+    ${row('Leads', (m) => N(m.leads))}
+    ${row('Deals', (m) => N(m.deals))}
+    ${row('Conversion', (m) => P(pct(m.deals, m.leads)))}
+    ${row('Average ticket', (m) => N(m.ticket))}
+    ${row('Gross, incl. VAT', (m) => N(m.gross))}
+    ${row('Expenses', (m) => N(m.expensesTotal))}
+    ${row('Net profit', (m) => ({v: N(m.net), c: m.net < 0 ? 'red' : ''}), {tot: 1})}
+    ${row('Net margin', (m) => P(pct(m.net, m.gross)))}
+    ${row('After top-ups & reinvest', (m) => ({v: N(m.afterBelow), c: m.afterBelow < 0 ? 'red' : ''}))}
+  </tbody></table></div></section>
+  <section><h2 style="margin-bottom:4px">Plan vs fact</h2><div class="sub" style="margin-bottom:10px">Type plan numbers into the grey cells. Below ${P(T.plan_min)} of plan is red.</div><div class="tw finx"><table class="fin">${head}<tbody>
+    ${grp('DEALS')}
+    ${row('Plan', (m) => planIn(m, 'deals'))}
+    ${row('Fact', (m) => N(m.deals))}
+    ${row('Done', (m) => { const v = pct(m.deals, m.plan.deals); return {v: P(v), c: v == null || m.future ? '' : good(v >= T.plan_min)}; })}
+    ${grp('REMOTE (CARE+)')}
+    ${row('Plan', (m) => planIn(m, 'remote'))}
+    ${row('Fact', (m) => N(m.remote))}
+    ${row('Share of deals', (m) => P(m.remoteShare))}
+    ${grp('INSPECTIONS')}
+    ${row('Plan', (m) => planIn(m, 'inspections'))}
+    ${row('Fact', (m) => N(m.inspections))}
+    ${row('Inspectors', (m) => N(m.inspectors))}
+    ${row('Per inspector', (m) => ({v: N(m.perInspector, 1), c: m.perInspector > T.per_inspector_max ? 'red' : ''}))}
+    ${grp('GROSS, AED')}
+    ${row('Plan', (m) => planIn(m, 'gross'))}
+    ${row('Fact', (m) => N(m.gross))}
+    ${row('Done', (m) => { const v = pct(m.gross, m.plan.gross); return {v: P(v), c: v == null || m.future ? '' : good(v >= T.plan_min)}; })}
+    ${row('Cumulative plan', (m) => N(m.cum.planGross))}
+    ${row('Cumulative fact', (m) => N(m.cum.factGross))}
+    ${grp('NET PROFIT, AED')}
+    ${row('Plan', (m) => planIn(m, 'net'))}
+    ${row('Fact', (m) => N(m.net))}
+    ${row('Done', (m) => { const v = pct(m.net, m.plan.net); return {v: P(v), c: v == null || m.future ? '' : good(v >= T.plan_min)}; })}
+    ${row('Deviation', (m) => { const v = (m.net != null && m.plan.net != null) ? m.net - m.plan.net : null; return {v: v == null ? '—' : (v > 0 ? '+' : '') + N(v), c: v == null ? '' : good(v >= 0)}; })}
+  </tbody></table></div></section>
+  <section><h2 style="margin-bottom:4px">Expenses, AED</h2><div class="sub" style="margin-bottom:10px">Partner payouts, top-ups and tax (5% VAT) are counted from the deals. A top-up is the agreed commission minus what the partner's % would have paid. Type the rest in.</div><div class="tw finx"><table class="fin">${head}<tbody>
+    ${above.map((c) => row(esc(c) + (f.autoCategories.includes(c) ? ' <span class="sub">auto</span>' : ''), (m) => expIn(m, c))).join('')}
+    ${row('Total expenses', (m) => N(m.expensesTotal), {tot: 1})}
+    ${grp('OUT OF PROFIT (NOT IN EXPENSES, AS IN THE SHEET)')}
+    ${f.belowLine.map((c) => row(esc(c) + (f.autoCategories.includes(c) ? ' <span class="sub">auto</span>' : ''), (m) => expIn(m, c))).join('')}
+  </tbody></table></div></section>`;
+  $('#main').querySelectorAll('.seg button').forEach((b) => b.onclick = () => { FIN.range = b.dataset.r; finance(); });
+  $('#main').querySelectorAll('.tw.finx').forEach((el) => { el.scrollLeft = keep != null ? keep : el.scrollWidth; });
+  const save = async (inp, url, body) => {
+    if (inp.value === inp.defaultValue) return;
+    try { await api(url, {method: 'POST', json: body}); toast('Saved'); finance(); } catch (e) { toast(e.message); inp.value = inp.defaultValue; }
+  };
+  $('#main').querySelectorAll('input[data-plan]').forEach((i) => { const [m, fld] = i.dataset.plan.split('|'); i.onchange = () => save(i, '/api/crm/finance/plan', {month: m, field: fld, value: i.value}); i.onkeydown = (e) => { if (e.key === 'Enter') i.blur(); }; });
+  $('#main').querySelectorAll('input[data-exp]').forEach((i) => { const [m, c] = i.dataset.exp.split('|'); i.onchange = () => save(i, '/api/crm/finance/expense', {month: m, category: c, amount: i.value}); i.onkeydown = (e) => { if (e.key === 'Enter') i.blur(); }; });
+}
+function shiftM(m, d) { let [y, mo] = m.split('-').map(Number); mo += d; while (mo < 1) { mo += 12; y--; } while (mo > 12) { mo -= 12; y++; } return `${y}-${String(mo).padStart(2, '0')}`; }
 
 // ───────── money: VAT, commissions, partner pages
 const stLabel = (s) => ({pending: 'client not paid yet', due: 'to pay', paid: 'paid out', none: '—'})[s] || s;

@@ -1007,6 +1007,154 @@ async def metrics(req: Request):
             "packages": [{"package": r["package"], "deals": r["deals"], "revenue": float(r["revenue"] or 0)} for r in pk]}
 
 
+# ─────────────────────────────── finance: P&L by month, expenses, plan vs fact ───────────────────────────────
+CRM_START = "2026-12"   # months before this come from the Google Sheet (app.crm_history); from here on, from the CRM
+EXPENSE_CATS = ["Salaries", "Fees / bank", "Designs", "Consumables", "Amortization", "Accounting", "Marketing",
+                "Transportation", "Reinvest", "Other"]
+BELOW_LINE = ["Top-ups", "Reinvest"]   # as in the sheet: paid out of profit, not part of Expenses
+AUTO_CATS = ["Partner payouts", "Top-ups", "Tax"]   # counted from the deals (commissions, 5% VAT); typed in only for months before the CRM
+TARGETS = {"plan_min": 0.85, "per_inspector_max": 25, "remote_share_plan": 0.37, "payout_share_max": 0.15,
+           "remote_ticket_min": 4000, "report_hours_max": 24, "top_partner_max": 0.25, "reserve_min": 30000}
+
+
+def _months(a: str, b: str) -> list:
+    y, m = map(int, a.split("-")); out = []
+    while f"{y:04d}-{m:02d}" <= b:
+        out.append(f"{y:04d}-{m:02d}"); m += 1
+        if m == 13:
+            y, m = y + 1, 1
+    return out
+
+
+@router.get("/api/crm/finance")
+async def finance(req: Request):
+    u = await who(req); need(u, "owner")
+    cur = datetime.now(DUBAI).strftime("%Y-%m")
+    hist = {r["month"]: r for r in await S.pool.fetch("select * from app.crm_history")}
+    plan = {r["month"]: r for r in await S.pool.fetch("select * from app.crm_plan")}
+    exp = {}
+    for r in await S.pool.fetch("select month, category, amount from app.crm_expenses"):
+        exp.setdefault(r["month"], {})[r["category"]] = float(r["amount"])
+    deals = await S.pool.fetch("""select to_char(o.created_at at time zone 'Asia/Dubai','YYYY-MM') m, o.package_price, o.kind, o.partner_id,
+                                  coalesce((select sum(case when m.custom then coalesce(m.standard_amount, m.amount) else m.amount end)
+                                            from app.crm_commissions m where m.object_id=o.id), 0) payout,
+                                  coalesce((select sum(greatest(m.amount - coalesce(m.standard_amount, m.amount), 0))
+                                            from app.crm_commissions m where m.object_id=o.id and m.custom), 0) topup
+                                  from app.crm_objects o where o.status<>'cancelled'
+                                  and to_char(o.created_at at time zone 'Asia/Dubai','YYYY-MM') >= $1""", CRM_START)
+    insp = {r["m"]: r for r in await S.pool.fetch("""
+        with d as (select distinct on (lower(regexp_replace(coalesce(i.meta->>'project',''),'\\W','','g')),
+                                       lower(regexp_replace(coalesce(i.meta->>'unit',''),'\\W','','g')), i.kind,
+                                       (coalesce(i.done_at, i.updated_at) at time zone 'Asia/Dubai')::date)
+                          i.id, to_char(coalesce(i.done_at, i.updated_at) at time zone 'Asia/Dubai','YYYY-MM') m
+                   from app.inspections i where i.status='complete' and coalesce(i.meta->>'unit','') !~* 'test')
+        select d.m, count(distinct d.id) n, count(distinct mb.inspector_id) insp from d left join app.members mb on mb.inspection_id=d.id group by 1""")}
+    rep_h = {r["m"]: float(r["h"]) for r in await S.pool.fetch("""
+        select to_char(d.updated_at at time zone 'Asia/Dubai','YYYY-MM') m,
+               avg(extract(epoch from d.updated_at - ((o.inspection_date + coalesce(o.inspection_end, o.inspection_time, '18:00')::time)
+                                                      at time zone 'Asia/Dubai')) / 3600) h
+        from app.crm_docs d join app.crm_objects o on o.id=d.object_id
+        where d.kind='sent_primary' and d.path is not null and o.inspection_date is not null group by 1""")}
+    first = min([*hist.keys(), *plan.keys(), *exp.keys(), CRM_START])
+    last = max([*plan.keys(), cur])
+    rows, cum_pg, cum_fg, cum_pn, cum_fn = [], 0.0, 0.0, 0.0, 0.0
+    for m in _months(first, last):
+        future = m > cur
+        e = dict(exp.get(m, {}))
+        if m >= CRM_START:
+            ds = [d for d in deals if d["m"] == m]
+            n = len(ds); gross = sum(float(d["package_price"] or 0) for d in ds)   # with VAT, like the sheet
+            remote = sum(1 for d in ds if d["kind"] == "handover")
+            remote_gross = sum(float(d["package_price"] or 0) for d in ds if d["kind"] == "handover")
+            e["Tax"] = round(sum(split_vat(d["package_price"])[1] for d in ds), 2)
+            e["Partner payouts"] = round(sum(float(d["payout"]) for d in ds), 2)
+            e["Top-ups"] = round(sum(float(d["topup"]) for d in ds), 2)
+            by_p = {}
+            for d in ds:
+                if d["partner_id"]:
+                    by_p[d["partner_id"]] = by_p.get(d["partner_id"], 0) + 1
+            top_share = (max(by_p.values()) / n) if by_p and n else None
+            leads = None
+        else:
+            h = hist.get(m)
+            n = float(h["deals"]) if h and h["deals"] is not None else None
+            gross = float(h["gross"]) if h and h["gross"] is not None else None
+            remote = float(h["remote"]) if h and h["remote"] is not None else None
+            remote_gross, top_share = None, None
+            leads = float(h["leads"]) if h and h["leads"] is not None else None
+        total_exp = round(sum(v for c, v in e.items() if c not in BELOW_LINE), 2) if e else (None if future else 0.0)
+        net = round(gross - total_exp, 2) if gross is not None and total_exp is not None and not future else None
+        after = round(net - sum(e.get(c, 0) for c in BELOW_LINE), 2) if net is not None else None
+        h = hist.get(m)
+        ins = insp.get(m)
+        inspections = float(h["inspections"]) if h and h["inspections"] is not None else (ins["n"] if ins else None)
+        inspectors = float(h["inspectors"]) if h and h["inspectors"] is not None else (ins["insp"] if ins else None)
+        pl = plan.get(m)
+        pg = float(pl["gross"]) if pl and pl["gross"] is not None else None
+        pn = float(pl["net"]) if pl and pl["net"] is not None else None
+        if pg is not None or (gross is not None and not future):
+            cum_pg += pg or 0; cum_pn += pn or 0
+            if not future:
+                cum_fg += gross or 0; cum_fn += net or 0
+        payouts = (e.get("Partner payouts", 0) + e.get("Top-ups", 0))
+        rows.append({
+            "month": m, "future": future, "source": "crm" if m >= CRM_START else "sheet", "leads": leads,
+            "deals": None if future else n, "remote": None if future else remote,
+            "remoteShare": (remote / n) if (not future and n and remote is not None) else None,
+            "inspections": None if future else inspections, "inspectors": None if future else inspectors,
+            "perInspector": (inspections / inspectors) if (not future and inspections and inspectors) else None,
+            "gross": None if future else (round(gross, 2) if gross is not None else None),
+            "expenses": e, "expensesTotal": None if future else total_exp, "net": net, "afterBelow": after,
+            "noPrice": sum(1 for d in ds if not d["package_price"]) if m >= CRM_START and not future else 0,
+            "ticket": (gross / n) if (not future and gross is not None and n) else None,
+            "remoteTicket": (remote_gross / remote) if (remote_gross is not None and remote) else None,
+            "payoutShare": (payouts / gross) if (not future and gross) else None, "topPartnerShare": top_share,
+            "reportHours": rep_h.get(m),
+            "plan": {k: (float(pl[k]) if pl and pl[k] is not None else None) for k in ("deals", "remote", "inspections", "gross", "net")},
+            "cum": {"planGross": cum_pg if pl else None, "factGross": None if future else cum_fg,
+                    "planNet": cum_pn if pl else None, "factNet": None if future else cum_fn},
+        })
+    return {"months": rows, "categories": EXPENSE_CATS, "autoCategories": AUTO_CATS, "belowLine": BELOW_LINE, "crmStart": CRM_START, "targets": TARGETS, "current": cur}
+
+
+@router.post("/api/crm/finance/expense")
+async def finance_expense(req: Request):
+    u = await who(req); need(u, "owner")
+    b = await req.json()
+    m, cat = str(b.get("month") or ""), clean(b.get("category"), 60)
+    if not re.fullmatch(r"\d{4}-\d{2}", m) or not cat:
+        raise HTTPException(400, "month and category are required")
+    if cat in AUTO_CATS and m >= CRM_START:
+        raise HTTPException(400, f"{cat} is counted from the deals from {CRM_START} on")
+    v = str(b.get("amount") if b.get("amount") is not None else "").replace(",", "").replace(" ", "").strip()
+    if not v:
+        await S.pool.execute("delete from app.crm_expenses where month=$1 and category=$2", m, cat)
+    else:
+        try:
+            a = float(v)
+        except ValueError:
+            raise HTTPException(400, "amount must be a number")
+        await S.pool.execute("""insert into app.crm_expenses (month, category, amount) values ($1,$2,$3)
+                                on conflict (month, category) do update set amount=excluded.amount""", m, cat, a)
+    return {"ok": True}
+
+
+@router.post("/api/crm/finance/plan")
+async def finance_plan(req: Request):
+    u = await who(req); need(u, "owner")
+    b = await req.json()
+    m, f = str(b.get("month") or ""), b.get("field")
+    if not re.fullmatch(r"\d{4}-\d{2}", m) or f not in ("deals", "remote", "inspections", "gross", "net"):
+        raise HTTPException(400, "bad plan cell")
+    v = str(b.get("value") if b.get("value") is not None else "").replace(",", "").replace(" ", "").strip()
+    try:
+        val = float(v) if v else None
+    except ValueError:
+        raise HTTPException(400, "must be a number")
+    await S.pool.execute(f"""insert into app.crm_plan (month, {f}) values ($1,$2) on conflict (month) do update set {f}=excluded.{f}""", m, val)
+    return {"ok": True}
+
+
 @router.get("/api/crm/export")
 async def export(req: Request, month: str):
     """ZIP: <YYYY-MM>/<Client — Building Unit>/<Document>.<ext> for objects created in that month."""
@@ -1104,25 +1252,28 @@ async def recalc(oid, c=None):
         want = {}  # level -> (partner, pct, amount, custom)
         p = await c.fetchrow("select id, pct, parent_id from app.crm_partners where id=$1", o["partner_id"]) if o["partner_id"] else None
         if p:
-            if o["custom_commission"] is not None:  # agreed a fixed payout for this deal
-                want[1] = (p["id"], 0, round(float(o["custom_commission"]), 2), True, net, False)
+            std1 = round(net * float(p["pct"]) / 100, 2)
+            if o["custom_commission"] is not None:  # agreed a fixed payout: the part above the partner's % is a top-up
+                want[1] = (p["id"], float(p["pct"]), round(float(o["custom_commission"]), 2), True, net, False, std1)
             elif float(p["pct"]) > 0:
-                want[1] = (p["id"], float(p["pct"]), round(net * float(p["pct"]) / 100, 2), False, net, False)
+                want[1] = (p["id"], float(p["pct"]), std1, False, net, False, std1)
             if p["parent_id"] and p["parent_id"] != p["id"]:
                 q = await c.fetchrow("select id, club_pct from app.crm_partners where id=$1", p["parent_id"])
                 if q and float(q["club_pct"]) > 0:
-                    want[2] = (q["id"], float(q["club_pct"]), round(club_base * float(q["club_pct"]) / 100, 2), False, club_base, std is not None)
+                    a2 = round(club_base * float(q["club_pct"]) / 100, 2)
+                    want[2] = (q["id"], float(q["club_pct"]), a2, False, club_base, std is not None, a2)
         have = {r["level"]: r for r in await c.fetch("select * from app.crm_commissions where object_id=$1", oid)}
         for lvl in (1, 2):
             if have.get(lvl) and have[lvl]["paid_out_at"]:
                 continue  # already paid out: never rewritten
             if lvl in want:
-                pid, pct, amount, custom, base, standard = want[lvl]
-                await c.execute("""insert into app.crm_commissions (object_id, level, partner_id, pct, base, amount, custom, standard)
-                                   values ($1,$2,$3,$4,$5,$6,$7,$8)
+                pid, pct, amount, custom, base, standard, std_amount = want[lvl]
+                await c.execute("""insert into app.crm_commissions (object_id, level, partner_id, pct, base, amount, custom, standard, standard_amount)
+                                   values ($1,$2,$3,$4,$5,$6,$7,$8,$9)
                                    on conflict (object_id, level) do update set partner_id=excluded.partner_id, pct=excluded.pct,
-                                   base=excluded.base, amount=excluded.amount, custom=excluded.custom, standard=excluded.standard""",
-                                oid, lvl, pid, pct, base, amount, custom, standard)
+                                   base=excluded.base, amount=excluded.amount, custom=excluded.custom, standard=excluded.standard,
+                                   standard_amount=excluded.standard_amount""",
+                                oid, lvl, pid, pct, base, amount, custom, standard, std_amount)
             elif lvl in have:
                 await c.execute("delete from app.crm_commissions where object_id=$1 and level=$2", oid, lvl)
     if c:
