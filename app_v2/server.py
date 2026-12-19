@@ -761,6 +761,7 @@ async def worker():
             try:
                 urls = await build_and_send(rep)
                 await pool.execute("update app.reports set status='done', parts=$2, finished_at=now() where id=$1", rep["id"], urls)
+                await _crm.on_report_done(rep["inspection_id"], urls, rep["requested_by"])
                 pr = PROG.get(rep["inspection_id"].hex)
                 if pr:
                     pr.state, pr.ended = "done", time.time()
@@ -811,6 +812,7 @@ async def startup():
     for _ in range(REPORT_WORKERS):
         asyncio.create_task(worker())
     asyncio.create_task(_crm.digest_loop())
+    asyncio.create_task(_crm.backfill_reports())
     asyncio.create_task(_crm.gcal.loop())
     log.info("Snaggit AI v2 started")
 

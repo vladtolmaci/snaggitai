@@ -8,7 +8,7 @@ Roles: owner   = Telegram ids in OWNER_IDS (falls back to MANAGER_IDS) — every
        admin   = app.inspectors.role 'manager' — all objects, stages, documents, tasks
        inspector = only objects they own or have tasks on; no prices
 """
-import asyncio, hashlib, hmac, io, json, os, re, time, urllib.parse, uuid, zipfile
+import asyncio, httpx, hashlib, hmac, io, json, os, re, time, urllib.parse, uuid, zipfile
 from datetime import date, datetime, timedelta, timezone
 
 from fastapi import APIRouter, Request, HTTPException, UploadFile, File
@@ -449,6 +449,9 @@ async def get_doc(oid: uuid.UUID, kind: str, req: Request):
     p = await S.pool.fetchval("select path from app.crm_docs where object_id=$1 and kind=$2", oid, kind)
     if not p:
         raise HTTPException(404, "no file")
+    if p.startswith("url:"):
+        links = p[4:].split("\n")
+        return {"url": links[0], "urls": links}
     r = await S.storage_call("POST", f"object/sign/{DOC_BKT}", json={"expiresIn": 600, "paths": [p]})
     x = (r.json() or [{}])[0] if r.status_code < 300 else {}
     url = x.get("signedURL") or x.get("signedUrl")
@@ -808,11 +811,20 @@ async def export(req: Request, month: str):
     safe = lambda s: re.sub(r"[^\w .\-]+", "_", s).strip()[:80]
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
         for r in rows:
+            folder = f"{month}/{safe(r['client_name'])} — {safe(r['building'])} {safe(r['unit'])}/{safe(DOCS.get(r['kind'], r['kind']))}"
+            if r["path"].startswith("url:"):  # report PDF kept by Snaggit AI
+                links = r["path"][4:].split("\n")
+                async with httpx.AsyncClient(timeout=120, follow_redirects=True) as h:
+                    for n, link in enumerate(links, 1):
+                        got = await h.get(link)
+                        if got.status_code < 300:
+                            z.writestr(folder + (f" part {n}" if len(links) > 1 else "") + ".pdf", got.content)
+                continue
             got = await S.storage_call("GET", f"object/authenticated/{DOC_BKT}/{r['path']}")
             if got.status_code >= 300:
                 continue
             ext = os.path.splitext(r["filename"] or "")[1][:10]
-            z.writestr(f"{month}/{safe(r['client_name'])} — {safe(r['building'])} {safe(r['unit'])}/{safe(DOCS.get(r['kind'], r['kind']))}{ext}", got.content)
+            z.writestr(folder + ext, got.content)
         if not rows:
             z.writestr(f"{month}/README.txt", "No documents uploaded for objects created this month.")
     buf.seek(0)
@@ -934,18 +946,77 @@ async def on_inspection_status(iid, status, uid):
     if status != "complete":
         return
     try:
-        r = await S.pool.fetchrow("select kind, code, meta->>'crm' crm from app.inspections where id=$1", iid)
-        if not r or not r["crm"]:
-            return
-        oid, kind = uuid.UUID(r["crm"]), ("report_desnag" if r["kind"] == "desnag" else "report_primary")
         async with S.pool.acquire() as c, c.transaction():
-            if not await c.fetchval("select 1 from app.crm_objects where id=$1", oid):
+            r = await c.fetchrow("select id, kind, code, meta from app.inspections where id=$1", iid)
+            oid = await find_object(c, r) if r else None
+            if not oid:
                 return
+            kind = "report_desnag" if r["kind"] == "desnag" else "report_primary"
             await c.execute("""insert into app.crm_docs (object_id, kind, done, updated_by) values ($1,$2,true,$3)
                                on conflict (object_id, kind) do update set done=true, updated_at=now()""", oid, kind, uid)
             await log_event(c, oid, "doc", f"{DOCS[kind]}: completed in Snaggit AI · {r['code']}", uid)
     except Exception as e:
         S.log.warning(f"crm status {iid}: {e!r}")
+
+
+def _norm(s) -> str:
+    return re.sub(r"[^a-z0-9]", "", str(s or "").lower())
+
+
+async def find_object(c, insp) -> uuid.UUID | None:
+    """The CRM project an inspection belongs to: its CRM link, else the one active project with the same unit (and building)."""
+    meta = insp["meta"] if isinstance(insp["meta"], dict) else json.loads(insp["meta"] or "{}")
+    if meta.get("crm"):
+        try:
+            oid = uuid.UUID(meta["crm"])
+            if await c.fetchval("select 1 from app.crm_objects where id=$1", oid):
+                return oid
+        except ValueError:
+            pass
+    unit, proj = _norm(meta.get("unit")), _norm(meta.get("project"))
+    if not unit:
+        return None
+    rows = [r for r in await c.fetch("select id, building, unit from app.crm_objects where status='active'") if _norm(r["unit"]) == unit]
+    if len(rows) > 1 and proj:
+        rows = [r for r in rows if _norm(r["building"]) and (_norm(r["building"]) in proj or proj in _norm(r["building"]))]
+    return rows[0]["id"] if len(rows) == 1 else None
+
+
+async def on_report_done(iid, urls, uid=None, quiet=False):
+    """A PDF report was built in Snaggit AI: attach it to the CRM project of that unit (primary or re-inspection)."""
+    urls = [u for u in (urls or []) if u]
+    if not urls:
+        return
+    try:
+        async with S.pool.acquire() as c, c.transaction():
+            i = await c.fetchrow("select id, kind, code, meta from app.inspections where id=$1", iid)
+            if not i:
+                return
+            oid = await find_object(c, i)
+            if not oid:
+                return
+            kind = "report_desnag" if i["kind"] == "desnag" else "report_primary"
+            if quiet and await c.fetchval("select path is not null from app.crm_docs where object_id=$1 and kind=$2", oid, kind):
+                return  # backfill never replaces a file already there
+            name = f"{DOCS[kind]} {i['code']}" + (f" ({len(urls)} parts)" if len(urls) > 1 else "") + ".pdf"
+            await c.execute("""insert into app.crm_docs (object_id, kind, done, path, filename, updated_by) values ($1,$2,true,$3,$4,$5)
+                               on conflict (object_id, kind) do update set done=true, path=excluded.path, filename=excluded.filename,
+                               updated_by=excluded.updated_by, updated_at=now()""", oid, kind, "url:" + "\n".join(urls), name, uid)
+            await log_event(c, oid, "doc", f"{DOCS[kind]}: PDF attached from Snaggit AI · {i['code']}", uid)
+    except Exception as e:
+        S.log.warning(f"crm report {iid}: {e!r}")
+
+
+async def backfill_reports():
+    """Once at start: attach reports already built for units that have an active CRM project."""
+    await asyncio.sleep(20)
+    try:
+        rows = await S.pool.fetch("""select distinct on (r.inspection_id) r.inspection_id, r.parts, r.requested_by from app.reports r
+                                     where r.status='done' and cardinality(r.parts) > 0 order by r.inspection_id, r.finished_at desc""")
+        for r in rows:  # newest report per inspection
+            await on_report_done(r["inspection_id"], list(r["parts"]), r["requested_by"], quiet=True)
+    except Exception as e:
+        S.log.warning(f"crm backfill: {e!r}")
 
 
 # ─────────────────────────────── Telegram notifications ───────────────────────────────

@@ -367,7 +367,7 @@ async function objectView(id) {
     <div class="row" style="grid-column:1/-1"><div class="sp"></div><button type="button" class="btn" onclick="closeModal()">Cancel</button><button class="btn pri">Save</button></div></form>`,
     () => { $('#ef').onsubmit = async (e) => { e.preventDefault(); closeModal(); patch(Object.fromEntries(new FormData(e.target))); }; });
 }
-window.openDoc = async (id, k) => { try { const r = await api(`/api/crm/objects/${id}/docs/${k}/file`); window.open(r.url, '_blank', 'noopener'); } catch (e) { toast(e.message); } };
+window.openDoc = async (id, k) => { try { const r = await api(`/api/crm/objects/${id}/docs/${k}/file`); (r.urls || [r.url]).forEach((u) => window.open(u, '_blank', 'noopener')); } catch (e) { toast(e.message); } };
 window.upDoc = async (id, k, inp) => { const f = inp.files[0]; if (!f) return; const fd = new FormData(); fd.append('file', f); toast('Uploading…'); try { await api(`/api/crm/objects/${id}/docs/${k}`, {method: 'POST', body: fd}); objectView(id); } catch (e) { toast(e.message); } };
 window.naDoc = async (id, k, v) => { try { await api(`/api/crm/objects/${id}/docs/${k}`, {method: 'POST', json: {na: v}}); objectView(id); } catch (e) { toast(e.message); } };
 window.tickDoc = async (id, k, v) => { try { await api(`/api/crm/objects/${id}/docs/${k}`, {method: 'POST', json: {done: v}}); objectView(id); } catch (e) { toast(e.message); } };
