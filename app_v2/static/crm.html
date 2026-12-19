@@ -301,6 +301,7 @@ async function objectView(id) {
     const na = (o.na || []).includes(k), on = !!o.docs[k], f = o.files[k];
     const opt = (CFG.optional || []).includes(k), up = (CFG.uploadOnly || []).includes(k);
     const naBox = opt ? `<label class="sub" style="display:flex;align-items:center;gap:6px;cursor:pointer"><input type="checkbox" ${na ? 'checked' : ''} onchange="naDoc('${o.id}','${k}',this.checked)">Not needed</label>` : '';
+    if ((CFG.fromDetails || []).includes(k)) return `<div class="li"><span class="${on ? 'ok' : (o.missing.includes(k) ? 'no' : '')}">${on ? '✓' : (o.missing.includes(k) ? '✕' : '○')} ${esc(CFG.docs[k])}</span><span class="sub">${on ? 'from client details' : 'fill in phone and e-mail (Edit)'}</span></div>`;
     if (na) return `<div class="li"><span class="mu">— ${esc(CFG.docs[k])} · not needed for this project</span><span class="row" style="gap:8px">${naBox}</span></div>`;
     const label = esc(CFG.docs[k]) + (up && !on ? ' <span class="sub">· upload required</span>' : '');
     return `<div class="li"><span class="${on ? 'ok' : (o.missing.includes(k) ? 'no' : '')}">${on ? '✓' : (o.missing.includes(k) ? '✕' : '○')} ${label}</span>

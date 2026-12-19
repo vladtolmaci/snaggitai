@@ -46,7 +46,8 @@ GATES = {  # to leave stage N you need these done (and "date" = inspection date 
     "inspection": {1: ["contact", "payment", "date"], 2: ["report_primary"]},
 }
 OPTIONAL = ["chiller", "poa"]  # can be marked "not needed for this project"
-UPLOAD_ONLY = ["poa"]  # counts as done only when the file is uploaded to the CRM
+UPLOAD_ONLY = [k for k in DOCS if k not in ("contact", "details")]  # a document counts only when its file is in the CRM
+FROM_DETAILS = ["contact"]  # done when the client phone and e-mail are filled in
 CHANNELS = ["Agent / broker", "Repeat client / referral", "Instagram / TikTok", "Website", "Developer", "Other"]
 PTYPES = ["Studio", "1BR", "2BR", "2BR + maids", "3BR", "4BR+", "Townhouse", "Villa"]
 PACKAGES = ["Economy", "Care", "Care+"]
@@ -130,7 +131,7 @@ async def page():
 @router.get("/api/crm/config")
 async def config():
     bot = getattr(getattr(S.tg, "bot", None), "username", None)
-    return {"bot": bot, "gcal": gcal.enabled(), "stages": STAGES, "docs": DOCS, "groups": GROUPS, "optional": OPTIONAL, "uploadOnly": UPLOAD_ONLY, "channels": CHANNELS, "ptypes": PTYPES,
+    return {"bot": bot, "gcal": gcal.enabled(), "stages": STAGES, "docs": DOCS, "groups": GROUPS, "optional": OPTIONAL, "uploadOnly": UPLOAD_ONLY, "fromDetails": FROM_DETAILS, "channels": CHANNELS, "ptypes": PTYPES,
             "packages": PACKAGES, "followupDays": FOLLOWUP_DAYS}
 
 
@@ -144,7 +145,7 @@ async def me(req: Request):
 OBJ_SQL = """
 select o.*, p.name partner, x.name owner_name, xi.name inspector_name,
        (select max(e.created_at) from app.crm_events e where e.object_id=o.id) last_event,
-       (select coalesce(json_object_agg(d.kind, d.na or case when d.kind = 'poa' then d.path is not null else d.done end), '{}')
+       (select coalesce(json_object_agg(d.kind, d.na or d.path is not null), '{}')
           from app.crm_docs d where d.object_id=o.id) docs,
        (select coalesce(json_agg(d.kind), '[]') from app.crm_docs d where d.object_id=o.id and d.na) docs_na
 from app.crm_objects o
@@ -154,9 +155,17 @@ left join app.inspectors xi on xi.id=o.inspector_id
 """
 
 
+def docs_of(o: dict) -> dict:
+    """Done = file uploaded (or marked not needed); the contact item comes from the client details."""
+    docs = dict(o["docs"] if isinstance(o["docs"], dict) else json.loads(o["docs"] or "{}"))
+    docs.pop("inspection_date", None)
+    docs["contact"] = bool(o["client_phone"] and o["client_email"])
+    return docs
+
+
 def missing(o: dict) -> list:
     """Required items still missing for the current stage and every stage before it."""
-    docs = o["docs"] if isinstance(o["docs"], dict) else json.loads(o["docs"] or "{}")
+    docs = docs_of(o)
     out = []
     if not (o["client_phone"] and o["client_email"] and o["area"] and o["ptype"]):
         out.append("details")
@@ -165,7 +174,7 @@ def missing(o: dict) -> list:
             continue
         for k in need_:
             if k == "date":
-                if not o["inspection_date"] and not docs.get("inspection_date"):
+                if not o["inspection_date"]:
                     out.append("date")
             elif not docs.get(k):
                 out.append(k)
@@ -174,7 +183,7 @@ def missing(o: dict) -> list:
 
 def ser(o, u) -> dict:
     o = dict(o)
-    docs = o["docs"] if isinstance(o["docs"], dict) else json.loads(o["docs"] or "{}")
+    docs = docs_of(o)
     last = o["last_event"] or o["created_at"]
     r = {
         "id": o["id"].hex, "kind": o["kind"], "stage": o["stage"], "stageName": STAGES[o["kind"]][o["stage"] - 1],
@@ -368,7 +377,7 @@ async def move_stage(oid: uuid.UUID, req: Request):
         if to > o["stage"]:  # moving forward: every stage passed must be complete
             gap = []
             for st in range(o["stage"], to):
-                gap += [k for k in GATES[o["kind"]].get(st, []) if ((not o["inspection_date"] and not o["docs"].get("inspection_date")) if k == "date" else not o["docs"].get(k))]
+                gap += [k for k in GATES[o["kind"]].get(st, []) if (not o["inspection_date"] if k == "date" else not docs_of(o).get(k))]
             if gap:
                 raise HTTPException(409, "Missing: " + ", ".join(dict.fromkeys("Inspection date" if k == "date" else DOCS[k] for k in gap)))
         nf = None
@@ -425,6 +434,8 @@ async def set_doc(oid: uuid.UUID, kind: str, req: Request):
         done = bool(b.get("done"))
         if kind in UPLOAD_ONLY and done:
             raise HTTPException(400, f"{DOCS[kind]}: upload the file to the CRM")
+        if kind in FROM_DETAILS:
+            raise HTTPException(400, "Fill in the client phone and e-mail (Edit)")
     async with S.pool.acquire() as c, c.transaction():
         if kind in UPLOAD_ONLY and not path and not done:
             await c.execute("update app.crm_docs set done=false, path=null, filename=null, updated_by=$3, updated_at=now() where object_id=$1 and kind=$2",
