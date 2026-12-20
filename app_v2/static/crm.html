@@ -873,7 +873,7 @@ async function partnerSettings() {
     <div class="tw"><table id="prt"><thead><tr><th>Type</th>${CFG.packages.map((kk) => `<th class="num">${esc(kk)}</th>`).join('')}</tr></thead><tbody>
     ${CFG.ptypes.map((pt) => `<tr><td>${esc(pt)}</td>${CFG.packages.map((kk) => `<td class="num"><input class="btn sm" style="width:90px;text-align:right" data-k="${esc(kk + '|' + pt)}" value="${pr.prices[kk + '|' + pt] ?? ''}" inputmode="decimal"></td>`).join('')}</tr>`).join('')}</tbody></table></div></div>`;
 }
-window.exitPartner = () => { try { localStorage.removeItem('crmPartnerKey'); } catch (e) {} location.replace(location.pathname); };
+window.exitPartner = () => { try { localStorage.removeItem('crmPartnerKey'); sessionStorage.clear(); } catch (e) {} PKEY = null; location.replace(location.pathname + '?r=' + Date.now()); };
 window.revokeLink = async (pid) => { if (!confirm('Turn off this partner\'s link? They lose access until you create a new one.')) return; try { await api(`/api/crm/partners/${pid}/revoke`, {method: 'POST', json: {}}); commissions(); } catch (e) { toast(e.message); } };
 
 window.invite = async (pid) => {
@@ -909,11 +909,14 @@ async function boot() {
   if (location.hash === '#exit') { try { localStorage.removeItem('crmPartnerKey'); } catch (e) {} PKEY = null; history.replaceState(null, '', location.pathname); }
   const km = location.hash.match(/^#key=([\w-]+)/);  // a partner's personal link
   if (km) { PKEY = km[1]; try { localStorage.setItem('crmPartnerKey', PKEY); } catch (e) {} history.replaceState(null, '', location.pathname); }
+  else if (TG && PKEY) { try { localStorage.removeItem('crmPartnerKey'); } catch (e) {} PKEY = null; }  // opened in Telegram: your own account
   if (location.hash.startsWith('#join=')) { history.replaceState(null, '', location.pathname); $('#main').innerHTML = '<div class="card">This link is old. Ask Snaggit for your new personal link.</div>'; return; }
   if (PKEY) {
     try { ME = await api('/api/crm/me'); } catch (e) { return; }
     $('#av').textContent = ME.name.split(/\s+/).map((x) => x[0]).join('').slice(0, 2).toUpperCase();
     document.body.classList.add('ro'); $('#q').style.display = 'none';
+    const ex = document.createElement('button'); ex.className = 'btn sm'; ex.textContent = 'Exit partner page'; ex.style.cssText = 'margin-right:10px;background:#fff;color:#0B5F3F;border:0;font-weight:600;white-space:nowrap'; ex.onclick = () => exitPartner();
+    $('#av').before(ex);  // in the top bar, so it is there on a phone too
     return route();
   }
   if (!TG && !LOGIN) return showLogin();
