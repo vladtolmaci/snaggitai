@@ -1656,7 +1656,11 @@ async def partner_edit(pid: uuid.UUID, req: Request):
     if "userId" in b:
         args.append(uuid.UUID(b["userId"]) if b["userId"] else None); sets.append(f"user_id=${len(args)}")
     if "name" in b and clean(b["name"], 120):
-        args.append(clean(b["name"], 120)); sets.append(f"name=${len(args)}")
+        nm = clean(b["name"], 120)
+        other = await S.pool.fetchrow("select id, name from app.crm_partners where lower(name)=lower($1) and id<>$2", nm, pid)
+        if other:  # the name is taken: the page offers to merge the two
+            raise HTTPException(409, f"merge:{other['id'].hex}:{other['name']}")
+        args.append(nm); sets.append(f"name=${len(args)}")
     if not sets:
         return {"ok": True}
     args.append(pid)
@@ -1698,6 +1702,30 @@ async def set_prices(req: Request):
     for r in await S.pool.fetch("""select distinct m.object_id from app.crm_commissions m where m.level=2 and m.paid_out_at is null"""):
         await recalc(r["object_id"])
     return {"ok": True}
+
+
+@router.post("/api/crm/partners/{pid}/merge")
+async def partner_merge(pid: uuid.UUID, req: Request):
+    """Owner: the same person written twice. Deals, commissions and brokers of this partner move to `into`; this one is removed."""
+    u = await who(req); need(u, "owner")
+    into = uuid.UUID((await req.json())["into"])
+    if into == pid:
+        raise HTTPException(400, "same partner")
+    async with S.pool.acquire() as c, c.transaction():
+        src = await c.fetchrow("select name from app.crm_partners where id=$1", pid)
+        dst = await c.fetchrow("select name from app.crm_partners where id=$1", into)
+        if not src or not dst:
+            raise HTTPException(404, "partner not found")
+        objs = [r["id"] for r in await c.fetch("update app.crm_objects set partner_id=$2 where partner_id=$1 returning id", pid, into)]
+        await c.execute("update app.crm_partners set parent_id=$2 where parent_id=$1 and id<>$2", pid, into)
+        await c.execute("update app.crm_commissions set partner_id=$2 where partner_id=$1", pid, into)
+        await c.execute("delete from app.crm_partners where id=$1", pid)
+        for oid in objs:
+            await log_event(c, oid, "system", f"Partner {src['name']} merged into {dst['name']}", u["id"])
+    for oid in objs:
+        await recalc(oid)
+    await recalc_partner(into)
+    return {"ok": True, "deals": len(objs)}
 
 
 @router.post("/api/crm/partners/{pid}/invite")
