@@ -317,12 +317,15 @@ async def list_objects(req: Request, status: str = "active"):
     return {"objects": [ser(r, u) for r in rows]}
 
 
+PARTNER_PCT = 15  # standard commission of a new partner on their own clients, % of the price without VAT
+
+
 async def partner_id(c, name):
     name = clean(name, 120)
     if not name:
         return None
     pid = await c.fetchval("select id from app.crm_partners where lower(name)=lower($1)", name)
-    return pid or await c.fetchval("insert into app.crm_partners (name) values ($1) returning id", name)
+    return pid or await c.fetchval("insert into app.crm_partners (name, pct) values ($1, $2) returning id", name, PARTNER_PCT)
 
 
 @router.post("/api/crm/objects")

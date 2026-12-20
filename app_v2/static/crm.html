@@ -889,7 +889,7 @@ window.savePrices = async () => {
   try { await api('/api/crm/prices', {method: 'POST', json: {prices}}); toast('Prices saved · club commissions recalculated'); route(); } catch (e) { toast(e.message); }
 };
 window.setPartner = async (id, b) => { try { await api('/api/crm/partners/' + id, {method: 'PATCH', json: b}); route(); } catch (e) { toast(e.message); } };
-window.addPartner = async () => { const n = prompt('Partner name'); if (!n) return; try { await api('/api/crm/partners', {method: 'POST', json: {name: n}}); route(); } catch (e) { toast(e.message); } };
+window.addPartner = async () => { const n = prompt('Partner name'); if (!n) return; try { await api('/api/crm/partners', {method: 'POST', json: {name: n}}); toast(n + ' added · 15% on own clients, change it in the table'); route(); } catch (e) { toast(e.message); } };
 window.payComm = async (oid, lvl, paid) => { try { await api(`/api/crm/commissions/${oid}/${lvl}`, {method: 'POST', json: {paid}}); route(); } catch (e) { toast(e.message); } };
 
 // ───────── users (owner)
