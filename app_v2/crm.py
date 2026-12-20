@@ -1957,9 +1957,10 @@ async def find_object(c, insp) -> uuid.UUID | None:
     def same_bld(b):
         names = [_norm(b)] + [_norm(x) for x in gcal.ALIASES.get(_norm(b), [])]
         return proj and any(n and (n in proj or proj in n or n[:5] == proj[:5]) for n in names)
+    known = lambda b: _norm(b) not in ("", "tbd")
     rows = [r for r in objs if _norm(r["unit"]) == unit]
-    if len(rows) > 1 and proj:
-        rows = [r for r in rows if same_bld(r["building"])]
+    if proj:  # the same unit number in another building is another flat (1605 in Fern ≠ 1605 in Creek Vista)
+        rows = [r for r in rows if not known(r["building"]) or same_bld(r["building"])]
     if not rows:  # "3214" in the CRM vs "A3214" in the app (tower letter, dashes): same digits and the same building
         digits = re.sub(r"\D", "", unit)
         rows = [r for r in objs if digits and re.sub(r"\D", "", _norm(r["unit"])) == digits and same_bld(r["building"])]
@@ -1979,9 +1980,20 @@ async def legacy_report_urls(i) -> list:
             n = await S.pool.fetchval("""select name from storage.objects where bucket_id='inspection-reports' and name like $1
                                          order by created_at desc limit 1""", f"reports/%\\_{lid}.pdf")
             return [f"{MAIN_STORAGE}/storage/v1/object/public/inspection-reports/{n}"] if n else []
+        meta = i["meta"] if isinstance(i["meta"], dict) else json.loads(i["meta"] or "{}")
+        unit = str(meta.get("unit") or "").strip()
+        async with httpx.AsyncClient(timeout=20) as h:  # the old bot names it reports/<unit>_<its id>.pdf
+            for u in dict.fromkeys([unit, unit.replace(" ", ""), re.sub(r"^[A-Za-z]+-?", "", unit)]):
+                if not u:
+                    continue
+                url = f"{S._SUPA}/storage/v1/object/public/inspection-reports/reports/{urllib.parse.quote(u)}_{lid}.pdf"
+                if (await h.head(url)).status_code == 200:
+                    return [url]
         r = await S.storage_call("POST", "object/list/inspection-reports",
-                                 json={"prefix": "reports", "search": str(lid), "limit": 10, "sortBy": {"column": "created_at", "order": "desc"}})
+                                 json={"prefix": "reports/", "search": str(lid), "limit": 10, "offset": 0, "sortBy": {"column": "name", "order": "asc"}})
         names = [x["name"] for x in (r.json() if r.status_code < 300 else []) if x.get("name", "").endswith(".pdf")]
+        if not names:
+            S.log.info(f"legacy report {i['code']}: not found ({r.status_code})")
         return [f"{S._SUPA}/storage/v1/object/public/inspection-reports/reports/{names[0]}"] if names else []
     except Exception as e:
         S.log.warning(f"legacy report {i['code']}: {e!r}")
