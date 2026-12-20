@@ -1973,9 +1973,13 @@ async def find_object(c, insp) -> uuid.UUID | None:
         return None
     objs = await c.fetch("select id, building, unit from app.crm_objects where status='active'")
 
+    pwords = {w for w in re.findall(r"[a-z]{4,}", str(meta.get("project") or "").lower()) if w not in ("tower", "residence", "residences", "building")}
+
     def same_bld(b):
         names = [_norm(b)] + [_norm(x) for x in gcal.ALIASES.get(_norm(b), [])]
-        return proj and any(n and (n in proj or proj in n or n[:5] == proj[:5]) for n in names)
+        if proj and any(n and (n in proj or proj in n or n[:5] == proj[:5]) for n in names):
+            return True
+        return bool(pwords & set(re.findall(r"[a-z]{4,}", str(b or "").lower())))  # "10 Oxford" = "Oxford X"
     known = lambda b: _norm(b) not in ("", "tbd")
     rows = [r for r in objs if _norm(r["unit"]) == unit]
     if proj:  # the same unit number in another building is another flat (1605 in Fern ≠ 1605 in Creek Vista)
