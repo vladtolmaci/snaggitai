@@ -368,6 +368,7 @@ async def create_object(req: Request):
         await log_event(c, oid, "system", "Project created", u["id"])
         await recalc(oid, c)
     gcal.push(oid)
+    asyncio.create_task(sync_reports())  # reports of inspections already done for this unit
     return {"id": oid.hex}
 
 
@@ -503,6 +504,8 @@ async def do_patch_object(oid: uuid.UUID, b: dict, u: dict):
                                on conflict (object_id, kind) do update set done=excluded.done, updated_at=now()""", oid, bool(b["inspectionDate"]), u["id"])
     if b.get("inspectorId") or b.get("inspectionDate") or b.get("reinspectionDate"):
         asyncio.create_task(notify_visit(oid))
+    if "unit" in b or "building" in b:  # the unit is known now: pick up its inspection reports
+        asyncio.create_task(sync_reports())
     gcal.push(oid)
     await advance(oid, u["id"])
     return {"ok": True}
@@ -1949,10 +1952,78 @@ async def find_object(c, insp) -> uuid.UUID | None:
     unit, proj = _norm(meta.get("unit")), _norm(meta.get("project"))
     if not unit:
         return None
-    rows = [r for r in await c.fetch("select id, building, unit from app.crm_objects where status='active'") if _norm(r["unit"]) == unit]
+    objs = await c.fetch("select id, building, unit from app.crm_objects where status='active'")
+
+    def same_bld(b):
+        names = [_norm(b)] + [_norm(x) for x in gcal.ALIASES.get(_norm(b), [])]
+        return proj and any(n and (n in proj or proj in n or n[:5] == proj[:5]) for n in names)
+    rows = [r for r in objs if _norm(r["unit"]) == unit]
     if len(rows) > 1 and proj:
-        rows = [r for r in rows if _norm(r["building"]) and (_norm(r["building"]) in proj or proj in _norm(r["building"]))]
+        rows = [r for r in rows if same_bld(r["building"])]
+    if not rows:  # "3214" in the CRM vs "A3214" in the app (tower letter, dashes): same digits and the same building
+        digits = re.sub(r"\D", "", unit)
+        rows = [r for r in objs if digits and re.sub(r"\D", "", _norm(r["unit"])) == digits and same_bld(r["building"])]
     return rows[0]["id"] if len(rows) == 1 else None
+
+
+MAIN_STORAGE = os.environ.get("MAIN_SUPABASE_URL", "https://hyyskrwaerayfaxlecdq.supabase.co").rstrip("/")
+
+
+async def legacy_report_urls(i) -> list:
+    """PDF of an inspection made in the old bots: reports/<unit>_<legacy id>.pdf in that bot's public bucket."""
+    lid = i["legacy_id"]
+    if not lid:
+        return []
+    try:
+        if i["source"] == "legacy_main":  # same database as ours: look it up directly
+            n = await S.pool.fetchval("""select name from storage.objects where bucket_id='inspection-reports' and name like $1
+                                         order by created_at desc limit 1""", f"reports/%\\_{lid}.pdf")
+            return [f"{MAIN_STORAGE}/storage/v1/object/public/inspection-reports/{n}"] if n else []
+        r = await S.storage_call("POST", "object/list/inspection-reports",
+                                 json={"prefix": "reports", "search": str(lid), "limit": 10, "sortBy": {"column": "created_at", "order": "desc"}})
+        names = [x["name"] for x in (r.json() if r.status_code < 300 else []) if x.get("name", "").endswith(".pdf")]
+        return [f"{S._SUPA}/storage/v1/object/public/inspection-reports/reports/{names[0]}"] if names else []
+    except Exception as e:
+        S.log.warning(f"legacy report {i['code']}: {e!r}")
+        return []
+
+
+async def sync_reports():
+    """Attach every finished report (Snaggit AI and the old bots) to its CRM project when the project has none yet.
+    Runs at start and every 15 minutes, so a project created or corrected later still gets its report."""
+    ins = await S.pool.fetch("""select i.id, i.code, i.kind, i.source, i.legacy_id, i.meta from app.inspections i
+                                where i.status='complete' and coalesce(i.done_at, i.updated_at) > now() - interval '180 days'
+                                order by coalesce(i.done_at, i.updated_at)""")
+    n = 0
+    for i in ins:
+        async with S.pool.acquire() as c:
+            oid = await find_object(c, i)
+            if not oid:
+                continue
+            kind = "report_desnag" if i["kind"] == "desnag" else "report_primary"
+            if await c.fetchval("select path is not null from app.crm_docs where object_id=$1 and kind=$2", oid, kind):
+                continue
+            if i["source"] == "app":
+                r = await c.fetchrow("""select parts, requested_by from app.reports where inspection_id=$1 and status='done'
+                                        and cardinality(parts) > 0 order by finished_at desc limit 1""", i["id"])
+                urls, by = (list(r["parts"]), r["requested_by"]) if r else ([], None)
+            else:
+                urls, by = await legacy_report_urls(i), None
+        if urls:
+            await on_report_done(i["id"], urls, by, quiet=True)
+            n += 1
+    if n:
+        S.log.info(f"crm: attached {n} report(s)")
+
+
+async def report_loop():
+    await asyncio.sleep(20)
+    while True:
+        try:
+            await sync_reports()
+        except Exception as e:
+            S.log.warning(f"crm report sync: {e!r}")
+        await asyncio.sleep(900)
 
 
 async def on_report_done(iid, urls, uid=None, quiet=False):
