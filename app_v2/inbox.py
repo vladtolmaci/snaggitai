@@ -46,11 +46,31 @@ async def _projects():
                                  where status='active' order by updated_at desc limit 300""")
 
 
-async def _ask(raw: bytes, mime: str, caption: str, projects) -> dict:
+def _first_pages(raw: bytes, n: int = 3) -> bytes:
+    """Long PDFs (reports run 50+ pages): the first pages say what it is and whose; keeps a read under a cent."""
+    try:
+        from pypdf import PdfReader, PdfWriter
+        import io
+        r = PdfReader(io.BytesIO(raw))
+        if len(r.pages) <= n:
+            return raw
+        w = PdfWriter()
+        for pg in r.pages[:n]:
+            w.add_page(pg)
+        out = io.BytesIO(); w.write(out)
+        return out.getvalue()
+    except Exception:
+        return raw
+
+
+async def _ask(raw: bytes, mime: str, caption: str, projects, fname: str = "") -> dict:
     lst = "\n".join(f"{i}. {p['client_name'] or '?'} | {p['building'] or ''} | unit {p['unit'] or ''} | {p['package'] or ''}"
                     for i, p in enumerate(projects, 1))
     kinds = "\n".join(f"- {k}: {HINT[k]}" for k in KINDS)
-    prompt = f"""You file documents for Snaggit, a property snagging company in Dubai. A manager sent the attached file.
+    if mime == "application/pdf":
+        raw = _first_pages(raw)
+    prompt = f"""File name: {fname}
+You file documents for Snaggit, a property snagging company in Dubai. A manager sent the attached file.
 {('Manager note: ' + caption) if caption else ''}
 
 Active projects (number. client | building | unit | package):
@@ -60,9 +80,12 @@ Document kinds:
 {kinds}
 - other: anything else
 
-Find the client name, building and unit in the document and match one project. Answer with JSON only:
-{{"kind": "<kind>", "project": <number or null>, "sure": true|false, "client": "<name in the document>", "what": "<5-10 words: what it is, amount if any>"}}
-"sure" is true only if the client name or the unit clearly matches exactly one project."""
+Look everywhere for the building and unit: file names (e.g. Report_Azura_1503_19-12-2026.pdf = building Azura, unit 1503),
+chat titles in screenshots, headers, addresses. A screenshot of a chat (WhatsApp, Telegram, e-mail) where a Snaggit report
+PDF is sent is "sent_primary" (use it also for re-inspection reports; the system decides which). Names of people chatting are
+usually not the client. Answer with JSON only:
+{{"kind": "<kind>", "project": <number or null>, "sure": true|false, "client": "<client name if seen>", "building": "<building if seen>", "unit": "<unit number if seen>", "what": "<5-10 words: what it is, amount if any>"}}
+"sure" is true if the unit + building, or the client name, clearly match exactly one project."""
     block = ({"type": "document", "source": {"type": "base64", "media_type": "application/pdf", "data": base64.b64encode(raw).decode()}}
              if mime == "application/pdf" else
              {"type": "image", "source": {"type": "base64", "media_type": mime, "data": base64.b64encode(raw).decode()}})
@@ -82,7 +105,34 @@ Find the client name, building and unit in the document and match one project. A
     pi, po = PRICE.get(j.get("model", MODEL), PRICE["claude-haiku-5-5"])
     out["_cost"] = (u.get("input_tokens", 0) * pi + u.get("output_tokens", 0) * po) / 1e6
     out["_model"] = j.get("model", MODEL)
+    S.log.info(f"inbox AI: kind={out.get('kind')} project={out.get('project')} sure={out.get('sure')} "
+               f"bld={out.get('building')!r} unit={out.get('unit')!r} cost=${out['_cost']:.4f}")
     return out
+
+
+def _norm(s):
+    return re.sub(r"[^a-z0-9]", "", (s or "").lower())
+
+
+def _by_unit(res, projects):
+    """Projects whose unit matches what the document shows (and the building, if it shows one)."""
+    u, b = _norm(res.get("unit")), _norm(res.get("building"))
+    if not u:
+        return []
+    hit = [p for p in projects if _norm(p["unit"]) == u]
+    if b and len(hit) > 1:
+        hit = [p for p in hit if b[:4] in _norm(p["building"]) or _norm(p["building"])[:4] in b] or hit
+    return hit
+
+
+async def _which(oid, kind):
+    """Primary or re-inspection: the first of the pair still empty in the project."""
+    pair = {"report": ("report_primary", "report_desnag"), "sent": ("sent_primary", "sent_desnag"), "dev": ("dev_primary", "dev_desnag")}
+    for pre, (a, b) in pair.items():
+        if kind in (a, b):
+            has = await S.pool.fetchval("select path from app.crm_docs where object_id=$1 and kind=$2", oid, a)
+            return b if has else a
+    return kind
 
 
 async def _attach(oid, kind, path, fname, uid):
@@ -110,6 +160,7 @@ async def on_file(update, ctx):
     if not msg or not update.effective_user:
         return
     private = update.effective_chat.type == "private"
+    S.log.info(f"inbox: file from {update.effective_user.id} in {update.effective_chat.type} {update.effective_chat.id}")
     if not private and not await S.pool.fetchval("select 1 from app.crm_inbox_chats where chat_id=$1", update.effective_chat.id):
         return  # only groups the owner turned on with /inbox
     who = await _sender(update.effective_user.id)
@@ -140,11 +191,18 @@ async def on_file(update, ctx):
             raise RuntimeError(f"storage HTTP {r.status_code}")
         projects = await _projects()
         res = {}
+        if mime == "image/jpg":
+            mime = "image/jpeg"
         if mime == "application/pdf" or mime in ("image/jpeg", "image/png", "image/webp", "image/gif"):
-            res = await _ask(raw, mime, msg.caption or "", projects)
+            res = await _ask(raw, mime, msg.caption or "", projects, fname)
         kind = res.get("kind") if res.get("kind") in KINDS else None
         n = res.get("project")
         p = projects[n - 1] if isinstance(n, int) and 1 <= n <= len(projects) else None
+        byu = _by_unit(res, projects)
+        if len(byu) == 1 and (not p or p["id"] == byu[0]["id"]):  # the unit number settles it
+            p, res["sure"] = byu[0], True
+        if p and kind:
+            kind = await _which(p["id"], kind)
         cost = f"\n<i>{res['_model']} · ${res['_cost']:.4f}</i>" if res.get("_model") else ""
         what = html.escape(res.get("what") or fname)
         if p and kind and res.get("sure"):
@@ -157,6 +215,7 @@ async def on_file(update, ctx):
         cands = []
         if p:
             cands.append(p)
+        cands += [q for q in byu if q not in cands]
         name = (res.get("client") or "").lower().split()
         for q in projects:
             if len(cands) >= 4:
@@ -188,12 +247,15 @@ async def on_button(update, ctx):
     await q.answer()
     if parts[2] == "p":
         item["oid"] = item["cands"][int(parts[3])]
+        if item["kind"]:
+            item["kind"] = await _which(item["oid"], item["kind"])
         if not item["kind"]:  # ask what it is
-            rows = [[InlineKeyboardButton(crm.DOCS[k], callback_data=f"ibx:{parts[1]}:k:{i}")] for i, k in enumerate(KINDS[:10])]
+            btn = [InlineKeyboardButton(crm.DOCS[k][:30], callback_data=f"ibx:{parts[1]}:k:{i}") for i, k in enumerate(KINDS)]
+            rows = [btn[i:i + 2] for i in range(0, len(btn), 2)]
             await q.edit_message_text(f"{item['what']}\nWhat is it?", parse_mode="HTML", reply_markup=InlineKeyboardMarkup(rows))
             return
     elif parts[2] == "k":
-        item["kind"] = KINDS[int(parts[3])]
+        item["kind"] = await _which(item["oid"], KINDS[int(parts[3])])
     if item.get("oid") and item.get("kind"):
         k = await _attach(item["oid"], item["kind"], item["path"], item["fname"], item["uid"])
         p = await S.pool.fetchrow("select client_name, building, unit from app.crm_objects where id=$1", item["oid"])
