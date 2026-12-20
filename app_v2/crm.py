@@ -1281,6 +1281,19 @@ async def finance_plan(req: Request):
 
 
 # ─────────────────────────────── team analytics (owner) ───────────────────────────────
+@router.post("/api/crm/activity")
+async def crm_activity(req: Request):
+    """Called on clicks and typing: each action opens a 10 s window; overlapping windows merge; idle time is not counted."""
+    u = await who(req)
+    if u["crm"] == "partner":
+        return {"ok": True}
+    await S.pool.execute("""insert into app.crm_activity (inspector_id, day, ms, last_at) values ($1, (now() at time zone 'Asia/Dubai')::date, 0, now())
+                            on conflict (inspector_id, day) do update
+                            set ms = app.crm_activity.ms + least(extract(epoch from now() - app.crm_activity.last_at) * 1000, 10000)::bigint,
+                                last_at = now()""", u["id"])
+    return {"ok": True}
+
+
 def _med(xs):
     xs = sorted(x for x in xs if x is not None)
     if not xs:
@@ -1361,6 +1374,9 @@ async def team(req: Request, month: str = ""):
     docs_speed = await S.pool.fetch("""select o.owner_id, extract(epoch from e.created_at - o.created_at)/86400 d from app.crm_events e
                                        join app.crm_objects o on o.id=e.object_id
                                        where e.kind='stage' and e.body like 'Agreement & docs →%' and e.created_at >= $1 and e.created_at < $2""", a, z)
+    act = {r["inspector_id"]: r for r in await S.pool.fetch("""select inspector_id, sum(ms) ms, count(*) filter (where ms > 60000) days
+                                                               from app.crm_activity where day >= $1::date and day < $2::date group by 1""",
+                                                            a.date(), z.date())}
     adm_out = []
     for pid, p in people.items():
         boss = p["role"] == "manager" or (p["telegram_id"] and int(p["telegram_id"]) in OWNERS)
@@ -1381,7 +1397,8 @@ async def team(req: Request, month: str = ""):
                "docs": sum(1 for r in mine if r["kind"] == "doc" and "uploaded" in (r["body"] or "")),
                "notes": sum(1 for r in mine if r["kind"] in ("comment", "followup")),
                "activeDays": len({r["created_at"].astimezone(DUBAI).date() for r in mine}),
-               "sentH": _med(sh), "sent24": _share(sh, lambda x: x <= 24), "sentN": len(sh), "docsDays": _med(ds), "docsN": len(ds)}
+               "sentH": _med(sh), "sent24": _share(sh, lambda x: x <= 24), "sentN": len(sh), "docsDays": _med(ds), "docsN": len(ds),
+               "crmMin": round(float(act[pid]["ms"]) / 60000) if pid in act else 0, "crmDays": act[pid]["days"] if pid in act else 0}
         if any(v for k, v in row.items() if k not in ("id", "name", "owner")):
             adm_out.append(row)
     adm_out.sort(key=lambda x: (x["owner"], -x["tasksDone"]))

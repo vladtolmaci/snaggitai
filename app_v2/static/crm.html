@@ -717,6 +717,7 @@ async function team() {
   const adm = d.admins.map((x) => `<section class="card"><div class="row"><div class="av2">${esc(x.name.slice(0, 1))}</div><div><h2>${esc(x.name)}${x.owner ? ' <span class="chip gray">owner</span>' : ''}</h2>
       <div class="sub">active in the CRM ${x.activeDays} day${x.activeDays === 1 ? '' : 's'} · ${x.notes} note${x.notes === 1 ? '' : 's'} · ${x.docs} document${x.docs === 1 ? '' : 's'} uploaded</div></div></div>
     <div class="tls">
+      ${tile('Time in the CRM', x.crmMin >= 60 ? N(x.crmMin / 60, 1) + ' h' : N(x.crmMin) + ' min', x.crmDays ? `≈ ${N(x.crmMin / x.crmDays)} min per working day · ${x.crmDays} day${x.crmDays === 1 ? '' : 's'}` : 'counted from 20 Dec')}
       ${tile('New deals', N(x.deals), 'created in the CRM')}
       ${tile('Tasks done', N(x.tasksDone), x.onTime != null ? `${P(x.onTime)} on time` : '', tPct(x.onTime))}
       ${tile('Developer follow-ups', N(x.followups), x.followupsOnTime != null ? `${P(x.followupsOnTime)} on time` : 'none done', tPct(x.followupsOnTime))}
@@ -907,6 +908,10 @@ async function boot() {
   document.body.classList.toggle('ro', ME.role === 'partner');
   route();
 }
+// time in the CRM, like in the inspection app: actions while the page is open, at most one ping every 3 s
+let _tick = 0;
+const crmTick = () => { if (!ME || ME.role === 'partner' || document.hidden) return; const n = Date.now(); if (n - _tick < 3000) return; _tick = n; api('/api/crm/activity', {method: 'POST', json: {}}).catch(() => {}); };
+['click', 'keydown', 'input', 'scroll', 'touchstart'].forEach((ev) => document.addEventListener(ev, crmTick, {passive: true, capture: true}));
 boot();
 </script>
 </body>
