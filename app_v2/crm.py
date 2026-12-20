@@ -2069,11 +2069,67 @@ async def sync_reports():
         S.log.info(f"crm: attached {n} report(s), filled {len(fill)} visit date(s)")
 
 
+def _ptype_of(meta) -> str:
+    """Snaggit AI's property type + rooms → the CRM type list."""
+    p, r = str(meta.get("ptype") or "").lower(), str(meta.get("rooms") or "").lower()
+    if "villa" in p:
+        return "Villa"
+    if "town" in p:
+        return "Townhouse"
+    if "studio" in p or "studio" in r:
+        return "Studio"
+    m = re.search(r"(\d+)", r)
+    if not m:
+        return ""
+    n, maid = int(m.group(1)), "maid" in r
+    return {1: "1BR", 2: "2BR + maids" if maid else "2BR", 3: "3BR"}.get(n, "4BR+" if n >= 4 else "")
+
+
+async def fill_from_inspections():
+    """Blanks of active projects (e-mail, area, type, developer) filled from the details typed in their inspections."""
+    ins = await S.pool.fetch("""select i.id, i.code, i.kind, i.source, i.legacy_id, i.meta from app.inspections i
+                                where i.status in ('complete','active') order by coalesce(i.done_at, i.updated_at) desc limit 1500""")
+    n = 0
+    for i in ins:
+        meta = i["meta"] if isinstance(i["meta"], dict) else json.loads(i["meta"] or "{}")
+        async with S.pool.acquire() as c:
+            oid = await find_object(c, i)
+            if not oid:
+                continue
+            o = await c.fetchrow("select client_email, area, ptype, developer from app.crm_objects where id=$1", oid)
+            sets, args, what = [], [], []
+            em = str(meta.get("email") or "").strip()
+            if not o["client_email"] and re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", em):
+                args.append(em.lower()); sets.append(f"client_email=${len(args)}"); what.append("e-mail")
+            if o["area"] is None:
+                am = re.search(r"([\d][\d,. ]*)", str(meta.get("area") or ""))
+                try:
+                    av = float(am.group(1).replace(",", "").replace(" ", "")) if am else 0
+                except ValueError:
+                    av = 0
+                if av > 0:
+                    unit = "m2" if re.search(r"m2|m²|sqm|sq\.? ?m\b", str(meta.get("area")).lower()) else "sqft"
+                    args.append(av); sets.append(f"area=${len(args)}")
+                    args.append(unit); sets.append(f"area_unit=${len(args)}"); what.append("area")
+            if not o["ptype"] and _ptype_of(meta):
+                args.append(_ptype_of(meta)); sets.append(f"ptype=${len(args)}"); what.append("type")
+            if not o["developer"] and str(meta.get("developer") or "").strip():
+                args.append(clean(meta["developer"], 120)); sets.append(f"developer=${len(args)}"); what.append("developer")
+            if sets:
+                args.append(oid)
+                await c.execute(f"update app.crm_objects set {', '.join(sets)}, updated_at=now() where id=${len(args)}", *args)
+                await log_event(c, oid, "system", f"Filled from Snaggit AI inspection {i['code']}: {', '.join(what)}", None)
+                n += 1
+    if n:
+        S.log.info(f"crm: filled details of {n} project(s) from inspections")
+
+
 async def report_loop():
     await asyncio.sleep(20)
     while True:
         try:
             await sync_reports()
+            await fill_from_inspections()
         except Exception as e:
             S.log.warning(f"crm report sync: {e!r}")
         await asyncio.sleep(900)
