@@ -54,8 +54,8 @@ GATES = {  # to leave stage N you need these done (and "date" = inspection date 
     "handover": {1: ["passport", "eid", "oqood", "contact", "contract"], 2: ["date"],
                  3: ["report_primary", "dev_primary"],
                  5: ["report_desnag", "dev_desnag"], 6: ["dewa", "chiller", "service_charge", "poa", "handover"]},
-    "inspection": {1: ["contact", "date"], 2: ["report_primary", "dev_primary"]},
-    "care": {1: ["contact", "date"], 2: ["report_primary", "dev_primary"],
+    "inspection": {1: ["contact", "contract", "date"], 2: ["report_primary", "dev_primary"]},
+    "care": {1: ["contact", "contract", "date"], 2: ["report_primary", "dev_primary"],
              4: ["report_desnag", "dev_desnag"]},
 }
 OPTIONAL = ["eid", "chiller", "poa", "dev_primary", "dev_desnag"]  # can be marked "not needed for this project"

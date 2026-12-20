@@ -21,8 +21,6 @@ HINT = {"invoice": "an invoice, payment receipt or bank transfer confirmation fo
         "service_charge": "the developer's service charge invoice or receipt", "handover": "handover appointment from the developer",
         "poa": "power of attorney", "report_primary": "Snaggit primary inspection report",
         "report_desnag": "Snaggit re-inspection (de-snagging) report",
-        "sent_primary": "screenshot of the primary report being sent to the client",
-        "sent_desnag": "screenshot of the re-inspection report being sent to the client",
         "dev_primary": "screenshot of snags logged in the developer's system", "dev_desnag": "screenshot of re-inspection logged in the developer's system"}
 _ai = None  # own client: the shared one carries the storage key
 _pending = {}  # inbox id -> {"path", "fname", "uid", "kind", "cands"}
@@ -142,7 +140,7 @@ def _by_unit(res, projects):
 
 async def _which(oid, kind):
     """Primary or re-inspection: the first of the pair still empty in the project."""
-    pair = {"report": ("report_primary", "report_desnag"), "sent": ("sent_primary", "sent_desnag"), "dev": ("dev_primary", "dev_desnag")}
+    pair = {"report": ("report_primary", "report_desnag"), "dev": ("dev_primary", "dev_desnag")}
     for pre, (a, b) in pair.items():
         if kind in (a, b):
             has = await S.pool.fetchval("select path from app.crm_docs where object_id=$1 and kind=$2", oid, a)
