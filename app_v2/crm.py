@@ -23,7 +23,8 @@ DUBAI = timezone(timedelta(hours=4))
 FOLLOWUP_DAYS = 10
 
 STAGES = {
-    "handover": ["Agreement & docs", "Book inspection", "Primary inspection", "Defect rectification",
+    # one vocabulary for all packages: Booking → Inspection → … → Closed (Care+ adds documents before and handover prep after)
+    "handover": ["Documents & contract", "Booking", "Inspection", "Defect rectification",
                  "Re-inspection", "Handover prep", "Closed"],
     "inspection": ["Booking", "Inspection", "Report sent", "Closed"],
     "care": ["Booking", "Inspection", "Defect rectification", "Re-inspection", "Closed"],
@@ -1397,7 +1398,7 @@ async def team(req: Request, month: str = ""):
     new = await S.pool.fetch("select created_by, count(*) n from app.crm_objects where created_at >= $1 and created_at < $2 group by 1", a, z)
     docs_speed = await S.pool.fetch("""select o.owner_id, extract(epoch from e.created_at - o.created_at)/86400 d from app.crm_events e
                                        join app.crm_objects o on o.id=e.object_id
-                                       where e.kind='stage' and e.body like 'Agreement & docs →%' and e.created_at >= $1 and e.created_at < $2""", a, z)
+                                       where e.kind='stage' and (e.body like 'Agreement & docs →%' or e.body like 'Documents & contract →%') and e.created_at >= $1 and e.created_at < $2""", a, z)
     act = {r["inspector_id"]: r for r in await S.pool.fetch("""select inspector_id, sum(ms) ms, count(*) filter (where ms > 60000) days
                                                                from app.crm_activity where day >= $1::date and day < $2::date group by 1""",
                                                             a.date(), z.date())}

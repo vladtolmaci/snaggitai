@@ -91,6 +91,7 @@ input.pl:hover,.er input:hover{border-color:var(--line)}input.pl:focus,.er input
 .tl span{font-size:12px;color:var(--mu)}.tl b{font-size:24px;font-weight:600}.tl em{font-style:normal;font-size:12px;color:var(--mu)}
 .tl.good{border-left-color:var(--g)}.tl.good b{color:var(--gd)}.tl.warn{border-left-color:#F59E00}.tl.warn b{color:var(--amb)}.tl.bad{border-left-color:var(--red)}.tl.bad b{color:var(--red)}
 .av2{width:40px;height:40px;border-radius:50%;background:var(--gl);color:var(--gd);display:grid;place-items:center;font-weight:600;margin-right:12px;flex:none}
+.chip.pk-handover{background:var(--gl);color:var(--gd)}.chip.pk-care{background:#EEF0FF;color:#3B3F9A}.chip.pk-inspection{background:#F1F3F2;color:#56635C}
 .chip.wvd{background:#FFF3D6;color:#8A5A00}
 .ro main button:not(.keep),.ro main label.btn,.ro main input[type=checkbox],.ro main label:has(input[type=checkbox]){display:none!important}
 .ro main input,.ro main select,.ro main textarea,.ro .top input{display:none!important}
@@ -252,9 +253,9 @@ async function objects() {
   const list = [...act.objects, ...cls.objects.slice(0, 60)].filter((o) => (pipe === 'all' || o.kind === pipe) && match(o));
   const PKG = {handover: 'Care+', care: 'Care', inspection: 'Economy'};
   // "All": every package on one board, stages grouped into common phases
-  const PH = [['Booking & documents', {handover: [1, 2], care: [1], inspection: [1]}], ['Inspection', {handover: [3], care: [2], inspection: [2]}],
+  const PH = [['Documents & contract', {handover: [1]}], ['Booking', {handover: [2], care: [1], inspection: [1]}], ['Inspection', {handover: [3], care: [2], inspection: [2]}],
     ['Defect rectification', {handover: [4], care: [3]}], ['Re-inspection', {handover: [5], care: [4]}],
-    ['Handover prep · report', {handover: [6], inspection: [3]}], ['Closed', {handover: [7], care: [5], inspection: [4]}]];
+    ['Handover prep · report sent', {handover: [6], inspection: [3]}], ['Closed', {handover: [7], care: [5], inspection: [4]}]];
   const colOf = (o) => pipe === 'all' ? PH.findIndex(([, m]) => (m[o.kind] || []).includes(o.stage)) + 1 : o.stage;
   if (mode === 'board') {
     const st = pipe === 'all' ? PH.map(([n]) => n) : CFG.stages[pipe];
@@ -264,7 +265,7 @@ async function objects() {
       <div class="t">${esc(o.building)} · ${esc(o.unit)}</div><div class="mu">${esc(o.client.name)}</div>
       <div class="m"><span class="chip done">✓ Completed</span></div></div>`;
     const card = (o) => o.status === 'closed' ? doneCard(o) : `<div class="ocard" draggable="${drag}" data-id="${o.id}" data-stage="${o.stage}">
-      ${pipe === 'all' ? `<div class="m" style="margin:0 0 4px"><span class="chip ${o.kind === 'handover' ? '' : 'gray'}">${PKG[o.kind]}</span><span class="sub">${esc(o.stageName)}</span></div>` : ''}
+      ${pipe === 'all' ? `<div class="m" style="margin:0 0 4px"><span class="chip pk-${o.kind}">${PKG[o.kind]}</span></div>` : ''}
       <div class="t">${esc(o.building)} · ${esc(o.unit)}</div><div class="mu">${esc(o.client.name)}</div>
       <div class="mu">${o.ptype ? esc(o.ptype) + ' · ' : ''}${areaTxt(o)}${price ? ` · <b style="color:var(--tx);font-weight:500">${fmt(o.price)} AED</b>` : ''}</div>
       <div class="m">${o.missing.length && o.status !== 'closed' ? `<span class="chip red">${o.missing.length} missing</span>` : ''}
@@ -308,7 +309,7 @@ async function objects() {
   ${list.length ? list.map((o) => `<tr class="click" onclick="go('object','${o.id}')">
     <td><b style="font-weight:500">${esc(o.building)} · ${esc(o.unit)}</b><div class="sub">${o.ptype ? esc(o.ptype) + ' · ' : ''}${areaTxt(o)}</div></td>
     <td>${esc(o.client.name)}<div class="sub">${esc(o.channel)}${o.partner ? ' · ' + esc(o.partner) : ''}</div></td>
-    <td>${pipe === 'all' ? `<span class="chip ${o.kind === 'handover' ? '' : 'gray'}">${PKG[o.kind]}</span> ` : ''}${o.stage}/${o.stages} · ${esc(o.stageName)}</td>
+    <td>${pipe === 'all' ? `<span class="chip pk-${o.kind}">${PKG[o.kind]}</span> ` : ''}${o.stage}/${o.stages} · ${esc(o.stageName)}</td>
     <td>${o.missing.length ? `<span class="chip red">${o.missing.length} missing</span>` : '<span class="chip">Complete</span>'}</td>
     <td class="${o.nextFollowup && o.nextFollowup < todayISO() ? 'amb' : ''}">${dfmt(o.nextFollowup)}</td><td>${esc(o.owner || '—')}</td>
     ${price ? `<td class="num">${esc(o.package)} · ${fmt(o.price)}<div class="sub">${o.paid ? 'paid' : 'not paid'}</div></td>` : ''}</tr>`).join('') : `<tr><td colspan="7" class="empty">No projects yet.</td></tr>`}
