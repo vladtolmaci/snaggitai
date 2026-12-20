@@ -41,22 +41,22 @@ DOCS = {  # kind -> label
 }
 GROUPS = {  # what the object card shows, in order
     "handover": [("Documents", ["passport", "eid", "oqood", "contact", "contract"]),
-                 ("Reports", ["report_primary", "sent_primary", "dev_primary", "report_desnag", "sent_desnag", "dev_desnag"]),
+                 ("Reports", ["report_primary", "dev_primary", "report_desnag", "dev_desnag"]),
                  ("Handover prep", ["dewa", "chiller", "service_charge", "poa", "handover"]),
                  ("Invoices & payments", ["invoice", "invoice_2"])],
-    "inspection": [("Documents", ["contact", "contract"]), ("Reports", ["report_primary", "sent_primary", "dev_primary"]),
+    "inspection": [("Documents", ["contact", "contract"]), ("Reports", ["report_primary", "dev_primary"]),
                    ("Invoices & payments", ["invoice", "invoice_2"])],
     "care": [("Documents", ["contact", "contract"]),
-             ("Reports", ["report_primary", "sent_primary", "dev_primary", "report_desnag", "sent_desnag", "dev_desnag"]),
+             ("Reports", ["report_primary", "dev_primary", "report_desnag", "dev_desnag"]),
              ("Invoices & payments", ["invoice", "invoice_2"])],
 }
 GATES = {  # to leave stage N you need these done (and "date" = inspection date set)
     "handover": {1: ["passport", "eid", "oqood", "contact", "contract"], 2: ["date"],
-                 3: ["report_primary", "sent_primary", "dev_primary"],
-                 5: ["report_desnag", "sent_desnag", "dev_desnag"], 6: ["dewa", "chiller", "service_charge", "poa", "handover"]},
-    "inspection": {1: ["contact", "date"], 2: ["report_primary", "sent_primary", "dev_primary"]},
-    "care": {1: ["contact", "date"], 2: ["report_primary", "sent_primary", "dev_primary"],
-             4: ["report_desnag", "sent_desnag", "dev_desnag"]},
+                 3: ["report_primary", "dev_primary"],
+                 5: ["report_desnag", "dev_desnag"], 6: ["dewa", "chiller", "service_charge", "poa", "handover"]},
+    "inspection": {1: ["contact", "date"], 2: ["report_primary", "dev_primary"]},
+    "care": {1: ["contact", "date"], 2: ["report_primary", "dev_primary"],
+             4: ["report_desnag", "dev_desnag"]},
 }
 OPTIONAL = ["eid", "chiller", "poa", "dev_primary", "dev_desnag"]  # can be marked "not needed for this project"
 NA_LABEL = {"eid": "Not a resident", "dev_primary": "Not required", "dev_desnag": "Not required"}  # wording of the "not needed" switch

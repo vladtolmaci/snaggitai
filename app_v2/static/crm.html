@@ -725,7 +725,6 @@ async function team() {
       <div class="sub">${x.inspections} inspection${x.inspections === 1 ? '' : 's'} · ${x.snag} snagging · ${x.desnag} re-inspection · ${x.days} day${x.days === 1 ? '' : 's'} on site</div></div></div>
     <div class="tls">
       ${tile('Report ready', H(x.reportH), x.reportN ? `after the last defect · ${P(x.report24)} within 24 h` : 'no reports', tHours(x.reportH))}
-      ${tile('Report sent to client', H(x.sentH), x.sentN ? `after the visit · ${P(x.sent24)} within 24 h` : 'no screenshots in the CRM', tHours(x.sentH))}
       ${tile('Time on site', H(x.siteH), 'first to last defect, median')}
       ${tile('Active in the app', x.activeMin == null ? '—' : N(x.activeMin) + ' min', 'per inspection, median')}
       ${tile('Defects per snagging', N(x.defects, 1), x.critical != null ? `${P(x.critical)} critical` : '')}
@@ -740,7 +739,6 @@ async function team() {
       ${tile('Tasks done', N(x.tasksDone), x.onTime != null ? `${P(x.onTime)} on time` : '', tPct(x.onTime))}
       ${tile('Developer follow-ups', N(x.followups), x.followupsOnTime != null ? `${P(x.followupsOnTime)} on time` : 'none done', tPct(x.followupsOnTime))}
       ${tile('Overdue now', N(x.overdue + x.overdueFu), `${x.overdue} task${x.overdue === 1 ? '' : 's'} · ${x.overdueFu} follow-up${x.overdueFu === 1 ? '' : 's'}`, x.overdue + x.overdueFu ? 'bad' : 'good')}
-      ${tile('Report sent to client', H(x.sentH), x.sentN ? `${P(x.sent24)} within 24 h · ${x.sentN} sent` : 'none sent', tHours(x.sentH))}
       ${tile('Documents collected', x.docsDays == null ? '—' : N(x.docsDays, 1) + ' d', x.docsN ? 'deal created → docs complete, median' : 'no deal passed it', x.docsDays == null ? '' : x.docsDays <= 3 ? 'good' : x.docsDays <= 7 ? 'warn' : 'bad')}
     </div></section>`).join('') || '<div class="card empty">No admin activity in this period.</div>';
   $('#main').innerHTML = `<div class="row"><div><div class="sub">Visible only to you · ${per}</div><h1>Team</h1></div><div class="sp"></div>${monthBar(state.tm, d.current, '2025-09', 't')}</div>

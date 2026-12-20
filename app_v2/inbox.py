@@ -13,7 +13,7 @@ PRICE = {"claude-haiku-5-5": (0.10, 0.50)}  # USD per 1M tokens, input / output 
 MAX_BYTES = 20 * 1024 * 1024  # Telegram bots can download up to 20 MB
 # what a file sent to the inbox can be, and where it goes in the project card
 KINDS = ["invoice", "passport", "eid", "oqood", "contract", "dewa", "chiller", "service_charge", "handover", "poa",
-         "report_primary", "report_desnag", "sent_primary", "sent_desnag", "dev_primary", "dev_desnag"]
+         "report_primary", "report_desnag", "dev_primary", "dev_desnag"]  # report-sent screenshots are no longer kept
 HINT = {"invoice": "an invoice, payment receipt or bank transfer confirmation for the client's Snaggit service",
         "passport": "the client's passport", "eid": "the client's Emirates ID", "oqood": "Oqood, title deed or SPA of the unit",
         "contract": "the signed Snaggit service agreement", "dewa": "DEWA registration or bill",
@@ -82,8 +82,7 @@ Document kinds:
 
 Look everywhere for the building and unit: file names (e.g. Report_Azura_1503_19-12-2026.pdf = building Azura, unit 1503),
 chat titles in screenshots, headers, addresses. A screenshot of a chat (WhatsApp, Telegram, e-mail) where a Snaggit report
-PDF is sent is "sent_primary" (use it also for re-inspection reports; the system decides which). Names of people chatting are
-usually not the client. Call file_document with what you found.
+PDF is sent is "other" (those are not kept). Names of people chatting are usually not the client. Call file_document with what you found.
 "sure" is true if the unit + building, or the client name, clearly match exactly one project."""
     tool = {"name": "file_document", "description": "File the document into a CRM project.",
             "input_schema": {"type": "object", "properties": {
@@ -211,6 +210,10 @@ async def on_file(update, ctx):
             mime = "image/jpeg"
         if mime == "application/pdf" or mime in ("image/jpeg", "image/png", "image/webp", "image/gif"):
             res = await _ask(raw, mime, msg.caption or "", projects, fname)
+        if res.get("kind") == "other":  # e.g. a screenshot of a report being sent: not kept any more
+            await note.edit_text(f"ℹ️ {html.escape(res.get('what') or fname)}\nNot a project document, so I didn't save it."
+                                 + (f"\n<i>{res['_model']} · ${res['_cost']:.4f}</i>" if res.get("_model") else ""), parse_mode="HTML")
+            return
         kind = res.get("kind") if res.get("kind") in KINDS else None
         n = res.get("project")
         p = projects[n - 1] if isinstance(n, int) and 1 <= n <= len(projects) else None
