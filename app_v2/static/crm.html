@@ -92,6 +92,8 @@ input.pl:hover,.er input:hover{border-color:var(--line)}input.pl:focus,.er input
 .tl.good{border-left-color:var(--g)}.tl.good b{color:var(--gd)}.tl.warn{border-left-color:#F59E00}.tl.warn b{color:var(--amb)}.tl.bad{border-left-color:var(--red)}.tl.bad b{color:var(--red)}
 .av2{width:40px;height:40px;border-radius:50%;background:var(--gl);color:var(--gd);display:grid;place-items:center;font-weight:600;margin-right:12px;flex:none}
 .chip.pk-handover{background:var(--gl);color:var(--gd)}.chip.pk-care{background:#EEF0FF;color:#3B3F9A}.chip.pk-inspection{background:#F1F3F2;color:#56635C}
+.ocard.is-paid{border-left:4px solid var(--g)}.ocard.not-paid{border-left:4px solid #F59E00}
+.chip.pay-y{background:var(--gl);color:var(--gd);font-weight:600}.chip.pay-n{background:var(--ambbg);color:var(--amb);font-weight:600}
 .chip.wvd{background:#FFF3D6;color:#8A5A00}
 .ro main button:not(.keep),.ro main label.btn,.ro main input[type=checkbox],.ro main label:has(input[type=checkbox]){display:none!important}
 .ro main input,.ro main select,.ro main textarea,.ro .top input{display:none!important}
@@ -256,6 +258,7 @@ async function objects() {
   const PH = [['Documents & contract', {handover: [1]}], ['Booking', {handover: [2], care: [1], inspection: [1]}], ['Inspection', {handover: [3], care: [2], inspection: [2]}],
     ['Defect rectification', {handover: [4], care: [3]}], ['Re-inspection', {handover: [5], care: [4]}],
     ['Handover prep · report sent', {handover: [6], inspection: [3]}], ['Closed', {handover: [7], care: [5], inspection: [4]}]];
+const payTag = (o) => o.paid === undefined ? '' : o.paid ? `<span class="chip pay-y" title="Payment received${o.paidAt ? ' ' + dfmt(o.paidAt) : ''}">✓ Paid</span>` : '<span class="chip pay-n">Not paid</span>';
   const colOf = (o) => pipe === 'all' ? PH.findIndex(([, m]) => (m[o.kind] || []).includes(o.stage)) + 1 : o.stage;
   if (mode === 'board') {
     const st = pipe === 'all' ? PH.map(([n]) => n) : CFG.stages[pipe];
@@ -264,11 +267,11 @@ async function objects() {
     const doneCard = (o) => `<div class="ocard done" draggable="${drag}" data-id="${o.id}" data-stage="${o.stage}">
       <div class="t">${esc(o.building)} · ${esc(o.unit)}</div><div class="mu">${esc(o.client.name)}</div>
       <div class="m"><span class="chip done">✓ Completed</span></div></div>`;
-    const card = (o) => o.status === 'closed' ? doneCard(o) : `<div class="ocard" draggable="${drag}" data-id="${o.id}" data-stage="${o.stage}">
+    const card = (o) => o.status === 'closed' ? doneCard(o) : `<div class="ocard ${o.paid === undefined ? '' : o.paid ? 'is-paid' : 'not-paid'}" draggable="${drag}" data-id="${o.id}" data-stage="${o.stage}">
       ${pipe === 'all' ? `<div class="m" style="margin:0 0 4px"><span class="chip pk-${o.kind}">${PKG[o.kind]}</span></div>` : ''}
       <div class="t">${esc(o.building)} · ${esc(o.unit)}</div><div class="mu">${esc(o.client.name)}</div>
       <div class="mu">${o.ptype ? esc(o.ptype) + ' · ' : ''}${areaTxt(o)}${price ? ` · <b style="color:var(--tx);font-weight:500">${fmt(o.price)} AED</b>` : ''}</div>
-      <div class="m">${o.missing.length && o.status !== 'closed' ? `<span class="chip red">${o.missing.length} missing</span>` : ''}
+      <div class="m">${payTag(o)}${o.missing.length && o.status !== 'closed' ? `<span class="chip red">${o.missing.length} missing</span>` : ''}
         ${o.nextFollowup && o.status === 'active' && o.stage === ({handover: 4, care: 3})[o.kind] ? `<span class="chip ${o.nextFollowup < todayISO() ? 'amb' : 'gray'}">Follow-up ${dfmt(o.nextFollowup)}</span>` : ''}
         ${o.inspectionDate && o.stage <= 3 ? `<span class="chip gray">Insp. ${dfmt(o.inspectionDate)}</span>` : ''}
         ${o.idleDays >= 14 && o.status === 'active' ? `<span class="chip amb">${o.idleDays}d idle</span>` : ''}
@@ -283,7 +286,8 @@ async function objects() {
           <button class="btn sm gh" onclick="state.showClosed=${!open};route()">${open ? 'Hide' : 'Show'}</button>
           ${open ? `<div class="cards">${cs.map(card).join('') || '<div class="sub" style="padding:8px 4px">—</div>'}</div>` : `<div class="sub" style="padding:4px">${cs.length} finished project${cs.length === 1 ? '' : 's'}${drag ? ' — drop a card here to close it' : ''}</div>`}</div>`;
       }
-      return `<div class="colm" data-col="${i + 1}"><div class="colh"><b>${esc(n)}</b><span>${cs.length}${price && sum ? ' · ' + fmt(sum) : ''}</span></div>
+      const np = cs.filter((o) => o.paid === false).length;
+      return `<div class="colm" data-col="${i + 1}"><div class="colh"><b>${esc(n)}</b><span>${cs.length}${price && sum ? ' · ' + fmt(sum) : ''}${np ? ` · <span class="amb" title="Not paid yet">${np} unpaid</span>` : ''}</span></div>
         <div class="cards">${cs.map(card).join('') || '<div class="sub" style="padding:8px 4px">—</div>'}</div></div>`;
     }).join('')}</div>`;
     document.querySelectorAll('.ocard').forEach((c) => {
@@ -310,7 +314,7 @@ async function objects() {
     <td><b style="font-weight:500">${esc(o.building)} · ${esc(o.unit)}</b><div class="sub">${o.ptype ? esc(o.ptype) + ' · ' : ''}${areaTxt(o)}</div></td>
     <td>${esc(o.client.name)}<div class="sub">${esc(o.channel)}${o.partner ? ' · ' + esc(o.partner) : ''}</div></td>
     <td>${pipe === 'all' ? `<span class="chip pk-${o.kind}">${PKG[o.kind]}</span> ` : ''}${o.stage}/${o.stages} · ${esc(o.stageName)}</td>
-    <td>${o.missing.length ? `<span class="chip red">${o.missing.length} missing</span>` : '<span class="chip">Complete</span>'}</td>
+    <td>${payTag(o)} ${o.missing.length ? `<span class="chip red">${o.missing.length} missing</span>` : '<span class="chip">Complete</span>'}</td>
     <td class="${o.nextFollowup && o.nextFollowup < todayISO() ? 'amb' : ''}">${dfmt(o.nextFollowup)}</td><td>${esc(o.owner || '—')}</td>
     ${price ? `<td class="num">${esc(o.package)} · ${fmt(o.price)}<div class="sub">${o.paid ? 'paid' : 'not paid'}</div></td>` : ''}</tr>`).join('') : `<tr><td colspan="7" class="empty">No projects yet.</td></tr>`}
   </tbody></table></div>`;
