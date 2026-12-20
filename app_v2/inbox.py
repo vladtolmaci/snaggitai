@@ -334,7 +334,7 @@ async def _transcribe(raw: bytes, fname: str) -> str:
 async def _context():
     from datetime import datetime
     projects = await _projects()
-    tasks = await S.pool.fetch("""select t.id, t.title, t.due, t.object_id, x.name, o.building, o.unit from app.crm_tasks t
+    tasks = await S.pool.fetch("""select t.id, t.title, t.due, t.object_id, t.kind, x.name, o.building, o.unit from app.crm_tasks t
                                   left join app.inspectors x on x.id=t.assignee_id left join app.crm_objects o on o.id=t.object_id
                                   where t.done_at is null order by t.due limit 150""")
     team = await S.pool.fetch("select id, name, telegram_id from app.inspectors where approved order by name")
@@ -364,7 +364,9 @@ Team (number. name):
 Action types:
 - note: a note in a project's history (text)
 - task: new task (text = short title, due date, assignee number if named, project if mentioned)
-- task_done: an open task is done (task number)
+- task_done: an open task or developer follow-up is done (task number). Put what was learned (e.g. what the developer said) in text.
+  If they say when to do it again or chase again ("перезвонить в понедельник", "follow up next week"), put that date in due.
+  "I spoke to the developer about <project>" = the open "Developer follow-up" task of that project.
 - task_move: move an open task to another date (task number, due)
 - visit: set the inspection or re-inspection (de-snagging) date and time of a project (visit, date, time HH:MM if said)
 - paid: client paid / has not paid (paid true/false)
@@ -416,7 +418,7 @@ def _resolve(acts, projects, tasks, team):
         elif t == "task" and x["text"] and d("due"):
             x["due"] = d("due"); ok.append(x)
         elif t == "task_done" and tk:
-            ok.append(x)
+            x["due"] = d("due"); ok.append(x)
         elif t == "task_move" and tk and d("due"):
             x["due"] = d("due"); ok.append(x)
         elif t == "visit" and p and d("date"):
@@ -442,7 +444,9 @@ def _line(x):
         return (f"📌 Task: {html.escape(x['text'])} · due {x['due']}" + (f" · {_pl(x['p'])}" if x["p"] else "")
                 + (f" · {html.escape(S.shown_name(x['who']['name'], x['who']['telegram_id']))}" if x["who"] else " · you"))
     if t == "task_done":
-        return f"✅ Done: {html.escape(x['task']['title'])}"
+        where = f" · {html.escape((x['task']['building'] or '') + ' ' + (x['task']['unit'] or ''))}" if x["task"]["building"] else ""
+        return (f"✅ Done: {html.escape(x['task']['title'])}{where}" + (f"\n     Result: {html.escape(x['text'])}" if x["text"] else "")
+                + (f"\n     Next: {x['due']}" if x.get("due") else ""))
     if t == "task_move":
         return f"↪️ Move: {html.escape(x['task']['title'])} → {x['due']}"
     if t == "visit":
@@ -465,7 +469,7 @@ async def _apply(x, u):
             b["assigneeId"] = x["who"]["id"].hex
         await crm.do_add_task(b, u)
     elif t == "task_done":
-        await crm.do_patch_task(x["task"]["id"], {"done": True}, u)
+        await crm.do_patch_task(x["task"]["id"], {"done": True, "result": x["text"], "next": x.get("due")}, u)
     elif t == "task_move":
         await crm.do_patch_task(x["task"]["id"], {"due": x["due"]}, u)
     elif t == "visit":

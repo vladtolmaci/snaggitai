@@ -84,6 +84,13 @@ input.pl:hover,.er input:hover{border-color:var(--line)}input.pl:focus,.er input
 .pt td{padding:12px}.pt tr.tot td{font-weight:600;background:#FAFBFA;border-top:1px solid #CFD8D3}.pl-r.dim{opacity:.45}
 .sumrow{display:grid;grid-template-columns:repeat(5,1fr);gap:10px;margin-top:12px}.sumrow>div{background:var(--bg);border-radius:12px;padding:12px 14px;display:flex;flex-direction:column;gap:2px}.sumrow b{font-size:24px;font-weight:600}
 @media(max-width:900px){.sumrow{grid-template-columns:repeat(2,1fr)}}
+.tk{display:flex;gap:12px;align-items:center;padding:10px 0;border-bottom:1px solid var(--line2)}.tk:last-child{border-bottom:0}
+.ck{width:22px;height:22px;border-radius:50%;border:2px solid #B8C4BE;background:#fff;cursor:pointer;flex:none}.ck:hover{border-color:var(--g);background:var(--gl)}
+.tls{display:grid;grid-template-columns:repeat(auto-fill,minmax(170px,1fr));gap:10px;margin-top:14px}
+.tl{background:var(--bg);border-radius:12px;padding:12px 14px;display:flex;flex-direction:column;gap:2px;border-left:4px solid transparent}
+.tl span{font-size:12px;color:var(--mu)}.tl b{font-size:24px;font-weight:600}.tl em{font-style:normal;font-size:12px;color:var(--mu)}
+.tl.good{border-left-color:var(--g)}.tl.good b{color:var(--gd)}.tl.warn{border-left-color:#F59E00}.tl.warn b{color:var(--amb)}.tl.bad{border-left-color:var(--red)}.tl.bad b{color:var(--red)}
+.av2{width:40px;height:40px;border-radius:50%;background:var(--gl);color:var(--gd);display:grid;place-items:center;font-weight:600;margin-right:12px;flex:none}
 .chip.wvd{background:#FFF3D6;color:#8A5A00}
 .ro main button:not(.keep),.ro main label.btn,.ro main input[type=checkbox],.ro main label:has(input[type=checkbox]){display:none!important}
 .ro main input,.ro main select,.ro main textarea,.ro .top input{display:none!important}
@@ -173,7 +180,7 @@ function showLogin(msg) {
 window.onTgAuth = (user) => { LOGIN = JSON.stringify(user); localStorage.setItem('crmLogin', LOGIN); boot(); };
 
 const NAV = [['dashboard', 'Dashboard'], ['objects', 'Projects'], ['calendar', 'Calendar'], ['tasks', 'Tasks']];
-const OWN = [['finance', 'Finance'], ['metrics', 'Metrics'], ['commissions', 'Partners'], ['users', 'Users & roles']];
+const OWN = [['finance', 'Finance'], ['team', 'Team'], ['metrics', 'Metrics'], ['commissions', 'Partners'], ['users', 'Users & roles']];
 const isBoss = () => ME && (ME.role === 'owner' || ME.role === 'admin');
 const PNAV = () => ME.partner && ME.partner.own ? [['partner', 'My commissions'], ['objects', 'My deals'], ['tasks', 'Tasks']] : [['partner', 'My commissions']];
 function drawNav(badge) {
@@ -191,7 +198,7 @@ async function route() {
   if (ME.role === 'partner' && !PNAV().some(([x]) => x === v) && !(v === 'object' && ME.partner.own)) v = 'partner';
   state = {...state, view: v, id};
   drawNav(state.badge);
-  const fn = {dashboard, objects, object: objectView, calendar, tasks, metrics, finance, users, new: newObject, commissions, partner: partnerView}[v] || dashboard;
+  const fn = {dashboard, objects, object: objectView, calendar, tasks, metrics, finance, team, users, new: newObject, commissions, partner: partnerView}[v] || dashboard;
   try { await fn(id); } catch (e) { if (e.message !== 'sign in') $('#main').innerHTML = `<div class="card red">${esc(e.message)}</div>`; }
   window.scrollTo(0, 0);
 }
@@ -239,33 +246,41 @@ async function objects() {
   const price = ME.role === 'owner', boss = isBoss();
   const head = `<div class="row"><h1>Projects</h1>
     <div class="seg">${[['board', 'Board'], ['list', 'List']].map(([k, n]) => `<button class="keep ${k === mode ? 'on' : ''}" onclick="state.objMode='${k}';route()">${n}</button>`).join('')}</div>
-    <div class="seg">${[['handover', 'Care+ · handover'], ['care', 'Care'], ['inspection', 'Economy']].map(([k, n]) => `<button class="keep ${k === pipe ? 'on' : ''}" onclick="state.pipe='${k}';route()">${n}</button>`).join('')}</div>
+    <div class="seg">${[['all', 'All'], ['handover', 'Care+ · handover'], ['care', 'Care'], ['inspection', 'Economy']].map(([k, n]) => `<button class="keep ${k === pipe ? 'on' : ''}" onclick="state.pipe='${k}';route()">${n}</button>`).join('')}</div>
     ${q ? `<span class="chip">“${esc(q)}” <a href="#" onclick="state.q='';$('#q').value='';route();return false">×</a></span>` : ''}
     <div class="sp"></div>${boss ? `<button class="btn pri" onclick="go('new')">+ New project</button>` : ''}</div>`;
-  const list = [...act.objects, ...cls.objects.slice(0, 60)].filter((o) => o.kind === pipe && match(o));
+  const list = [...act.objects, ...cls.objects.slice(0, 60)].filter((o) => (pipe === 'all' || o.kind === pipe) && match(o));
+  const PKG = {handover: 'Care+', care: 'Care', inspection: 'Economy'};
+  // "All": every package on one board, stages grouped into common phases
+  const PH = [['Booking & documents', {handover: [1, 2], care: [1], inspection: [1]}], ['Inspection', {handover: [3], care: [2], inspection: [2]}],
+    ['Defect rectification', {handover: [4], care: [3]}], ['Re-inspection', {handover: [5], care: [4]}],
+    ['Handover prep · report', {handover: [6], inspection: [3]}], ['Closed', {handover: [7], care: [5], inspection: [4]}]];
+  const colOf = (o) => pipe === 'all' ? PH.findIndex(([, m]) => (m[o.kind] || []).includes(o.stage)) + 1 : o.stage;
   if (mode === 'board') {
-    const st = CFG.stages[pipe];
+    const st = pipe === 'all' ? PH.map(([n]) => n) : CFG.stages[pipe];
+    const drag = boss && pipe !== 'all';
     const last = st.length;
-    const doneCard = (o) => `<div class="ocard done" draggable="${boss}" data-id="${o.id}" data-stage="${o.stage}">
+    const doneCard = (o) => `<div class="ocard done" draggable="${drag}" data-id="${o.id}" data-stage="${o.stage}">
       <div class="t">${esc(o.building)} · ${esc(o.unit)}</div><div class="mu">${esc(o.client.name)}</div>
       <div class="m"><span class="chip done">✓ Completed</span></div></div>`;
-    const card = (o) => o.status === 'closed' ? doneCard(o) : `<div class="ocard" draggable="${boss}" data-id="${o.id}" data-stage="${o.stage}">
+    const card = (o) => o.status === 'closed' ? doneCard(o) : `<div class="ocard" draggable="${drag}" data-id="${o.id}" data-stage="${o.stage}">
+      ${pipe === 'all' ? `<div class="m" style="margin:0 0 4px"><span class="chip ${o.kind === 'handover' ? '' : 'gray'}">${PKG[o.kind]}</span><span class="sub">${esc(o.stageName)}</span></div>` : ''}
       <div class="t">${esc(o.building)} · ${esc(o.unit)}</div><div class="mu">${esc(o.client.name)}</div>
       <div class="mu">${o.ptype ? esc(o.ptype) + ' · ' : ''}${areaTxt(o)}${price ? ` · <b style="color:var(--tx);font-weight:500">${fmt(o.price)} AED</b>` : ''}</div>
       <div class="m">${o.missing.length && o.status !== 'closed' ? `<span class="chip red">${o.missing.length} missing</span>` : ''}
-        ${o.nextFollowup && o.status === 'active' && o.stage === ({handover: 4, care: 3})[pipe] ? `<span class="chip ${o.nextFollowup < todayISO() ? 'amb' : 'gray'}">Follow-up ${dfmt(o.nextFollowup)}</span>` : ''}
+        ${o.nextFollowup && o.status === 'active' && o.stage === ({handover: 4, care: 3})[o.kind] ? `<span class="chip ${o.nextFollowup < todayISO() ? 'amb' : 'gray'}">Follow-up ${dfmt(o.nextFollowup)}</span>` : ''}
         ${o.inspectionDate && o.stage <= 3 ? `<span class="chip gray">Insp. ${dfmt(o.inspectionDate)}</span>` : ''}
         ${o.idleDays >= 14 && o.status === 'active' ? `<span class="chip amb">${o.idleDays}d idle</span>` : ''}
         ${o.partner ? `<span class="chip">${esc(o.partner)}</span>` : ''}</div>
       <div class="sub">${esc(o.owner || '—')}</div></div>`;
     $('#main').innerHTML = head + `<div class="board">${st.map((n, i) => {
-      const cs = list.filter((o) => o.stage === i + 1);
+      const cs = list.filter((o) => colOf(o) === i + 1);
       const sum = cs.reduce((a, o) => a + (o.price || 0), 0);
       if (i + 1 === last) {  // finished projects: greyed, folded by default so they don't distract
         const open = !!state.showClosed;
         return `<div class="colm closed ${open ? '' : 'shut'}" data-col="${i + 1}"><div class="colh"><b>✓ ${esc(n)}</b><span>${cs.length}</span></div>
           <button class="btn sm gh" onclick="state.showClosed=${!open};route()">${open ? 'Hide' : 'Show'}</button>
-          ${open ? `<div class="cards">${cs.map(card).join('') || '<div class="sub" style="padding:8px 4px">—</div>'}</div>` : `<div class="sub" style="padding:4px">${cs.length} finished project${cs.length === 1 ? '' : 's'} — drop a card here to close it</div>`}</div>`;
+          ${open ? `<div class="cards">${cs.map(card).join('') || '<div class="sub" style="padding:8px 4px">—</div>'}</div>` : `<div class="sub" style="padding:4px">${cs.length} finished project${cs.length === 1 ? '' : 's'}${drag ? ' — drop a card here to close it' : ''}</div>`}</div>`;
       }
       return `<div class="colm" data-col="${i + 1}"><div class="colh"><b>${esc(n)}</b><span>${cs.length}${price && sum ? ' · ' + fmt(sum) : ''}</span></div>
         <div class="cards">${cs.map(card).join('') || '<div class="sub" style="padding:8px 4px">—</div>'}</div></div>`;
@@ -276,7 +291,7 @@ async function objects() {
       c.ondragend = () => c.classList.remove('drag');
     });
     document.querySelectorAll('.colm').forEach((col) => {
-      col.ondragover = (e) => { if (!boss) return; e.preventDefault(); col.classList.add('drop'); };
+      col.ondragover = (e) => { if (!drag) return; e.preventDefault(); col.classList.add('drop'); };
       col.ondragleave = () => col.classList.remove('drop');
       col.ondrop = async (e) => {
         e.preventDefault(); col.classList.remove('drop');
@@ -293,7 +308,7 @@ async function objects() {
   ${list.length ? list.map((o) => `<tr class="click" onclick="go('object','${o.id}')">
     <td><b style="font-weight:500">${esc(o.building)} · ${esc(o.unit)}</b><div class="sub">${o.ptype ? esc(o.ptype) + ' · ' : ''}${areaTxt(o)}</div></td>
     <td>${esc(o.client.name)}<div class="sub">${esc(o.channel)}${o.partner ? ' · ' + esc(o.partner) : ''}</div></td>
-    <td>${o.stage}/${o.stages} · ${esc(o.stageName)}</td>
+    <td>${pipe === 'all' ? `<span class="chip ${o.kind === 'handover' ? '' : 'gray'}">${PKG[o.kind]}</span> ` : ''}${o.stage}/${o.stages} · ${esc(o.stageName)}</td>
     <td>${o.missing.length ? `<span class="chip red">${o.missing.length} missing</span>` : '<span class="chip">Complete</span>'}</td>
     <td class="${o.nextFollowup && o.nextFollowup < todayISO() ? 'amb' : ''}">${dfmt(o.nextFollowup)}</td><td>${esc(o.owner || '—')}</td>
     ${price ? `<td class="num">${esc(o.package)} · ${fmt(o.price)}<div class="sub">${o.paid ? 'paid' : 'not paid'}</div></td>` : ''}</tr>`).join('') : `<tr><td colspan="7" class="empty">No projects yet.</td></tr>`}
@@ -399,7 +414,6 @@ async function objectView(id) {
           ${ME.role === 'owner' ? `<div><div class="lab">Package price (incl. VAT)</div><b style="font-weight:600">${fmt(o.price)} AED</b> · <a href="#" onclick="setPaid(${!o.paid});return false">${o.paid ? 'paid' : 'not paid'}</a></div>` : boss ? `<div><div class="lab">Client payment</div><a href="#" onclick="setPaid(${!o.paid});return false">${o.paid ? 'paid' : 'not paid'}</a></div>` : '<div></div>'}
           ${o.finance && ME.role === 'owner' ? `<div style="grid-column:1/-1"><div class="lab">Money</div>${money(o.finance)}</div>` : ''}
           ${o.finance && ME.role === 'partner' ? `<div style="grid-column:1/-1"><div class="lab">Your commission</div><b>${fmt(o.finance.commission)} AED</b> <span class="chip st-${o.finance.status}">${stLabel(o.finance.status)}</span></div>` : ''}
-          <div><div class="lab">Next developer follow-up</div>${boss ? `<input type="date" value="${o.nextFollowup || ''}" onchange="patch({nextFollowup:this.value||null})" style="border:1px solid #CFD8D3;border-radius:8px;height:34px;padding:0 8px">` : dfmt(o.nextFollowup)}</div>
         </div></section>
       ${CFG.groups[o.kind].map(([g, ks]) => `<section class="card"><div class="row"><h2>${esc(g)}</h2><div class="sp"></div><span class="sub">${total(ks)} of ${ks.length}</span></div>${ks.map(docRow).join('')}</section>`).join('')}
     </div>
@@ -407,17 +421,16 @@ async function objectView(id) {
       <section class="card"><h2 style="margin-bottom:8px">Inspections in Snaggit AI</h2>
 
         ${o.inspections.length ? o.inspections.map((i) => `<div class="li"><span>${i.kind === 'desnag' ? 'De-snag' : 'Snagging'} · ${dfmt(i.date)} · ${esc(i.code)}</span><span class="chip ${i.status === 'complete' ? '' : 'gray'}">${esc(i.status)}</span></div>`).join('') : `<div class="sub">No inspections for unit ${esc(o.unit)} yet. They appear here automatically.</div>`}</section>
-      <section class="card"><div class="row" style="margin-bottom:10px"><h2>Developer follow-ups</h2><div class="sp"></div><span class="sub">every ${CFG.followupDays} days</span></div>
-        <form id="fu" class="row" style="gap:8px;margin-bottom:12px"><select name="channel" style="height:40px;border:1px solid #CFD8D3;border-radius:10px;padding:0 8px"><option>Email</option><option>Call</option><option>WhatsApp</option><option>Visit</option></select>
-          <input name="body" placeholder="What did the developer say?" style="flex:1;min-width:160px;height:40px;border:1px solid #CFD8D3;border-radius:10px;padding:0 10px"><button class="btn sm pri" style="height:40px">Log</button></form>
-        <div class="ev">${o.events.filter((e) => e.kind === 'followup').map((e) => `<div><span class="t">${new Date(e.at).toLocaleDateString('en-GB', {day: 'numeric', month: 'short'})}</span> · <b style="font-weight:500">${esc(e.channel)}</b> · ${esc(e.body)}</div>`).join('') || '<div class="sub">No follow-ups logged.</div>'}</div></section>
-      <section class="card"><h2 style="margin-bottom:10px">Tasks</h2>
-        ${o.tasks.map((t) => `<div class="li"><label style="display:flex;gap:8px;align-items:center"><input type="checkbox" ${t.done ? 'checked' : ''} onchange="doneTask('${t.id}',this.checked)"><span class="${t.done ? 'mu' : ''}">${esc(t.title)}</span></label><span class="sub ${!t.done && t.due < todayISO() ? 'red' : ''}">${dfmt(t.due)} · ${esc(t.assignee || '')}</span></div>`).join('') || '<div class="sub">No tasks.</div>'}
-        <button class="btn sm" style="margin-top:10px" onclick="taskForm('${o.id}')">+ Add task</button></section>
+      <section class="card"><div class="row" style="margin-bottom:8px"><h2>Tasks &amp; follow-ups</h2><div class="sp"></div><button class="btn sm" onclick="taskForm('${o.id}')">+ Add task</button></div>
+        ${o.tasks.filter((x) => !x.done).map((x) => taskRow(x, false)).join('') || '<div class="sub">Nothing open.</div>'}
+        ${o.tasks.some((x) => x.done) ? `<div class="lab" style="margin:12px 0 4px">Done</div><div class="ev">${o.tasks.filter((x) => x.done).map((x) => `<div><span class="t">${dfmt(x.doneAt)}</span> · ${x.kind === 'followup' ? '📞 ' + esc(x.channel || 'Follow-up') : '✓ ' + esc(x.title)}${x.result ? `<div>${esc(x.result)}</div>` : ''}</div>`).join('')}</div>` : ''}
+      </section>
     </div>
     <section class="card" style="flex:1 1 300px"><h2 style="margin-bottom:10px">Activity</h2>
-      <form id="cm" style="display:flex;flex-direction:column;gap:8px;margin-bottom:14px"><textarea name="body" placeholder="Write a comment" style="min-height:64px;border:1px solid #CFD8D3;border-radius:12px;padding:10px"></textarea><button class="btn sm" style="align-self:flex-end">Comment</button></form>
-      <div class="ev">${o.events.map((e) => `<div><b style="font-weight:500">${esc(e.by || 'System')}</b> <span class="t">· ${new Date(e.at).toLocaleString('en-GB', {day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit'})}</span><div>${e.kind === 'followup' ? '📞 ' + esc(e.channel) + ': ' : ''}${esc(e.body)}</div></div>`).join('')}</div></section>
+      <form id="cm" style="display:flex;flex-direction:column;gap:8px;margin-bottom:14px"><textarea name="body" placeholder="Write a comment" style="min-height:64px;border:1px solid #CFD8D3;border-radius:12px;padding:10px"></textarea>
+        <div id="cmf" class="row" style="gap:6px;flex-wrap:wrap"></div>
+        <div class="row"><label class="btn sm" style="cursor:pointer">📎 Photo / file<input type="file" name="files" multiple accept="image/*,application/pdf,.doc,.docx,.xls,.xlsx,.heic" style="display:none"></label><div class="sp"></div><button class="btn sm pri">Comment</button></div></form>
+      <div class="ev">${o.events.map((e) => `<div><b style="font-weight:500">${esc(e.by || 'System')}</b> <span class="t">· ${new Date(e.at).toLocaleString('en-GB', {day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit'})}</span><div>${e.kind === 'followup' ? '📞 ' + esc(e.channel || 'Follow-up') + ': ' : ''}${esc(e.body)}</div>${(e.files || []).length ? `<div class="row" style="gap:6px;flex-wrap:wrap;margin-top:6px">${e.files.map((f, i) => `<button class="btn sm" onclick="openEvFile('${e.id}',${i})">${f.image ? '🖼' : '📄'} ${esc(f.name)}</button>`).join('')}</div>` : ''}</div>`).join('')}</div></section>
   </div>`;
   const reload = () => objectView(id);
   window.patch = async (b) => { try { await api('/api/crm/objects/' + id, {method: 'PATCH', json: b}); reload(); } catch (e) { toast(e.message); } };
@@ -431,8 +444,12 @@ async function objectView(id) {
   window.unbook = async (k) => { if (!confirm('Cancel this booking? It is removed from the calendar.')) return; await patch(k === 'desnag' ? {reinspectionDate: null, reinspectionTime: null} : {inspectionDate: null, inspectionTime: null}); };
   window.sendVisit = async (k) => { try { await api(`/api/crm/objects/${id}/send-visit`, {method: 'POST', json: {k}}); toast('Sent to ' + (o.inspector || 'inspector') + ' in Telegram'); } catch (e) { toast(e.message); } };
   window.stage = async (dir) => { try { await api(`/api/crm/objects/${id}/stage`, {method: 'POST', json: {dir}}); reload(); } catch (e) { toast(e.message); } };
-  $('#fu').onsubmit = async (e) => { e.preventDefault(); const f = Object.fromEntries(new FormData(e.target)); if (!f.body.trim()) return; try { await api(`/api/crm/objects/${id}/events`, {method: 'POST', json: {kind: 'followup', ...f}}); reload(); } catch (err) { toast(err.message); } };
-  $('#cm').onsubmit = async (e) => { e.preventDefault(); const f = Object.fromEntries(new FormData(e.target)); if (!f.body.trim()) return; try { await api(`/api/crm/objects/${id}/events`, {method: 'POST', json: {kind: 'comment', body: f.body}}); reload(); } catch (err) { toast(err.message); } };
+  const fin = $('#cm input[type=file]');
+  fin.onchange = () => { $('#cmf').innerHTML = [...fin.files].map((f) => `<span class="chip gray">${f.type.startsWith('image/') ? '🖼' : '📄'} ${esc(f.name)}</span>`).join(''); };
+  $('#cm').onsubmit = async (e) => { e.preventDefault(); const fd = new FormData(e.target); if (!String(fd.get('body')).trim() && !fin.files.length) return;
+    fd.set('kind', 'comment'); const btn = e.target.querySelector('button.pri'); btn.disabled = true; btn.textContent = fin.files.length ? 'Uploading…' : 'Comment';
+    try { await api(`/api/crm/objects/${id}/events`, {method: 'POST', body: fd}); reload(); } catch (err) { toast(err.message); btn.disabled = false; btn.textContent = 'Comment'; } };
+  window.openEvFile = async (eid, i) => { try { const r = await api(`/api/crm/objects/${id}/events/${eid}/files/${i}`); window.open(r.url, '_blank', 'noopener'); } catch (e) { toast(e.message); } };
   window.editObj = () => modal(`<h2 style="margin-bottom:14px">Edit project</h2><form id="ef" class="grid2">
     ${[['client_name', 'Client name', o.client.name], ['client_phone', 'Phone', o.client.phone], ['client_email', 'Email', o.client.email], ['building', 'Building', o.building], ['unit', 'Unit', o.unit], ['developer', 'Developer', o.developer], ['area', 'Area', o.area], ...(ME.role === 'owner' ? [['price', 'Package price, AED', o.price]] : []), ...(ME.role === 'owner' ? [['partner', 'Partner', o.partner || ''], ['customCommission', 'Custom commission, AED (empty = standard %)', o.customCommission ?? '']] : []), ['drive_url', 'Google Drive folder link', o.driveUrl || '']].map(([n, l, v]) => `<label class="f">${l}<input name="${n}" value="${esc(v)}"></label>`).join('')}
     <label class="f">Type<select name="ptype">${CFG.ptypes.map((x) => `<option ${x === o.ptype ? 'selected' : ''}>${x}</option>`).join('')}</select></label>
@@ -447,6 +464,25 @@ window.naDoc = async (id, k, v) => { try { await api(`/api/crm/objects/${id}/doc
 window.waiveDoc = async (id, k, v) => { try { await api(`/api/crm/objects/${id}/docs/${k}`, {method: 'POST', json: {waive: v}}); objectView(id); } catch (e) { toast(e.message); } };
 window.tickDoc = async (id, k, v) => { try { await api(`/api/crm/objects/${id}/docs/${k}`, {method: 'POST', json: {done: v}}); objectView(id); } catch (e) { toast(e.message); } };
 window.doneTask = async (tid, v) => { try { await api('/api/crm/tasks/' + tid, {method: 'PATCH', json: {done: v}}); route(); } catch (e) { toast(e.message); } };
+const addDays = (n) => { const d = new Date(Date.now() + 4 * 3600e3); d.setUTCDate(d.getUTCDate() + n); return d.toISOString().slice(0, 10); };
+// done with a result; a follow-up (or any task) can be carried over to a next date
+window.finishTask = (tid, title, kind) => {
+  const fu = kind === 'followup';
+  modal(`<h2 style="margin-bottom:4px">${fu ? 'Developer follow-up' : 'Done'}</h2><div class="sub" style="margin-bottom:12px">${esc(title)}</div>
+  <form id="ff" style="display:flex;flex-direction:column;gap:10px">
+    ${fu ? `<label class="f">How<select name="channel"><option>Call</option><option>Email</option><option>WhatsApp</option><option>Visit</option></select></label>` : ''}
+    <label class="f">Result ${fu ? '— what did the developer say?' : '(optional)'}<textarea name="result" style="min-height:80px;border:1px solid #CFD8D3;border-radius:10px;padding:10px" ${fu ? 'required' : ''}></textarea></label>
+    <label class="f">Next ${fu ? 'follow-up' : 'time (carry the task over)'}<input type="date" name="next" value="${fu ? addDays(CFG.followupDays) : ''}"></label>
+    <div class="sub">${fu ? 'Leave the date to plan the next chase; clear it if nothing more is needed.' : 'Set a date to do this again then; leave empty if it is finished.'}</div>
+    <div class="row"><div class="sp"></div><button type="button" class="btn" onclick="closeModal()">Cancel</button><button class="btn pri">Done</button></div></form>`,
+  () => { $('#ff').onsubmit = async (e) => { e.preventDefault(); const f = Object.fromEntries(new FormData(e.target));
+    try { const r = await api('/api/crm/tasks/' + tid, {method: 'PATCH', json: {done: true, result: f.result, channel: f.channel, next: f.next || null}}); closeModal(); toast(r.next ? 'Done · next on ' + dfmt(r.next) : 'Done'); route(); } catch (err) { toast(err.message); } }; });
+};
+window.moveTask = async (tid, cur) => { const v = prompt('Move to date (YYYY-MM-DD)', cur); if (!v) return; try { await api('/api/crm/tasks/' + tid, {method: 'PATCH', json: {due: v}}); route(); } catch (e) { toast(e.message); } };
+const taskRow = (x, withObj) => `<div class="tk"><button class="ck" title="Done" onclick="finishTask('${x.id}',${esc(JSON.stringify(x.title))},'${x.kind}')"></button>
+  <div style="flex:1;min-width:0"><div>${x.kind === 'followup' ? '<span class="chip amb">Follow-up</span> ' : ''}${esc(x.title)}</div>
+  <div class="sub">${withObj && x.objectId ? `<a href="#object/${x.objectId}">${esc(x.object || '')}</a> · ` : ''}${esc(x.assignee || '—')}</div></div>
+  <a href="#" class="sub ${x.due < todayISO() ? 'red' : x.due === todayISO() ? 'amb' : ''}" onclick="moveTask('${x.id}','${x.due}');return false" title="Move">${x.due < todayISO() ? 'overdue · ' : ''}${dfmt(x.due)}</a></div>`;
 
 function modal(html, after) { const m = document.createElement('div'); m.className = 'modal'; m.id = 'mod'; m.innerHTML = `<div class="card">${html}</div>`; m.onclick = (e) => { if (e.target === m) closeModal(); }; document.body.append(m); after && after(); }
 window.closeModal = () => $('#mod') && $('#mod').remove();
@@ -466,9 +502,9 @@ async function tasks() {
   const d = await api('/api/crm/tasks?mine=' + (mine ? 1 : 0));
   const t = todayISO();
   $('#main').innerHTML = `<div class="row"><h1>Tasks</h1>${isBoss() ? `<div class="seg"><button class="${mine ? 'on' : ''}" onclick="state.mineOnly=true;route()">Mine</button><button class="${!mine ? 'on' : ''}" onclick="state.mineOnly=false;route()">Everyone</button></div>` : ''}<div class="sp"></div><button class="btn pri" onclick="taskForm(null)">+ New task</button></div>
-  <div class="tw"><table><thead><tr><th style="width:40px"></th><th>Task</th><th>Project</th><th>Due</th><th>Assignee</th></tr></thead><tbody>
-  ${d.tasks.length ? d.tasks.map((x) => `<tr><td><input type="checkbox" onchange="doneTask('${x.id}',this.checked)" aria-label="Done"></td><td>${esc(x.title)}</td><td>${x.objectId ? `<a href="#object/${x.objectId}">${esc(x.object)}</a>` : '—'}</td><td class="${x.due < t ? 'red' : x.due === t ? 'amb' : ''}">${dfmt(x.due)}</td><td>${esc(x.assignee || '—')}</td></tr>`).join('') : '<tr><td colspan="5" class="empty">No open tasks.</td></tr>'}
-  </tbody></table></div>`;
+  <div class="sub" style="margin-bottom:8px">Tasks and developer follow-ups. Tick one to write down the result; a follow-up plans the next chase by itself. You can also say it in a Telegram voice note to the bot.</div>
+  ${[['Overdue', (x) => x.due < t], ['Today', (x) => x.due === t], ['Next 7 days', (x) => x.due > t && x.due <= addDays(7)], ['Later', (x) => x.due > addDays(7)]].map(([h, f]) => { const xs = d.tasks.filter(f);
+    return xs.length ? `<section class="card" style="margin-bottom:12px"><div class="row" style="margin-bottom:6px"><h2 class="${h === 'Overdue' ? 'red' : ''}">${h}</h2><span class="sub">${xs.length}</span></div>${xs.map((x) => taskRow(x, true)).join('')}</section>` : ''; }).join('') || '<div class="card empty">No open tasks.</div>'}`;
 }
 
 // ───────── calendar
@@ -654,6 +690,45 @@ function monthTable(past, N) {
       ${cell(x.gross, mxG, 'g1')}<td class="num mu">${N(x.expensesTotal)}</td>${cell(x.net, mxN, x.net < 0 ? 'neg' : 'g2')}
       <td class="num">${marg(x)}</td><td class="num">${chip(x.net, x.plan.net)}</td></tr>`).join(''); }).join('')}</tbody></table></div>
   <div class="sub" style="margin-top:6px">Deals: fact / plan. Click a month to open it.</div>`;
+}
+// ───────── team (owner): how inspectors and admins work
+async function team() {
+  if (ME.role !== 'owner') { $('#main').innerHTML = '<div class="card">Owner only.</div>'; return; }
+  if (state.tm === undefined) state.tm = '';
+  const d = await api('/api/crm/team?month=' + (state.tm || ''));
+  const N = (v, k = 0) => v == null ? '—' : Number(v).toLocaleString('en-US', {maximumFractionDigits: k});
+  const P = (v) => v == null ? '—' : Math.round(v * 100) + '%';
+  const H = (v) => v == null ? '—' : v < 1 ? Math.round(v * 60) + ' min' : v >= 48 ? N(v / 24, 1) + ' days' : N(v, 1) + ' h';
+  const tile = (label, val, sub, tone) => `<div class="tl ${tone || ''}"><span>${label}</span><b>${val}</b><em>${sub || '&nbsp;'}</em></div>`;
+  const tHours = (v) => v == null ? '' : v <= 24 ? 'good' : v <= 48 ? 'warn' : 'bad';
+  const tPct = (v, g = .8, b = .6) => v == null ? '' : v >= g ? 'good' : v >= b ? 'warn' : 'bad';
+  const per = state.tm ? mfmt(state.tm) : 'all time';
+  const insp = d.inspectors.map((x) => `<section class="card"><div class="row"><div class="av2">${esc(x.name.slice(0, 1))}</div><div><h2>${esc(x.name)}</h2>
+      <div class="sub">${x.inspections} inspection${x.inspections === 1 ? '' : 's'} · ${x.snag} snagging · ${x.desnag} re-inspection · ${x.days} day${x.days === 1 ? '' : 's'} on site</div></div></div>
+    <div class="tls">
+      ${tile('Report ready', H(x.reportH), x.reportN ? `after the last defect · ${P(x.report24)} within 24 h` : 'no reports', tHours(x.reportH))}
+      ${tile('Report sent to client', H(x.sentH), x.sentN ? `after the visit · ${P(x.sent24)} within 24 h` : 'no screenshots in the CRM', tHours(x.sentH))}
+      ${tile('Time on site', H(x.siteH), 'first to last defect, median')}
+      ${tile('Active in the app', x.activeMin == null ? '—' : N(x.activeMin) + ' min', 'per inspection, median')}
+      ${tile('Defects per snagging', N(x.defects, 1), x.critical != null ? `${P(x.critical)} critical` : '')}
+      ${tile('Photos per defect', N(x.photos, 1), x.photos != null && x.photos < 1 ? 'some defects have no photo' : '', x.photos != null && x.photos < 1 ? 'warn' : '')}
+      ${tile('Inspections per day', x.days ? N(x.inspections / x.days, 1) : '—', 'on days worked')}
+    </div></section>`).join('') || '<div class="card empty">No completed inspections in this period.</div>';
+  const adm = d.admins.map((x) => `<section class="card"><div class="row"><div class="av2">${esc(x.name.slice(0, 1))}</div><div><h2>${esc(x.name)}${x.owner ? ' <span class="chip gray">owner</span>' : ''}</h2>
+      <div class="sub">active in the CRM ${x.activeDays} day${x.activeDays === 1 ? '' : 's'} · ${x.notes} note${x.notes === 1 ? '' : 's'} · ${x.docs} document${x.docs === 1 ? '' : 's'} uploaded</div></div></div>
+    <div class="tls">
+      ${tile('New deals', N(x.deals), 'created in the CRM')}
+      ${tile('Tasks done', N(x.tasksDone), x.onTime != null ? `${P(x.onTime)} on time` : '', tPct(x.onTime))}
+      ${tile('Developer follow-ups', N(x.followups), x.followupsOnTime != null ? `${P(x.followupsOnTime)} on time` : 'none done', tPct(x.followupsOnTime))}
+      ${tile('Overdue now', N(x.overdue + x.overdueFu), `${x.overdue} task${x.overdue === 1 ? '' : 's'} · ${x.overdueFu} follow-up${x.overdueFu === 1 ? '' : 's'}`, x.overdue + x.overdueFu ? 'bad' : 'good')}
+      ${tile('Report sent to client', H(x.sentH), x.sentN ? `${P(x.sent24)} within 24 h · ${x.sentN} sent` : 'none sent', tHours(x.sentH))}
+      ${tile('Documents collected', x.docsDays == null ? '—' : N(x.docsDays, 1) + ' d', x.docsN ? 'deal created → docs complete, median' : 'no deal passed it', x.docsDays == null ? '' : x.docsDays <= 3 ? 'good' : x.docsDays <= 7 ? 'warn' : 'bad')}
+    </div></section>`).join('') || '<div class="card empty">No admin activity in this period.</div>';
+  $('#main').innerHTML = `<div class="row"><div><div class="sub">Visible only to you · ${per}</div><h1>Team</h1></div><div class="sp"></div>${monthBar(state.tm, d.current, '2025-09', 't')}</div>
+  <div class="sub">Green is on target (report within 24 h, tasks 80%+ on time), amber needs attention, red is off. Old-bot inspections count too; time in the app is known only for Snaggit AI inspections.</div>
+  <h2 style="margin-top:6px">Inspectors</h2>${insp}
+  <h2 style="margin-top:6px">Admins</h2>${adm}`;
+  wireMonthBar((v) => { state.tm = v; team(); });
 }
 function shiftM(m, d) { let [y, mo] = m.split('-').map(Number); mo += d; while (mo < 1) { mo += 12; y--; } while (mo > 12) { mo -= 12; y++; } return `${y}-${String(mo).padStart(2, '0')}`; }
 
