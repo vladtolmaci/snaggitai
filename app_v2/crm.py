@@ -332,15 +332,16 @@ async def create_object(req: Request):
     f = {"client_name": clean(cl.get("name"), 120), "client_phone": clean(cl.get("phone"), 40), "client_email": clean(cl.get("email"), 120),
          "building": clean(pr.get("building"), 120), "unit": clean(pr.get("unit"), 40), "ptype": clean(pr.get("ptype"), 40),
          "channel": clean(b.get("channel"), 60)}
-    miss = [k for k, v in f.items() if not v]
+    # only the client's name is needed to start; the rest can be filled in one by one later (the card shows what is missing)
+    if not f["client_name"]:
+        raise HTTPException(400, "Required: client name")
+    f["channel"] = f["channel"] or "Other"
     try:
-        area = float(str(pr.get("area", "")).replace(",", ""))
+        area = float(str(pr.get("area") or "").replace(",", "")) or None
     except ValueError:
-        area = 0
-    if area <= 0:
-        miss.append("area")
-    if miss:
-        raise HTTPException(400, "Required: " + ", ".join(miss))
+        area = None
+    if area is not None and area <= 0:
+        area = None
     pkg = b.get("package") if b.get("package") in PACKAGES else "Care"
     kind = kind_of(pkg)
     try:
@@ -418,15 +419,15 @@ async def do_patch_object(oid: uuid.UUID, b: dict, u: dict):
     for k, n in EDITABLE.items():
         if k in b:
             v = clean(b[k], n)
-            if not v and k not in ("developer", "drive_url"):
-                raise HTTPException(400, f"{k} can't be empty")
+            if not v and k == "client_name":
+                raise HTTPException(400, "client name can't be empty")
             args.append(v); sets.append(f"{k}=${len(args)}")
     if "area" in b:
         try:
-            a = float(str(b["area"]).replace(",", ""))
+            a = float(str(b["area"] or "").replace(",", "")) if str(b["area"] or "").strip() else None
         except ValueError:
-            a = 0
-        if a <= 0:
+            raise HTTPException(400, "area must be a number")
+        if a is not None and a <= 0:
             raise HTTPException(400, "area must be > 0")
         args.append(a); sets.append(f"area=${len(args)}")
     if "areaUnit" in b:
@@ -447,7 +448,7 @@ async def do_patch_object(oid: uuid.UUID, b: dict, u: dict):
         b.pop("customCommission")
     if "price" in b:
         try:
-            args.append(max(0.0, float(str(b["price"]).replace(",", ""))))
+            args.append(max(0.0, float(str(b["price"] or 0).replace(",", "") or 0)))
         except ValueError:
             raise HTTPException(400, "Package price must be a number")
         sets.append(f"package_price=${len(args)}")
@@ -590,6 +591,20 @@ async def advance_all():
     await asyncio.sleep(25)
     for r in await S.pool.fetch("select id from app.crm_objects where status='active'"):
         await advance(r["id"])
+
+
+@router.delete("/api/crm/objects/{oid}")
+async def delete_object(oid: uuid.UUID, req: Request):
+    """Owner: remove a project from the CRM (board, lists, numbers, calendar). Kept in the database, so it can be restored."""
+    u = await who(req); need(u, "owner")
+    async with S.pool.acquire() as c, c.transaction():
+        n = await c.execute("update app.crm_objects set status='cancelled', updated_at=now() where id=$1 and status<>'cancelled'", oid)
+        if n.endswith(" 0"):
+            raise HTTPException(404, "project not found")
+        await c.execute("delete from app.crm_tasks where object_id=$1 and done_at is null", oid)
+        await c.execute("delete from app.crm_gcal where object_id=$1", oid)  # calendar events stay as they are
+        await log_event(c, oid, "system", "Project deleted", u["id"])
+    return {"ok": True}
 
 
 @router.post("/api/crm/objects/{oid}/stage")

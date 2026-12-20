@@ -321,24 +321,24 @@ async function newObject() {
   const users = {...users0, users: users0.users.filter((x) => x.role !== 'partner')};
   const opt = (a, sel) => a.map((x) => `<option ${x === sel ? 'selected' : ''}>${esc(x)}</option>`).join('');
   $('#main').innerHTML = `
-  <div class="row"><div><a href="#objects">← Projects</a><h1 style="margin-top:6px">New project</h1><div class="sub">Fields marked * are required.</div></div></div>
+  <div class="row"><div><a href="#objects">← Projects</a><h1 style="margin-top:6px">New project</h1><div class="sub">Only the client's name is needed to start. Add the rest when you have it: the project shows what is still missing.</div></div></div>
   <form id="nf" style="display:flex;flex-direction:column;gap:16px;max-width:880px">
-    <section class="card"><h2 style="margin-bottom:14px">Client *</h2><div class="grid2">
+    <section class="card"><h2 style="margin-bottom:14px">Client</h2><div class="grid2">
       <label class="f">Full name *<input name="name" required placeholder="As in passport"></label>
-      <label class="f">Phone / WhatsApp *<input name="phone" required placeholder="+971"></label>
-      <label class="f">Email *<input name="email" type="email" required></label>
+      <label class="f">Phone / WhatsApp<input name="phone" placeholder="+971"></label>
+      <label class="f">Email<input name="email" type="email"></label>
       <label class="f">Language<select name="lang">${opt(['English', 'Russian', 'Arabic', 'Other'])}</select></label></div></section>
-    <section class="card"><h2 style="margin-bottom:14px">Property *</h2><div class="grid2">
-      <label class="f">Building / community *<input name="building" required></label>
-      <label class="f">Unit number *<input name="unit" required></label>
-      <label class="f">Type *<select name="ptype">${opt(CFG.ptypes, '2BR')}</select></label>
-      <label class="f">Area *<span style="display:flex;gap:8px"><input name="area" required inputmode="decimal" style="flex:1"><select name="areaUnit" style="width:100px"><option value="sqft">sq ft</option><option value="m2">m²</option></select></span></label>
+    <section class="card"><h2 style="margin-bottom:14px">Property</h2><div class="grid2">
+      <label class="f">Building / community<input name="building"></label>
+      <label class="f">Unit number<input name="unit"></label>
+      <label class="f">Type<select name="ptype"><option value="">— not known yet —</option>${opt(CFG.ptypes)}</select></label>
+      <label class="f">Area<span style="display:flex;gap:8px"><input name="area" inputmode="decimal" style="flex:1"><select name="areaUnit" style="width:100px"><option value="sqft">sq ft</option><option value="m2">m²</option></select></span></label>
       <label class="f">Developer<input name="developer"></label>
       <label class="f">Owner (manager)<select name="ownerId">${users.users.filter((x) => x.approved && x.role !== 'inspector').map((x) => `<option value="${x.id}" ${x.id === ME.id ? 'selected' : ''}>${esc(x.name)}</option>`).join('')}</select></label></div></section>
-    <section class="card"><h2 style="margin-bottom:14px">Package *</h2><div class="grid2">
+    <section class="card"><h2 style="margin-bottom:14px">Package</h2><div class="grid2">
       <label class="f">Package *<select name="package">${opt(CFG.packages, 'Care')}</select><span class="sub">Care+ runs the handover pipeline, Care — inspection and re-inspection, Economy — one inspection.</span></label>
-      <label class="f">Package price, AED *<input name="price" required inputmode="decimal"></label></div></section>
-    <section class="card"><h2 style="margin-bottom:14px">Source *</h2><div class="grid2">
+      <label class="f">Package price, AED<input name="price" inputmode="decimal"></label></div></section>
+    <section class="card"><h2 style="margin-bottom:14px">Source</h2><div class="grid2">
       <label class="f">Channel *<select name="channel">${opt(CFG.channels)}</select></label>
       ${ME.role === 'owner' ? `<label class="f">Partner<input name="partner" list="pl" placeholder="Agent, agency, client…"><datalist id="pl">${partners.partners.map((p) => `<option value="${esc(p)}">`).join('')}</datalist></label>
       <div class="f"><label style="display:flex;align-items:center;gap:8px;cursor:pointer"><input type="checkbox" id="cc" onchange="$('#ccw').style.display=this.checked?'':'none'"> Custom commission</label>
@@ -404,7 +404,7 @@ async function objectView(id) {
       </form>`).join('')}</div></section>
   <div class="cols">
     <div style="display:flex;flex-direction:column;gap:16px">
-      <section class="card"><div class="row" style="margin-bottom:10px"><h2>Client &amp; property</h2><div class="sp"></div>${boss ? '<button class="btn sm" onclick="editObj()">Edit</button>' : ''}</div>
+      <section class="card"><div class="row" style="margin-bottom:10px"><h2>Client &amp; property</h2><div class="sp"></div>${boss ? '<button class="btn sm" onclick="editObj()">Edit</button>' : ''}${ME.role === 'owner' ? '<button class="btn sm wv" onclick="delObj()" title="Remove this project from the CRM">Delete</button>' : ''}</div>
         <div class="grid2">
           <div><div class="lab">Client</div>${esc(o.client.name)}</div><div><div class="lab">Phone</div>${o.client.phone ? `<a href="https://wa.me/${esc(o.client.phone.replace(/\D/g, ''))}" target="_blank" rel="noopener">${esc(o.client.phone)}</a>` : '<span class="red">missing</span>'}</div>
           <div><div class="lab">Email</div>${o.client.email ? `<a href="mailto:${esc(o.client.email)}">${esc(o.client.email)}</a>` : '<span class="red">missing</span>'}</div><div><div class="lab">Language</div>${esc(o.client.lang)}</div>
@@ -435,6 +435,9 @@ async function objectView(id) {
   const reload = () => objectView(id);
   window.patch = async (b) => { try { await api('/api/crm/objects/' + id, {method: 'PATCH', json: b}); reload(); } catch (e) { toast(e.message); } };
   // the deal counts in the month the money came in, so ask for that date (not the day the button is pressed)
+  window.delObj = async () => {
+    if (!confirm(`Delete ${o.building || ''} ${o.unit || ''} · ${o.client.name}?\n\nIt disappears from the board, lists, tasks and all numbers. Its files and history are kept, and it can be restored if needed. Calendar events are not touched.`)) return;
+    try { await api('/api/crm/objects/' + id, {method: 'DELETE'}); toast('Project deleted'); go('objects'); } catch (e) { toast(e.message); } };
   window.setPaid = (v) => { if (!v) { if (confirm('Mark as not paid? The deal leaves that month\'s numbers.')) patch({paid: false}); return; }
     modal(`<h2 style="margin-bottom:6px">Payment received</h2><div class="sub" style="margin-bottom:12px">The deal counts in the month the money came in.</div>
       <form id="pf" style="display:flex;flex-direction:column;gap:10px"><label class="f">Received on<input type="date" name="d" required value="${todayISO()}" max="${todayISO()}"></label>
@@ -457,7 +460,7 @@ async function objectView(id) {
   window.openEvFile = async (eid, i) => { try { const r = await api(`/api/crm/objects/${id}/events/${eid}/files/${i}`); window.open(r.url, '_blank', 'noopener'); } catch (e) { toast(e.message); } };
   window.editObj = () => modal(`<h2 style="margin-bottom:14px">Edit project</h2><form id="ef" class="grid2">
     ${[['client_name', 'Client name', o.client.name], ['client_phone', 'Phone', o.client.phone], ['client_email', 'Email', o.client.email], ['building', 'Building', o.building], ['unit', 'Unit', o.unit], ['developer', 'Developer', o.developer], ['area', 'Area', o.area], ...(ME.role === 'owner' ? [['price', 'Package price, AED', o.price]] : []), ...(ME.role === 'owner' ? [['partner', 'Partner', o.partner || ''], ['customCommission', 'Custom commission, AED (empty = standard %)', o.customCommission ?? '']] : []), ['drive_url', 'Google Drive folder link', o.driveUrl || '']].map(([n, l, v]) => `<label class="f">${l}<input name="${n}" value="${esc(v)}"></label>`).join('')}
-    <label class="f">Type<select name="ptype">${CFG.ptypes.map((x) => `<option ${x === o.ptype ? 'selected' : ''}>${x}</option>`).join('')}</select></label>
+    <label class="f">Type<select name="ptype"><option value="">— not known yet —</option>${CFG.ptypes.map((x) => `<option ${x === o.ptype ? 'selected' : ''}>${x}</option>`).join('')}</select></label>
     <label class="f">Package<select name="package">${CFG.packages.map((x) => `<option ${x === o.package ? 'selected' : ''}>${x}</option>`).join('')}</select></label>
     <label class="f">Channel<select name="channel">${CFG.channels.map((x) => `<option ${x === o.channel ? 'selected' : ''}>${x}</option>`).join('')}</select></label>
     <div class="row" style="grid-column:1/-1"><div class="sp"></div><button type="button" class="btn" onclick="closeModal()">Cancel</button><button class="btn pri">Save</button></div></form>`,
@@ -615,7 +618,9 @@ async function finance() {
   const sheet = m.month < f.crmStart;
   // value: typed in for sheet months, counted for CRM months
   const val = (k, v) => (sheet && !m.future) || k === 'leads' ? `<input class="big" data-hist="${k}" value="${v == null ? '' : N(v)}" placeholder="—">` : `<span>${N(v)}</span>`;
-  const delta = (a, b) => { if (a == null || b == null || !b) return ''; const d = (a - b) / Math.abs(b); return `<span class="${d >= 0 ? 'grn' : 'red'}">${d >= 0 ? '▲' : '▼'} ${Math.abs(Math.round(d * 100))}%</span> vs ${mfmt(prev.month).split(' ')[0]}`; };
+  const ly = all.find((x) => x.month === shiftM(m.month, -12));  // same month last year
+  const vs = (a, x, k, label) => { const b = x && x[k]; if (a == null || b == null || !b) return ''; const d = (a - b) / Math.abs(b); return `<span class="${d >= 0 ? 'grn' : 'red'}">${d >= 0 ? '▲' : '▼'} ${Math.abs(Math.round(d * 100))}%</span> vs ${label}`; };
+  const delta = (a, k) => [vs(a, ly, k, ly ? mfmt(ly.month) : ''), vs(a, prev, k, prev ? mfmt(prev.month).split(' ')[0] : '')].filter(Boolean).join(' · ');
   const kpi = (t, k, fact, pk, d, cls) => `<div class="card kpi"><div class="k">${t}</div><div class="v ${cls || ''}">${k ? val(k, fact) : N(fact)}</div>
     <div class="d">${d}</div>${pk ? planRow(pk, fact) : ''}</div>`;
   const planRow = (pk, fact) => { const pl = m.plan[pk]; const p = pl ? (fact || 0) / pl : null;
@@ -639,9 +644,9 @@ async function finance() {
   ${cur < f.crmStart && m.month === cur ? `<div class="ban" style="background:var(--ambbg);color:var(--amb)">Test run: until ${mfmt(f.crmStart)} you type this month in from the sheet; grey “CRM” figures show what the CRM counted. From 1 ${mfmt(f.crmStart)} it counts on its own.</div>` : ''}
   ${m.noPrice ? `<div class="ban">${m.noPrice} deal${m.noPrice === 1 ? '' : 's'} this month ha${m.noPrice === 1 ? 's' : 've'} no package price. <a href="#objects">Open projects</a></div>` : ''}
   <div class="kpis">
-    ${kpi('Net profit, AED', null, m.net, 'net', m.future ? 'plan only' : delta(m.net, prev && prev.net) || '&nbsp;', m.net < 0 ? 'red' : 'grn')}
-    ${kpi('Gross incl. VAT, AED', 'gross', m.gross, 'gross', (m.test ? `CRM ${N(m.test.gross)} · ` : '') + (delta(m.gross, prev && prev.gross) || '&nbsp;'))}
-    ${kpi('Deals', 'deals', m.deals, 'deals', (m.test ? `CRM ${N(m.test.deals)} · ` : '') + (m.ticket ? `avg ticket ${N(m.ticket)}` : '&nbsp;'))}
+    ${kpi('Net profit, AED', null, m.net, 'net', m.future ? 'plan only' : delta(m.net, 'net') || '&nbsp;', m.net < 0 ? 'red' : 'grn')}
+    ${kpi('Gross incl. VAT, AED', 'gross', m.gross, 'gross', (m.test ? `CRM ${N(m.test.gross)} · ` : '') + (delta(m.gross, 'gross') || '&nbsp;'))}
+    ${kpi('Deals', 'deals', m.deals, 'deals', (m.test ? `CRM ${N(m.test.deals)} · ` : '') + ([m.ticket ? `avg ticket ${N(m.ticket)}` : '', vs(m.deals, ly, 'deals', ly ? mfmt(ly.month) : '')].filter(Boolean).join(' · ') || '&nbsp;'))}
     ${kpi('Expenses, AED', null, m.expensesTotal, null, m.gross ? `${Math.round((m.expensesTotal || 0) / m.gross * 100)}% of gross` : '&nbsp;')}
   </div>
   <div class="cols">
@@ -685,16 +690,18 @@ function monthTable(past, N) {
   const mxG = Math.max(1, ...past.map((x) => x.gross || 0)), mxN = Math.max(1, ...past.map((x) => Math.abs(x.net || 0)));
   const chip = (fact, plan) => { if (fact == null || !plan) return '<span class="mu">—</span>'; const p = fact / plan; return `<span class="chip ${p >= 1 ? '' : p >= .85 ? 'amb' : 'red'}">${Math.round(p * 100)}%</span>`; };
   const marg = (x) => x.net != null && x.gross ? Math.round(x.net / x.gross * 100) + '%' : '—';
+  const yoy = (x) => { const l = past.find((p) => p.month === shiftM(x.month, -12)); if (!l || !l.gross || x.gross == null) return '<span class="mu">—</span>'; const d = (x.gross - l.gross) / l.gross;
+    return `<span class="chip ${d >= 0 ? '' : 'red'}" title="Gross ${mfmt(l.month)}: ${N(l.gross)}">${d >= 0 ? '▲' : '▼'} ${Math.abs(Math.round(d * 100))}%</span>`; };
   const cell = (v, mx, cls) => `<td class="num"><div class="mc"><span>${N(v)}</span><i><b class="${cls}" style="width:${Math.max(0, (v || 0) / mx * 100)}%"></b></i></div></td>`;
   const years = [...new Set(past.map((x) => x.month.slice(0, 4)))].sort().reverse();
   const sum = (xs, k) => xs.reduce((a, x) => a + (x[k] || 0), 0);
-  return `<div class="tw" style="margin-top:10px"><table class="mt"><thead><tr><th>Month</th><th class="num">Deals</th><th class="num">Gross, AED</th><th class="num">Expenses, AED</th><th class="num">Net profit, AED</th><th class="num">Margin</th><th class="num">Net vs plan</th></tr></thead><tbody>
+  return `<div class="tw" style="margin-top:10px"><table class="mt"><thead><tr><th>Month</th><th class="num">Deals</th><th class="num">Gross, AED</th><th class="num">Expenses, AED</th><th class="num">Net profit, AED</th><th class="num">Margin</th><th class="num">Gross vs last year</th><th class="num">Net vs plan</th></tr></thead><tbody>
   ${years.map((y) => { const xs = past.filter((x) => x.month.startsWith(y)).reverse(); const g = sum(xs, 'gross'), n = sum(xs, 'net'), pn = sum(xs.filter((x) => x.plan.net), 'net'), pp = xs.reduce((a, x) => a + (x.plan.net || 0), 0);
-    return `<tr class="yr"><td>${y}</td><td class="num">${N(sum(xs, 'deals'))}</td><td class="num">${N(g)}</td><td class="num">${N(sum(xs, 'expensesTotal'))}</td><td class="num">${N(n)}</td><td class="num">${g ? Math.round(n / g * 100) + '%' : '—'}</td><td class="num">${chip(pn, pp)}</td></tr>` +
+    return `<tr class="yr"><td>${y}</td><td class="num">${N(sum(xs, 'deals'))}</td><td class="num">${N(g)}</td><td class="num">${N(sum(xs, 'expensesTotal'))}</td><td class="num">${N(n)}</td><td class="num">${g ? Math.round(n / g * 100) + '%' : '—'}</td><td class="num">${(() => { const lx = past.filter((p) => p.month.startsWith(String(+y - 1)) && xs.some((q) => shiftM(q.month, -12) === p.month)); const lg = sum(lx, 'gross'); return lg ? `<span class="chip ${g >= lg ? '' : 'red'}" title="Same months of ${+y - 1}: ${N(lg)}">${g >= lg ? '▲' : '▼'} ${Math.abs(Math.round((g - lg) / lg * 100))}%</span>` : '<span class="mu">—</span>'; })()}</td><td class="num">${chip(pn, pp)}</td></tr>` +
     xs.map((x) => `<tr class="click ${x.month === FIN.month ? 'sel' : ''}" data-m="${x.month}"><td>${mfmt(x.month).split(' ')[0]}${x.source === 'sheet' ? '' : ' <span class="chip gray">CRM</span>'}</td>
       <td class="num">${N(x.deals)}${x.plan.deals ? `<span class="mu"> / ${N(x.plan.deals)}</span>` : ''}</td>
       ${cell(x.gross, mxG, 'g1')}<td class="num mu">${N(x.expensesTotal)}</td>${cell(x.net, mxN, x.net < 0 ? 'neg' : 'g2')}
-      <td class="num">${marg(x)}</td><td class="num">${chip(x.net, x.plan.net)}</td></tr>`).join(''); }).join('')}</tbody></table></div>
+      <td class="num">${marg(x)}</td><td class="num">${yoy(x)}</td><td class="num">${chip(x.net, x.plan.net)}</td></tr>`).join(''); }).join('')}</tbody></table></div>
   <div class="sub" style="margin-top:6px">Deals: fact / plan. Click a month to open it.</div>`;
 }
 // ───────── team (owner): how inspectors and admins work
