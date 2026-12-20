@@ -178,7 +178,7 @@ const isBoss = () => ME && (ME.role === 'owner' || ME.role === 'admin');
 const PNAV = () => ME.partner && ME.partner.own ? [['partner', 'My commissions'], ['objects', 'My deals'], ['tasks', 'Tasks']] : [['partner', 'My commissions']];
 function drawNav(badge) {
   const a = (v, t, b) => `<a href="#${v}" class="${state.view === v || (v === 'objects' && state.view === 'object') ? 'on' : ''}">${t}${b ? `<span class="badge">${b}</span>` : ''}</a>`;
-  if (ME.role === 'partner') { $('#nav').innerHTML = PNAV().map(([v, t]) => a(v, t)).join('') + `<div class="cap">${esc(ME.partner.name)} · partner</div>`; return; }
+  if (ME.role === 'partner') { $('#nav').innerHTML = PNAV().map(([v, t]) => a(v, t)).join('') + `<div class="cap">${esc(ME.partner.name)} · partner</div><a href="#" onclick="exitPartner();return false" class="sub" style="padding:6px 12px;display:block">Exit partner page</a>`; return; }
   $('#nav').innerHTML = NAV.map(([v, t]) => a(v, t, v === 'dashboard' ? badge : 0)).join('') +
     (ME.role === 'owner' ? '<div class="cap">OWNER ONLY</div>' + OWN.map(([v, t]) => a(v, t)).join('') : '') +
     `<div class="cap">${esc(ME.name)} · ${ME.role}</div>`;
@@ -783,6 +783,7 @@ async function partnerSettings() {
     <div class="tw"><table id="prt"><thead><tr><th>Type</th>${CFG.packages.map((kk) => `<th class="num">${esc(kk)}</th>`).join('')}</tr></thead><tbody>
     ${CFG.ptypes.map((pt) => `<tr><td>${esc(pt)}</td>${CFG.packages.map((kk) => `<td class="num"><input class="btn sm" style="width:90px;text-align:right" data-k="${esc(kk + '|' + pt)}" value="${pr.prices[kk + '|' + pt] ?? ''}" inputmode="decimal"></td>`).join('')}</tr>`).join('')}</tbody></table></div></div>`;
 }
+window.exitPartner = () => { try { localStorage.removeItem('crmPartnerKey'); } catch (e) {} location.replace(location.pathname); };
 window.revokeLink = async (pid) => { if (!confirm('Turn off this partner\'s link? They lose access until you create a new one.')) return; try { await api(`/api/crm/partners/${pid}/revoke`, {method: 'POST', json: {}}); commissions(); } catch (e) { toast(e.message); } };
 
 window.invite = async (pid) => {
@@ -815,6 +816,7 @@ window.setUser = async (id, b) => { try { await api('/api/crm/users/' + id, {met
 
 async function boot() {
   try { CFG = await (await fetch('/api/crm/config')).json(); } catch (e) { $('#main').innerHTML = '<div class="card red">Server not reachable.</div>'; return; }
+  if (location.hash === '#exit') { try { localStorage.removeItem('crmPartnerKey'); } catch (e) {} PKEY = null; history.replaceState(null, '', location.pathname); }
   const km = location.hash.match(/^#key=([\w-]+)/);  // a partner's personal link
   if (km) { PKEY = km[1]; try { localStorage.setItem('crmPartnerKey', PKEY); } catch (e) {} history.replaceState(null, '', location.pathname); }
   if (location.hash.startsWith('#join=')) { history.replaceState(null, '', location.pathname); $('#main').innerHTML = '<div class="card">This link is old. Ask Snaggit for your new personal link.</div>'; return; }
