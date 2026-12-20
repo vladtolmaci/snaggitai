@@ -455,7 +455,7 @@ async def do_patch_object(oid: uuid.UUID, b: dict, u: dict):
         args.append(bool(b["paid"])); sets.append(f"paid=${len(args)}")
         if not b.get("paidAt"):
             sets.append(f"paid_at=case when ${len(args)} then coalesce(paid_at, now()) end")
-    if b.get("paidAt") and u["crm"] == "owner":  # owner: correct the payment date (counts the deal in that month)
+    if b.get("paidAt"):  # the day the money came in: the deal counts in that month
         args.append(datetime.combine(date.fromisoformat(b["paidAt"]), datetime.min.time().replace(hour=12), DUBAI))
         sets.append(f"paid_at=${len(args)}")
     if "customCommission" in b:  # empty = back to the partner's standard %
@@ -1964,7 +1964,21 @@ async def find_object(c, insp) -> uuid.UUID | None:
     if not rows:  # "3214" in the CRM vs "A3214" in the app (tower letter, dashes): same digits and the same building
         digits = re.sub(r"\D", "", unit)
         rows = [r for r in objs if digits and re.sub(r"\D", "", _norm(r["unit"])) == digits and same_bld(r["building"])]
+    if not rows and len(digits) >= 3:  # "541" in the app vs "5-541" (building-unit) in the CRM, same building
+        rows = [r for r in objs if same_bld(r["building"]) and (lambda d: len(d) >= 3 and (d.endswith(digits) or digits.endswith(d)))(re.sub(r"\D", "", _norm(r["unit"])))]
     return rows[0]["id"] if len(rows) == 1 else None
+
+
+def visit_date(meta, created) -> date:
+    """The inspection's date: as typed in the app ("2026-12-17", "1.12.2026", "01/12/2026"), else the day it was started."""
+    meta = meta if isinstance(meta, dict) else json.loads(meta or "{}")
+    s = str(meta.get("date") or "").strip()
+    for f in ("%Y-%m-%d", "%d.%m.%Y", "%d/%m/%Y", "%d-%m-%Y", "%d %b %Y", "%d %B %Y"):
+        try:
+            return datetime.strptime(s[:20], f).date()
+        except ValueError:
+            pass
+    return created.astimezone(DUBAI).date()
 
 
 MAIN_STORAGE = os.environ.get("MAIN_SUPABASE_URL", "https://hyyskrwaerayfaxlecdq.supabase.co").rstrip("/")
@@ -2006,7 +2020,7 @@ async def sync_reports():
     ins = await S.pool.fetch("""select i.id, i.code, i.kind, i.source, i.legacy_id, i.meta from app.inspections i
                                 where i.status='complete' and coalesce(i.done_at, i.updated_at) > now() - interval '180 days'
                                 order by coalesce(i.done_at, i.updated_at)""")
-    n = 0
+    n, fill = 0, []
     for i in ins:
         async with S.pool.acquire() as c:
             oid = await find_object(c, i)
@@ -2014,6 +2028,12 @@ async def sync_reports():
                 continue
             kind = "report_desnag" if i["kind"] == "desnag" else "report_primary"
             if await c.fetchval("select path is not null from app.crm_docs where object_id=$1 and kind=$2", oid, kind):
+                col = "reinspection_date" if i["kind"] == "desnag" else "inspection_date"
+                if await c.fetchval(f"select {col} is null from app.crm_objects where id=$1", oid):
+                    vd = visit_date(i["meta"], await c.fetchval("select created_at from app.inspections where id=$1", i["id"]))
+                    await c.execute(f"update app.crm_objects set {col}=$2 where id=$1 and {col} is null", oid, vd)
+                    await log_event(c, oid, "system", f"{'Re-inspection' if i['kind'] == 'desnag' else 'Inspection'} date {vd:%d %b} taken from Snaggit AI · {i['code']}", None)
+                    fill.append(oid)
                 continue
             if i["source"] == "app":
                 r = await c.fetchrow("""select parts, requested_by from app.reports where inspection_id=$1 and status='done'
@@ -2024,8 +2044,10 @@ async def sync_reports():
         if urls:
             await on_report_done(i["id"], urls, by, quiet=True)
             n += 1
-    if n:
-        S.log.info(f"crm: attached {n} report(s)")
+    for oid in fill:
+        await advance(oid)
+    if n or fill:
+        S.log.info(f"crm: attached {n} report(s), filled {len(fill)} visit date(s)")
 
 
 async def report_loop():
@@ -2045,7 +2067,7 @@ async def on_report_done(iid, urls, uid=None, quiet=False):
         return
     try:
         async with S.pool.acquire() as c, c.transaction():
-            i = await c.fetchrow("select id, kind, code, meta from app.inspections where id=$1", iid)
+            i = await c.fetchrow("select id, kind, code, meta, created_at from app.inspections where id=$1", iid)
             if not i:
                 return
             oid = await find_object(c, i)
@@ -2059,6 +2081,11 @@ async def on_report_done(iid, urls, uid=None, quiet=False):
                                on conflict (object_id, kind) do update set done=true, path=excluded.path, filename=excluded.filename,
                                updated_by=excluded.updated_by, updated_at=now()""", oid, kind, "url:" + "\n".join(urls), name, uid)
             await log_event(c, oid, "doc", f"{DOCS[kind]}: PDF attached from Snaggit AI · {i['code']}", uid)
+            # the visit happened: fill the inspection / re-inspection date if the CRM doesn't have it
+            vd = visit_date(i["meta"], i["created_at"])
+            col = "reinspection_date" if i["kind"] == "desnag" else "inspection_date"
+            if await c.fetchval(f"update app.crm_objects set {col}=$2 where id=$1 and {col} is null returning 1", oid, vd):
+                await log_event(c, oid, "system", f"{'Re-inspection' if i['kind'] == 'desnag' else 'Inspection'} date {vd:%d %b} taken from Snaggit AI · {i['code']}", uid)
         await advance(oid, uid)
     except Exception as e:
         S.log.warning(f"crm report {iid}: {e!r}")

@@ -434,7 +434,12 @@ async function objectView(id) {
   </div>`;
   const reload = () => objectView(id);
   window.patch = async (b) => { try { await api('/api/crm/objects/' + id, {method: 'PATCH', json: b}); reload(); } catch (e) { toast(e.message); } };
-  window.setPaid = (v) => patch({paid: v});
+  // the deal counts in the month the money came in, so ask for that date (not the day the button is pressed)
+  window.setPaid = (v) => { if (!v) { if (confirm('Mark as not paid? The deal leaves that month\'s numbers.')) patch({paid: false}); return; }
+    modal(`<h2 style="margin-bottom:6px">Payment received</h2><div class="sub" style="margin-bottom:12px">The deal counts in the month the money came in.</div>
+      <form id="pf" style="display:flex;flex-direction:column;gap:10px"><label class="f">Received on<input type="date" name="d" required value="${todayISO()}" max="${todayISO()}"></label>
+      <div class="row"><div class="sp"></div><button type="button" class="btn" onclick="closeModal()">Cancel</button><button class="btn pri">Mark paid</button></div></form>`,
+      () => { $('#pf').onsubmit = (e) => { e.preventDefault(); const d = new FormData(e.target).get('d'); closeModal(); patch({paid: true, paidAt: d}); }; }); };
   document.querySelectorAll('form.bk').forEach((f) => f.onsubmit = async (e) => {
     e.preventDefault(); const v = Object.fromEntries(new FormData(f)); const re = f.dataset.k === 'desnag';
     const b = re ? {reinspectionDate: v.d || null, reinspectionTime: v.t || null} : {inspectionDate: v.d || null, inspectionTime: v.t || null};
