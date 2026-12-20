@@ -411,7 +411,7 @@ async function objectView(id) {
           <div><div class="lab">Property</div>${o.ptype ? esc(o.ptype) : '<span class="red">missing</span>'}</div><div><div class="lab">Area</div><b style="font-weight:600">${areaTxt(o)}</b></div>
           <div><div class="lab">Package</div>${esc(o.package)}</div>
           <div style="grid-column:1/-1"><div class="lab">Documents folder</div>${o.driveUrl && /^https:\/\//.test(o.driveUrl) ? `<a href="${esc(o.driveUrl)}" target="_blank" rel="noopener">Open Google Drive folder</a>` : '<span class="sub">—</span>'}${o.imported ? ' <span class="chip gray">imported from Trello</span>' : ''}</div>
-          ${ME.role === 'owner' ? `<div><div class="lab">Package price (incl. VAT)</div><b style="font-weight:600">${fmt(o.price)} AED</b> · <a href="#" onclick="setPaid(${!o.paid});return false">${o.paid ? 'paid' : 'not paid'}</a></div>` : boss ? `<div><div class="lab">Client payment</div><a href="#" onclick="setPaid(${!o.paid});return false">${o.paid ? 'paid' : 'not paid'}</a></div>` : '<div></div>'}
+          ${ME.role === 'owner' ? `<div><div class="lab">Package price (incl. VAT)</div><b style="font-weight:600">${fmt(o.price)} AED</b> · <a href="#" onclick="setPaid(${!o.paid});return false">${o.paid ? 'paid' : 'not paid'}</a>${o.paid ? `<div class="sub" style="margin-top:4px">counts in <b>${mfmt((o.paidAt || '').slice(0, 7))}</b> · paid on <input type="date" value="${o.paidAt || ''}" onchange="this.value&&patch({paidAt:this.value})" style="border:1px solid #CFD8D3;border-radius:6px;height:26px;padding:0 4px"></div>` : '<div class="sub" style="margin-top:4px">counts as a deal once paid</div>'}</div>` : boss ? `<div><div class="lab">Client payment</div><a href="#" onclick="setPaid(${!o.paid});return false">${o.paid ? 'paid' : 'not paid'}</a></div>` : '<div></div>'}
           ${o.finance && ME.role === 'owner' ? `<div style="grid-column:1/-1"><div class="lab">Money</div>${money(o.finance)}</div>` : ''}
           ${o.finance && ME.role === 'partner' ? `<div style="grid-column:1/-1"><div class="lab">Your commission</div><b>${fmt(o.finance.commission)} AED</b> <span class="chip st-${o.finance.status}">${stLabel(o.finance.status)}</span></div>` : ''}
         </div></section>
@@ -571,9 +571,9 @@ async function metrics() {
   const months = [...new Set([...m.months.map((x) => x.month), cur])].sort().reverse();
   $('#main').innerHTML = `
   <div class="row"><div><div class="sub">Visible only to you</div><h1>Metrics</h1></div><div class="sp"></div>
-    <select id="em" class="btn">${months.map((x) => `<option value="${x}">${mfmt(x)}</option>`).join('')}</select><button class="btn gh" id="exp">Export month (.zip)</button></div>
+    <select id="em" class="btn">${months.map((x) => `<option value="${x}">${mfmt(x)}</option>`).join('')}</select><button class="btn gh" id="exp">Month close (.zip)</button></div>
   <div class="kpis">
-    <div class="card kpi"><div class="k">Deals · ${mfmt(cur)}</div><div class="v">${tm.deals}</div><div class="d">projects created this month</div></div>
+    <div class="card kpi"><div class="k">Deals · ${mfmt(cur)}</div><div class="v">${tm.deals}</div><div class="d">deals paid this month</div></div>
     <div class="card kpi"><div class="k">Package value · ${mfmt(cur)}</div><div class="v">${fmt(tm.revenue)}</div><div class="d">AED · ${fmt(tm.paid)} paid</div></div>
     <div class="card kpi"><div class="k">Profit · ${mfmt(cur)}</div><div class="v">${fmt(tm.profit || 0)}</div><div class="d">AED · after VAT ${fmt(tm.vat || 0)} and commissions ${fmt(tm.commissions || 0)}</div></div>
     <div class="card kpi"><div class="k">Active partners</div><div class="v">${m.partners.filter((p) => p.last && (Date.now() - Date.parse(p.last)) / 864e5 <= 60).length}</div><div class="d">a deal in the last 60 days</div></div>
@@ -630,7 +630,7 @@ async function finance() {
   $('#main').innerHTML = `
   <div class="row"><div><div class="sub">Visible only to you · ${sheet ? (m.month >= f.testFrom ? 'test month: typed in, CRM counts shown alongside' : 'typed in, as in the Google Sheet') : 'counted by the CRM from the deals'}</div><h1>Finance</h1></div><div class="sp"></div>
     <div class="mnav"><button class="btn sm" id="pm" ${i ? '' : 'disabled'}>‹</button><b>${mfmt(m.month)}</b><button class="btn sm" id="nm" ${i < all.length - 1 ? '' : 'disabled'}>›</button>
-    ${m.month !== cur ? `<button class="btn sm gh" id="tm">Today</button>` : ''}</div></div>
+    ${m.month !== cur ? `<button class="btn sm gh" id="tm">Today</button>` : ''}<button class="btn sm" id="fexp" title="Deals paid this month with their documents, plus documents added this month to earlier deals">⬇ Month close .zip</button></div></div>
   ${cur < f.crmStart && m.month === cur ? `<div class="ban" style="background:var(--ambbg);color:var(--amb)">Test run: until ${mfmt(f.crmStart)} you type this month in from the sheet; grey “CRM” figures show what the CRM counted. From 1 ${mfmt(f.crmStart)} it counts on its own.</div>` : ''}
   ${m.noPrice ? `<div class="ban">${m.noPrice} deal${m.noPrice === 1 ? '' : 's'} this month ha${m.noPrice === 1 ? 's' : 've'} no package price. <a href="#objects">Open projects</a></div>` : ''}
   <div class="kpis">
@@ -665,6 +665,7 @@ async function finance() {
   $('#pm').onclick = () => open(all[i - 1].month); $('#nm').onclick = () => open(all[i + 1].month);
   if ($('#tm')) $('#tm').onclick = () => open(cur);
   $('#tbl').onclick = () => { FIN.table = !FIN.table; finance(); };
+  $('#fexp').onclick = async () => { toast('Preparing the archive…'); try { const r = await api('/api/crm/export?month=' + m.month, {raw: true}); const bl = await r.blob(); const a = document.createElement('a'); a.href = URL.createObjectURL(bl); a.download = `snaggit-${m.month}.zip`; document.body.append(a); a.click(); a.remove(); } catch (e) { toast(e.message); } };
   $('#main').querySelectorAll('[data-m]').forEach((el) => el.onclick = () => { open(el.dataset.m); window.scrollTo(0, 0); });
   const save = async (inp, url, body) => {
     if (inp.value === inp.defaultValue) return;

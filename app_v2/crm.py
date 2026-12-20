@@ -283,6 +283,7 @@ def ser(o, u) -> dict:
     }
     if u["crm"] in ("owner", "admin", "partner"):
         r["paid"] = o["paid"]
+        r["paidAt"] = iso(o["paid_at"].astimezone(DUBAI).date()) if o.get("paid_at") else None
     if u["crm"] == "owner":
         r["price"] = float(o["package_price"])
     if u["crm"] in ("owner", "partner"):
@@ -449,8 +450,13 @@ async def do_patch_object(oid: uuid.UUID, b: dict, u: dict):
         except ValueError:
             raise HTTPException(400, "Package price must be a number")
         sets.append(f"package_price=${len(args)}")
-    if "paid" in b:
+    if "paid" in b:  # the deal counts in the month it is paid
         args.append(bool(b["paid"])); sets.append(f"paid=${len(args)}")
+        if not b.get("paidAt"):
+            sets.append(f"paid_at=case when ${len(args)} then coalesce(paid_at, now()) end")
+    if b.get("paidAt") and u["crm"] == "owner":  # owner: correct the payment date (counts the deal in that month)
+        args.append(datetime.combine(date.fromisoformat(b["paidAt"]), datetime.min.time().replace(hour=12), DUBAI))
+        sets.append(f"paid_at=${len(args)}")
     if "customCommission" in b:  # empty = back to the partner's standard %
         v = str(b["customCommission"] if b["customCommission"] is not None else "").strip()
         try:
@@ -1084,11 +1090,11 @@ async def dashboard(req: Request):
 @router.get("/api/crm/metrics")
 async def metrics(req: Request):
     u = await who(req); need(u, "owner")
-    months = await S.pool.fetch("""select to_char(created_at at time zone 'Asia/Dubai', 'YYYY-MM') m, count(*) deals,
+    months = await S.pool.fetch("""select to_char(paid_at at time zone 'Asia/Dubai', 'YYYY-MM') m, count(*) deals,
                                    sum(package_price) revenue, sum(package_price) filter (where paid) paid,
                                    count(*) filter (where kind='handover') handovers, count(*) filter (where kind='inspection') inspections,
                                    coalesce(sum((select sum(amount) from app.crm_commissions m where m.object_id=o.id)), 0) comm
-                                   from app.crm_objects o where status<>'cancelled' group by 1 order by 1""")
+                                   from app.crm_objects o where status<>'cancelled' and paid and paid_at is not null group by 1 order by 1""")
     ch = await S.pool.fetch("""select channel, count(*) deals, sum(package_price) revenue from app.crm_objects
                                where status<>'cancelled' group by 1 order by 2 desc""")
     pa = await S.pool.fetch("""select p.name, p.kind, count(o.*) deals, coalesce(sum(o.package_price),0) revenue,
@@ -1138,13 +1144,13 @@ async def finance(req: Request):
     exp = {}
     for r in await S.pool.fetch("select month, category, amount from app.crm_expenses"):
         exp.setdefault(r["month"], {})[r["category"]] = float(r["amount"])
-    deals = await S.pool.fetch("""select to_char(o.created_at at time zone 'Asia/Dubai','YYYY-MM') m, o.package_price, o.kind, o.partner_id,
+    deals = await S.pool.fetch("""select to_char(o.paid_at at time zone 'Asia/Dubai','YYYY-MM') m, o.package_price, o.kind, o.partner_id,
                                   coalesce((select sum(case when m.custom then coalesce(m.standard_amount, m.amount) else m.amount end)
                                             from app.crm_commissions m where m.object_id=o.id), 0) payout,
                                   coalesce((select sum(greatest(m.amount - coalesce(m.standard_amount, m.amount), 0))
                                             from app.crm_commissions m where m.object_id=o.id and m.custom), 0) topup
-                                  from app.crm_objects o where o.status<>'cancelled'
-                                  and to_char(o.created_at at time zone 'Asia/Dubai','YYYY-MM') >= $1""", TEST_FROM)
+                                  from app.crm_objects o where o.status<>'cancelled' and o.paid and o.paid_at is not null
+                                  and to_char(o.paid_at at time zone 'Asia/Dubai','YYYY-MM') >= $1""", TEST_FROM)
     insp = {r["m"]: r for r in await S.pool.fetch("""
         with d as (select distinct on (lower(regexp_replace(coalesce(i.meta->>'project',''),'\\W','','g')),
                                        lower(regexp_replace(coalesce(i.meta->>'unit',''),'\\W','','g')), i.kind,
@@ -1407,35 +1413,54 @@ async def team(req: Request, month: str = ""):
 
 @router.get("/api/crm/export")
 async def export(req: Request, month: str):
-    """ZIP: <YYYY-MM>/<Client — Building Unit>/<Document>.<ext> for objects created in that month."""
+    """Month close, ZIP:
+    <YYYY-MM> deals/<Client — Building Unit>/<Document>   deals paid this month, with all their documents
+    Added in <YYYY-MM> to earlier months/<deal's month>/<Client — Building Unit>/<Document>   documents uploaded this month
+        to deals paid in an earlier month, to add to those months' folders
+    Deals.csv   one line per document with its deal, month and upload date."""
     u = await who(req); need(u, "owner")
     if not re.fullmatch(r"\d{4}-\d{2}", month):
         raise HTTPException(400, "month = YYYY-MM")
-    rows = await S.pool.fetch("""select o.client_name, o.building, o.unit, d.kind, d.path, d.filename from app.crm_objects o
-                                 join app.crm_docs d on d.object_id=o.id and d.path is not null
-                                 where to_char(o.created_at at time zone 'Asia/Dubai', 'YYYY-MM') = $1 order by o.client_name""", month)
+    y, m = map(int, month.split("-"))
+    a = datetime(y, m, 1, tzinfo=DUBAI); z = datetime(y + (m == 12), m % 12 + 1, 1, tzinfo=DUBAI)
+    base = """select o.client_name, o.building, o.unit, o.package, o.package_price, to_char(o.paid_at at time zone 'Asia/Dubai','YYYY-MM') pm,
+                     d.kind, d.path, d.filename, d.updated_at from app.crm_objects o
+              join app.crm_docs d on d.object_id=o.id and d.path is not null where o.paid and o.status<>'cancelled' and """
+    now_ = await S.pool.fetch(base + "o.paid_at >= $1 and o.paid_at < $2 order by o.client_name", a, z)
+    late = await S.pool.fetch(base + "o.paid_at < $1 and d.updated_at >= $1 and d.updated_at < $2 order by pm, o.client_name", a, z)
     buf = io.BytesIO()
-    safe = lambda s: re.sub(r"[^\w .\-]+", "_", s).strip()[:80]
-    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
-        for r in rows:
-            folder = f"{month}/{safe(r['client_name'])} — {safe(r['building'])} {safe(r['unit'])}/{safe(DOCS.get(r['kind'], r['kind']))}"
+    safe = lambda s: re.sub(r"[^\w .\-]+", "_", s or "").strip()[:80]
+    lines = ["section,deal_month,client,building,unit,package,price_incl_vat,document,uploaded"]
+    async with httpx.AsyncClient(timeout=120, follow_redirects=True) as h:
+        async def put(z, folder, r):
             if r["path"].startswith("url:"):  # report PDF kept by Snaggit AI
                 links = r["path"][4:].split("\n")
-                async with httpx.AsyncClient(timeout=120, follow_redirects=True) as h:
-                    for n, link in enumerate(links, 1):
-                        if ".supabase.co/" not in link:
-                            continue  # Google Drive links need the owner's sign-in: not downloadable here
-                        got = await h.get(link)
-                        if got.status_code < 300:
-                            z.writestr(folder + (f" part {n}" if len(links) > 1 else "") + ".pdf", got.content)
-                continue
+                for n, link in enumerate(links, 1):
+                    if ".supabase.co/" not in link:
+                        continue  # Google Drive links need the owner's sign-in: not downloadable here
+                    got = await h.get(link)
+                    if got.status_code < 300:
+                        z.writestr(folder + (f" part {n}" if len(links) > 1 else "") + ".pdf", got.content)
+                return
             got = await S.storage_call("GET", f"object/authenticated/{DOC_BKT}/{r['path']}")
-            if got.status_code >= 300:
-                continue
-            ext = os.path.splitext(r["filename"] or "")[1][:10]
-            z.writestr(folder + ext, got.content)
-        if not rows:
-            z.writestr(f"{month}/README.txt", "No documents uploaded for objects created this month.")
+            if got.status_code < 300:
+                z.writestr(folder + os.path.splitext(r["filename"] or "")[1][:10], got.content)
+
+        with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+            for sec, rows, top in (("this month", now_, f"{month} deals"), ("added later", late, f"Added in {month} to earlier months")):
+                for r in rows:
+                    deal = f"{safe(r['client_name'])} — {safe(r['building'])} {safe(r['unit'])}"
+                    doc = safe(DOCS.get(r["kind"], r["kind"]))
+                    folder = f"{top}/{deal}/{doc}" if sec == "this month" else f"{top}/{r['pm']}/{deal}/{doc}"
+                    await put(zf, folder, r)
+                    lines.append(",".join('"' + str(x).replace('"', "'") + '"' for x in (
+                        sec, r["pm"], r["client_name"], r["building"], r["unit"], r["package"], r["package_price"], DOCS.get(r["kind"], r["kind"]),
+                        r["updated_at"].astimezone(DUBAI).strftime("%Y-%m-%d"))))
+            zf.writestr("Deals.csv", "\ufeff" + "\n".join(lines))
+            zf.writestr("README.txt", f"Snaggit month close {month}\n\n"
+                        f"{month} deals: deals marked paid in {month} ({len({(r['client_name'], r['unit']) for r in now_})}), with all their documents.\n"
+                        f"Added in {month} to earlier months: documents uploaded in {month} to deals paid before {month} "
+                        f"({len(late)} files). Add them to those months' folders.\n")
     buf.seek(0)
     return StreamingResponse(buf, media_type="application/zip", headers={"Content-Disposition": f'attachment; filename="snaggit-{month}.zip"'})
 
@@ -1681,9 +1706,9 @@ async def partners_stats(req: Request):
     now = datetime.now(DUBAI)
     months = [_months_back(now.strftime("%Y-%m"), k) for k in range(5, -1, -1)]
     ps = await S.pool.fetch("select id, name, pct, club_pct, parent_id, access_hash is not null has_link, last_seen_at from app.crm_partners order by name")
-    ds = await S.pool.fetch("""select o.partner_id, o.created_at, o.package_price from app.crm_objects o
+    ds = await S.pool.fetch("""select o.partner_id, o.created_at, o.paid_at, o.package_price from app.crm_objects o
                                where o.partner_id is not null and o.status<>'cancelled'""")
-    cm = await S.pool.fetch("""select m.partner_id, m.amount, m.paid_out_at, o.paid, o.created_at from app.crm_commissions m
+    cm = await S.pool.fetch("""select m.partner_id, m.amount, m.paid_out_at, o.paid, coalesce(o.paid_at, o.created_at) created_at from app.crm_commissions m
                                join app.crm_objects o on o.id=m.object_id where o.status<>'cancelled'""")
     mk = lambda d: d.astimezone(DUBAI).strftime("%Y-%m")
     out = []
@@ -1700,7 +1725,9 @@ async def partners_stats(req: Request):
         mc = [r for r in cm if r["partner_id"] == p["id"]]
         bym = {}
         for d in mine:
-            x = bym.setdefault(mk(d["created_at"]), {"deals": 0, "gross": 0.0, "earned": 0.0, "due": 0.0})
+            if not d["paid_at"]:
+                continue  # a deal counts in the month it is paid
+            x = bym.setdefault(mk(d["paid_at"]), {"deals": 0, "gross": 0.0, "earned": 0.0, "due": 0.0})
             x["deals"] += 1; x["gross"] += float(d["package_price"] or 0)
         for r in mc:
             x = bym.setdefault(mk(r["created_at"]), {"deals": 0, "gross": 0.0, "earned": 0.0, "due": 0.0})
@@ -1717,8 +1744,8 @@ async def partners_stats(req: Request):
                     "seen": iso(p["last_seen_at"].astimezone(DUBAI).date()) if p["last_seen_at"] else None})
     total_m = await S.pool.fetchval("""select count(*) from app.crm_objects where status<>'cancelled'
                                        and to_char(created_at at time zone 'Asia/Dubai','YYYY-MM')=$1""", months[-1])
-    per_m = {r["m"]: r["n"] for r in await S.pool.fetch("""select to_char(created_at at time zone 'Asia/Dubai','YYYY-MM') m, count(*) n
-                                                            from app.crm_objects where status<>'cancelled' group by 1""")}
+    per_m = {r["m"]: r["n"] for r in await S.pool.fetch("""select to_char(paid_at at time zone 'Asia/Dubai','YYYY-MM') m, count(*) n
+                                                            from app.crm_objects where status<>'cancelled' and paid_at is not null group by 1""")}
     return {"partners": out, "months": months, "dealsThisMonth": total_m, "dealsByMonth": per_m}
 
 
