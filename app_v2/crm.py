@@ -406,7 +406,11 @@ EDITABLE = {"client_name": 120, "client_phone": 40, "client_email": 120, "client
 @router.patch("/api/crm/objects/{oid}")
 async def patch_object(oid: uuid.UUID, req: Request):
     u = await who(req); need(u, "owner", "admin")
-    b = await req.json()
+    return await do_patch_object(oid, await req.json(), u)
+
+
+async def do_patch_object(oid: uuid.UUID, b: dict, u: dict):
+    """Edit a project. Also used by the Telegram assistant (u = the manager who asked)."""
     sets, args = [], []
     for k, n in EDITABLE.items():
         if k in b:
@@ -714,7 +718,10 @@ async def tasks(req: Request, mine: int = 0):
 @router.post("/api/crm/tasks")
 async def add_task(req: Request):
     u = await who(req)
-    b = await req.json()
+    return await do_add_task(await req.json(), u)
+
+
+async def do_add_task(b: dict, u: dict):
     title = clean(b.get("title"), 300)
     if not title or not b.get("due"):
         raise HTTPException(400, "title and due date are required")
@@ -735,7 +742,10 @@ async def add_task(req: Request):
 @router.patch("/api/crm/tasks/{tid}")
 async def patch_task(tid: uuid.UUID, req: Request):
     u = await who(req)
-    b = await req.json()
+    return await do_patch_task(tid, await req.json(), u)
+
+
+async def do_patch_task(tid: uuid.UUID, b: dict, u: dict):
     t = await S.pool.fetchrow("select * from app.crm_tasks where id=$1", tid)
     if not t:
         raise HTTPException(404, "task not found")

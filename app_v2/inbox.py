@@ -302,5 +302,263 @@ def register(tg):
     from telegram.ext import CommandHandler, MessageHandler, CallbackQueryHandler, filters
     tg.add_handler(CommandHandler("inbox", cmd_inbox))
     S.log.info(f"document inbox: {'on, ' + MODEL if enabled() else 'off (no ANTHROPIC_API_KEY)'}")
+    register_voice(tg)
     tg.add_handler(MessageHandler(filters.Document.ALL | filters.PHOTO, on_file))
     tg.add_handler(CallbackQueryHandler(on_button, pattern=r"^ibx:"))
+
+
+# ─────────────────────────────── voice / text assistant ───────────────────────────────
+# A manager says (or types, in private) what happened: notes, tasks, moved tasks, visit dates, payment.
+# Speech -> text with OpenAI, text -> actions with Claude Haiku, then the manager confirms with one button.
+STT_MODEL = os.environ.get("STT_MODEL", "gpt-4o-mini-transcribe")
+STT_PER_MIN = 0.003  # USD per audio minute
+_plans = {}  # id -> {"actions": [...], "u": user dict, "text": ...}
+
+
+def voice_enabled() -> bool:
+    return enabled() and bool(os.environ.get("OPENAI_API_KEY"))
+
+
+async def _transcribe(raw: bytes, fname: str) -> str:
+    global _ai
+    if _ai is None:
+        _ai = httpx.AsyncClient(timeout=httpx.Timeout(90, connect=10))
+    r = await _ai.post("https://api.openai.com/v1/audio/transcriptions",
+                       headers={"Authorization": f"Bearer {os.environ['OPENAI_API_KEY']}"},
+                       data={"model": STT_MODEL}, files={"file": (fname, raw, "audio/ogg")})
+    if r.status_code >= 300:
+        raise RuntimeError(f"STT HTTP {r.status_code}: {r.text[:200]}")
+    return (r.json().get("text") or "").strip()
+
+
+async def _context():
+    from datetime import datetime
+    projects = await _projects()
+    tasks = await S.pool.fetch("""select t.id, t.title, t.due, t.object_id, x.name, o.building, o.unit from app.crm_tasks t
+                                  left join app.inspectors x on x.id=t.assignee_id left join app.crm_objects o on o.id=t.object_id
+                                  where t.done_at is null order by t.due limit 150""")
+    team = await S.pool.fetch("select id, name, telegram_id from app.inspectors where approved order by name")
+    now = datetime.now(crm.DUBAI)
+    return projects, tasks, team, now
+
+
+async def _plan(text: str, projects, tasks, team, now) -> dict:
+    lst = "\n".join(f"{i}. {p['client_name'] or '?'} | {p['building'] or ''} | unit {p['unit'] or ''}" for i, p in enumerate(projects, 1))
+    tl = "\n".join(f"{i}. {t['title']} | due {t['due']} | {(t['building'] or '') + ' ' + (t['unit'] or '')} | {t['name'] or ''}"
+                   for i, t in enumerate(tasks, 1)) or "(none)"
+    tm = "\n".join(f"{i}. {S.shown_name(m['name'], m['telegram_id'])}" for i, m in enumerate(team, 1))
+    prompt = f"""You are the CRM assistant of Snaggit, a property snagging company in Dubai. Today is {now:%A %Y-%m-%d}, time {now:%H:%M} (Dubai).
+A manager said (transcribed, may mix Russian and English):
+\"\"\"{text}\"\"\"
+
+Turn it into CRM actions. Use only what was said; never invent. Resolve relative dates ("tomorrow", "в пятницу") from today.
+Projects (number. client | building | unit):
+{lst}
+
+Open tasks (number. title | due | project | assignee):
+{tl}
+
+Team (number. name):
+{tm}
+
+Action types:
+- note: a note in a project's history (text)
+- task: new task (text = short title, due date, assignee number if named, project if mentioned)
+- task_done: an open task is done (task number)
+- task_move: move an open task to another date (task number, due)
+- visit: set the inspection or re-inspection (de-snagging) date and time of a project (visit, date, time HH:MM if said)
+- paid: client paid / has not paid (paid true/false)
+If a project or task can't be identified, leave its number null. Write titles and notes in the language the manager used."""
+    tool = {"name": "crm_actions", "description": "Actions to apply in the CRM.", "input_schema": {"type": "object", "properties": {
+        "actions": {"type": "array", "items": {"type": "object", "properties": {
+            "type": {"type": "string", "enum": ["note", "task", "task_done", "task_move", "visit", "paid"]},
+            "project": {"type": ["integer", "null"]}, "task": {"type": ["integer", "null"]},
+            "assignee": {"type": ["integer", "null"]}, "text": {"type": "string"},
+            "due": {"type": "string", "description": "YYYY-MM-DD"}, "visit": {"type": "string", "enum": ["inspection", "reinspection"]},
+            "date": {"type": "string", "description": "YYYY-MM-DD"}, "time": {"type": "string", "description": "HH:MM or empty"},
+            "paid": {"type": "boolean"}}, "required": ["type"]}}}, "required": ["actions"]}}
+    global _ai
+    if _ai is None:
+        _ai = httpx.AsyncClient(timeout=httpx.Timeout(90, connect=10))
+    r = await _ai.post("https://api.anthropic.com/v1/messages", json={
+        "model": MODEL, "max_tokens": 800, "tools": [tool], "tool_choice": {"type": "tool", "name": "crm_actions"},
+        "messages": [{"role": "user", "content": prompt}]},
+        headers={"x-api-key": os.environ["ANTHROPIC_API_KEY"], "anthropic-version": "2023-06-01"})
+    if r.status_code >= 300:
+        raise RuntimeError(f"AI HTTP {r.status_code}: {r.text[:200]}")
+    j = r.json()
+    out = next((dict(b.get("input") or {}) for b in j.get("content", []) if b.get("type") == "tool_use"), {"actions": []})
+    u = j.get("usage", {})
+    pi, po = PRICE.get(j.get("model", MODEL), PRICE["claude-haiku-5-5"])
+    out["_cost"] = (u.get("input_tokens", 0) * pi + u.get("output_tokens", 0) * po) / 1e6
+    return out
+
+
+def _pick(seq, n):
+    return seq[n - 1] if isinstance(n, int) and 1 <= n <= len(seq) else None
+
+
+def _resolve(acts, projects, tasks, team):
+    """Turn numbers into rows; drop what can't be done. Returns (ready, problems)."""
+    from datetime import date
+    ok, bad = [], []
+    for a in acts:
+        t = a.get("type")
+        p, tk, who = _pick(projects, a.get("project")), _pick(tasks, a.get("task")), _pick(team, a.get("assignee"))
+        def d(k):
+            try:
+                return date.fromisoformat((a.get(k) or "")[:10]).isoformat()
+            except ValueError:
+                return None
+        x = {"type": t, "p": p, "task": tk, "who": who, "text": (a.get("text") or "").strip()[:300]}
+        if t == "note" and p and x["text"]:
+            ok.append(x)
+        elif t == "task" and x["text"] and d("due"):
+            x["due"] = d("due"); ok.append(x)
+        elif t == "task_done" and tk:
+            ok.append(x)
+        elif t == "task_move" and tk and d("due"):
+            x["due"] = d("due"); ok.append(x)
+        elif t == "visit" and p and d("date"):
+            tm = (a.get("time") or "").strip()[:5]
+            x.update(visit=a.get("visit") or "inspection", date=d("date"), time=tm if re.fullmatch(r"([01]\d|2[0-3]):[0-5]\d", tm) else "")
+            ok.append(x)
+        elif t == "paid" and p and isinstance(a.get("paid"), bool):
+            x["paid"] = a["paid"]; ok.append(x)
+        else:
+            bad.append(t or "?")
+    return ok, bad
+
+
+def _pl(p):
+    return html.escape(_label(p)) if p else "no project"
+
+
+def _line(x):
+    t = x["type"]
+    if t == "note":
+        return f"📝 Note · {_pl(x['p'])}: {html.escape(x['text'])}"
+    if t == "task":
+        return (f"📌 Task: {html.escape(x['text'])} · due {x['due']}" + (f" · {_pl(x['p'])}" if x["p"] else "")
+                + (f" · {html.escape(S.shown_name(x['who']['name'], x['who']['telegram_id']))}" if x["who"] else " · you"))
+    if t == "task_done":
+        return f"✅ Done: {html.escape(x['task']['title'])}"
+    if t == "task_move":
+        return f"↪️ Move: {html.escape(x['task']['title'])} → {x['due']}"
+    if t == "visit":
+        return f"🗓 {'Re-inspection' if x['visit'] == 'reinspection' else 'Inspection'} · {_pl(x['p'])}: {x['date']}" + (f" {x['time']}" if x["time"] else "")
+    if t == "paid":
+        return f"💳 {_pl(x['p'])}: client {'paid' if x['paid'] else 'has not paid'}"
+    return t
+
+
+async def _apply(x, u):
+    t = x["type"]
+    if t == "note":
+        async with S.pool.acquire() as c:
+            await crm.log_event(c, x["p"]["id"], "comment", x["text"], u["id"], "telegram")
+    elif t == "task":
+        b = {"title": x["text"], "due": x["due"]}
+        if x["p"]:
+            b["objectId"] = x["p"]["id"].hex
+        if x["who"]:
+            b["assigneeId"] = x["who"]["id"].hex
+        await crm.do_add_task(b, u)
+    elif t == "task_done":
+        await crm.do_patch_task(x["task"]["id"], {"done": True}, u)
+    elif t == "task_move":
+        await crm.do_patch_task(x["task"]["id"], {"due": x["due"]}, u)
+    elif t == "visit":
+        k = "reinspection" if x["visit"] == "reinspection" else "inspection"
+        await crm.do_patch_object(x["p"]["id"], {f"{k}Date": x["date"], f"{k}Time": x["time"]}, u)
+    elif t == "paid":
+        await crm.do_patch_object(x["p"]["id"], {"paid": x["paid"]}, u)
+
+
+async def on_voice(update, ctx):
+    from telegram import InlineKeyboardButton, InlineKeyboardMarkup
+    msg = update.effective_message
+    if not msg or not update.effective_user:
+        return
+    private = update.effective_chat.type == "private"
+    if not private and not (msg.voice or msg.audio):
+        return  # in groups only voice notes; typed chat stays chat
+    if not private and not await S.pool.fetchval("select 1 from app.crm_inbox_chats where chat_id=$1", update.effective_chat.id):
+        return
+    who = await _sender(update.effective_user.id)
+    if not who:
+        if private:
+            await msg.reply_text("Only Snaggit managers can use the assistant.")
+        return
+    a = msg.voice or msg.audio
+    if a and not voice_enabled():
+        await msg.reply_text("Voice notes are off: OPENAI_API_KEY is not set.")
+        return
+    if not enabled():
+        return
+    note = await msg.reply_text("🎧 Listening…" if a else "⏳ Thinking…")
+    try:
+        stt = 0.0
+        if a:
+            if (a.file_size or 0) > MAX_BYTES:
+                await note.edit_text("Voice note is over 20 MB.")
+                return
+            raw = bytes(await (await ctx.bot.get_file(a.file_id)).download_as_bytearray())
+            text = await _transcribe(raw, "voice.ogg")
+            stt = (a.duration or 0) / 60 * STT_PER_MIN
+        else:
+            text = (msg.text or "").strip()
+        if not text:
+            await note.edit_text("I couldn't hear anything in it.")
+            return
+        projects, tasks, team, now = await _context()
+        res = await _plan(text, projects, tasks, team, now)
+        ok, bad = _resolve(res.get("actions") or [], projects, tasks, team)
+        cost = f"\n<i>{STT_MODEL + ' $' + format(stt, '.4f') + ' · ' if a else ''}{MODEL} ${res['_cost']:.4f}</i>"
+        S.log.info(f"assistant: {len(ok)} actions, skipped {bad}, stt=${stt:.4f} ai=${res['_cost']:.4f}")
+        heard = f"🗣 <i>{html.escape(text[:600])}</i>\n\n" if a else ""
+        if not ok:
+            await note.edit_text(heard + "I didn't find anything to change in the CRM." + (" Not clear: " + ", ".join(bad) if bad else "") + cost,
+                                 parse_mode="HTML")
+            return
+        pid = uuid.uuid4().hex[:12]
+        u = {"id": who["id"], "name": who["name"], "crm": "owner" if update.effective_user.id in crm.OWNERS else "admin"}
+        _plans[pid] = {"ok": ok, "u": u, "tg": update.effective_user.id}
+        kb = InlineKeyboardMarkup([[InlineKeyboardButton("✅ Do it", callback_data=f"vx:{pid}:y"),
+                                    InlineKeyboardButton("✖ Cancel", callback_data=f"vx:{pid}:n")]])
+        await note.edit_text(heard + "\n".join(_line(x) for x in ok) + (f"\n\nNot clear, skipped: {', '.join(bad)}" if bad else "") + cost,
+                             parse_mode="HTML", reply_markup=kb)
+    except Exception as e:
+        S.log.warning(f"assistant: {e!r}")
+        await note.edit_text("Something went wrong. Try again or do it in the CRM.")
+
+
+async def on_plan(update, ctx):
+    q = update.callback_query
+    _, pid, yn = (q.data or "::").split(":")
+    plan = _plans.get(pid)
+    if not plan or q.from_user.id != plan["tg"]:
+        await q.answer("Expired, or not yours.", show_alert=True)
+        return
+    await q.answer()
+    _plans.pop(pid, None)
+    body = q.message.text_html if q.message else ""
+    if yn != "y":
+        await q.edit_message_text(body + "\n\n✖ Cancelled", parse_mode="HTML")
+        return
+    done, fail = 0, []
+    for x in plan["ok"]:
+        try:
+            await _apply(x, plan["u"])
+            done += 1
+        except Exception as e:
+            S.log.warning(f"assistant apply {x['type']}: {e!r}")
+            fail.append(x["type"])
+    await q.edit_message_text(body + f"\n\n✅ Done: {done}" + (f" · failed: {', '.join(fail)}" if fail else ""), parse_mode="HTML")
+
+
+def register_voice(tg):
+    from telegram.ext import MessageHandler, CallbackQueryHandler, filters
+    tg.add_handler(MessageHandler(filters.VOICE | filters.AUDIO | (filters.TEXT & ~filters.COMMAND & filters.ChatType.PRIVATE), on_voice))
+    tg.add_handler(CallbackQueryHandler(on_plan, pattern=r"^vx:"))
+    S.log.info(f"assistant: {'voice on, ' + STT_MODEL if voice_enabled() else 'voice off (no OPENAI_API_KEY)'}")
