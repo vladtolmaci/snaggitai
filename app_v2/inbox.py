@@ -83,9 +83,18 @@ Document kinds:
 Look everywhere for the building and unit: file names (e.g. Report_Azura_1503_19-12-2026.pdf = building Azura, unit 1503),
 chat titles in screenshots, headers, addresses. A screenshot of a chat (WhatsApp, Telegram, e-mail) where a Snaggit report
 PDF is sent is "sent_primary" (use it also for re-inspection reports; the system decides which). Names of people chatting are
-usually not the client. Answer with JSON only:
-{{"kind": "<kind>", "project": <number or null>, "sure": true|false, "client": "<client name if seen>", "building": "<building if seen>", "unit": "<unit number if seen>", "what": "<5-10 words: what it is, amount if any>"}}
+usually not the client. Call file_document with what you found.
 "sure" is true if the unit + building, or the client name, clearly match exactly one project."""
+    tool = {"name": "file_document", "description": "File the document into a CRM project.",
+            "input_schema": {"type": "object", "properties": {
+                "kind": {"type": "string", "enum": KINDS + ["other"]},
+                "project": {"type": ["integer", "null"], "description": "number of the matching project, or null"},
+                "sure": {"type": "boolean"},
+                "client": {"type": "string", "description": "client name if seen, else empty"},
+                "building": {"type": "string", "description": "building / project name if seen, else empty"},
+                "unit": {"type": "string", "description": "unit number if seen, else empty"},
+                "what": {"type": "string", "description": "5-10 words: what it is, amount if any"}},
+                "required": ["kind", "project", "sure", "building", "unit", "what"]}}
     block = ({"type": "document", "source": {"type": "base64", "media_type": "application/pdf", "data": base64.b64encode(raw).decode()}}
              if mime == "application/pdf" else
              {"type": "image", "source": {"type": "base64", "media_type": mime, "data": base64.b64encode(raw).decode()}})
@@ -93,14 +102,21 @@ usually not the client. Answer with JSON only:
     if _ai is None:
         _ai = httpx.AsyncClient(timeout=httpx.Timeout(90, connect=10))
     r = await _ai.post("https://api.anthropic.com/v1/messages", json={
-        "model": MODEL, "max_tokens": 300, "messages": [{"role": "user", "content": [block, {"type": "text", "text": prompt}]}]},
+        "model": MODEL, "max_tokens": 400, "tools": [tool], "tool_choice": {"type": "tool", "name": "file_document"},
+        "messages": [{"role": "user", "content": [block, {"type": "text", "text": prompt}]}]},
         headers={"x-api-key": os.environ["ANTHROPIC_API_KEY"], "anthropic-version": "2023-06-01"})
     if r.status_code >= 300:
         raise RuntimeError(f"AI HTTP {r.status_code}: {r.text[:200]}")
     j = r.json()
-    txt = "".join(b.get("text", "") for b in j.get("content", []))
-    m = re.search(r"\{.*\}", txt, re.S)
-    out = json.loads(m.group(0)) if m else {}
+    out = next((dict(b.get("input") or {}) for b in j.get("content", []) if b.get("type") == "tool_use"), None)
+    if out is None:  # no tool call: try JSON in the text, and log what came back
+        txt = "".join(b.get("text", "") for b in j.get("content", []))
+        S.log.warning(f"inbox AI: no tool call, stop={j.get('stop_reason')} text={txt[:300]!r}")
+        m = re.search(r"\{.*\}", txt, re.S)
+        try:
+            out = json.loads(m.group(0)) if m else {}
+        except ValueError:
+            out = {}
     u = j.get("usage", {})
     pi, po = PRICE.get(j.get("model", MODEL), PRICE["claude-haiku-5-5"])
     out["_cost"] = (u.get("input_tokens", 0) * pi + u.get("output_tokens", 0) * po) / 1e6
