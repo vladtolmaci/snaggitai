@@ -36,14 +36,18 @@ DOCS = {  # kind -> label
     "sent_primary": "Report sent to client (screenshot)", "dev_primary": "Logged in developer's system",
     "sent_desnag": "Re-inspection report sent to client (screenshot)", "dev_desnag": "Re-inspection logged in developer's system",
     "details": "Client phone, e-mail, type and area",
+    "invoice": "Invoice / payment receipt", "invoice_2": "Second invoice / receipt",
 }
 GROUPS = {  # what the object card shows, in order
     "handover": [("Documents", ["passport", "eid", "oqood", "contact", "contract"]),
                  ("Reports", ["report_primary", "sent_primary", "dev_primary", "report_desnag", "sent_desnag", "dev_desnag"]),
-                 ("Handover prep", ["dewa", "chiller", "service_charge", "poa", "handover"])],
-    "inspection": [("Documents", ["contact", "contract"]), ("Reports", ["report_primary", "sent_primary", "dev_primary"])],
+                 ("Handover prep", ["dewa", "chiller", "service_charge", "poa", "handover"]),
+                 ("Invoices & payments", ["invoice", "invoice_2"])],
+    "inspection": [("Documents", ["contact", "contract"]), ("Reports", ["report_primary", "sent_primary", "dev_primary"]),
+                   ("Invoices & payments", ["invoice", "invoice_2"])],
     "care": [("Documents", ["contact", "contract"]),
-             ("Reports", ["report_primary", "sent_primary", "dev_primary", "report_desnag", "sent_desnag", "dev_desnag"])],
+             ("Reports", ["report_primary", "sent_primary", "dev_primary", "report_desnag", "sent_desnag", "dev_desnag"]),
+             ("Invoices & payments", ["invoice", "invoice_2"])],
 }
 GATES = {  # to leave stage N you need these done (and "date" = inspection date set)
     "handover": {1: ["passport", "eid", "oqood", "contact", "contract"], 2: ["date"],

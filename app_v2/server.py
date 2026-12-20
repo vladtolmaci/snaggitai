@@ -558,6 +558,7 @@ async def inspectors(req: Request):
 
 
 from . import crm as _crm  # CRM routes must come before the static catch-all below
+from . import inbox as _inbox
 app.include_router(_crm.router)
 
 
@@ -811,6 +812,7 @@ async def startup():
     tg = ApplicationBuilder().token(BOT_TOKEN).build()
     tg.add_handler(CommandHandler("start", cmd_start))
     tg.add_handler(CommandHandler("crm", _crm.cmd_crm))
+    _inbox.register(tg)
     await tg.initialize(); await tg.start()
     await tg.updater.start_polling(drop_pending_updates=True)
     if WEBAPP_URL:
