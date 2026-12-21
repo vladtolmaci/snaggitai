@@ -848,9 +848,9 @@ const money = (f) => `<div class="tw"><table><tbody>
 // month switcher shared by partner pages: '' = all time
 function monthBar(sel, cur, first, key) {
   const lab = sel ? mfmt(sel) : 'All time';
-  return `<div class="mnav" data-mb="${key}"><button class="btn sm ${sel ? '' : 'pri'}" data-mv="">All time</button>
-    <button class="btn sm" data-mv="${sel ? shiftM(sel, -1) : shiftM(cur, -1)}" ${sel && sel <= first ? 'disabled' : ''}>‹</button><b>${lab}</b>
-    <button class="btn sm" data-mv="${sel ? shiftM(sel, 1) : cur}" ${sel && sel >= cur ? 'disabled' : ''}>›</button></div>`;
+  return `<div class="mnav" data-mb="${key}"><button class="btn sm keep ${sel ? '' : 'pri'}" data-mv="">All time</button>
+    <button class="btn sm keep" data-mv=""${sel ? shiftM(sel, -1) : shiftM(cur, -1)}" ${sel && sel <= first ? 'disabled' : ''}>‹</button><b>${lab}</b>
+    <button class="btn sm keep" data-mv="${sel ? shiftM(sel, 1) : cur}" ${sel && sel >= cur ? 'disabled' : ''}>›</button></div>`;
 }
 function wireMonthBar(onPick) { document.querySelectorAll('[data-mv]').forEach((b) => b.onclick = () => onPick(b.dataset.mv)); }
 const stepDots = (d) => d.closed ? '<span class="chip">✓ Completed</span>'
@@ -892,17 +892,17 @@ async function partnerView(id) {
     <div class="pmoney">${money('done" id="pmpaid" style="cursor:pointer', '✓ Paid to you', sum(all, 'paid'), 'Already transferred to you · tap to see the deals')}${money('ready', '💰 Ready to be paid', sum(all, 'due'), 'Your clients have paid. Snaggit will transfer this to you')}${money('wait', '⏳ Coming later', sum(all, 'pending'), 'Becomes yours as soon as the client pays Snaggit')}</div>
     <div class="pflow"><span>1. Client pays Snaggit</span><i>→</i><span>2. Your commission is “Ready”</span><i>→</i><span>3. Snaggit pays you</span><div class="sp"></div><span class="sub">Total earned: <b>${N(sum(all))} AED</b> from ${all.length} client${all.length === 1 ? '' : 's'}</span></div></section>
   <section><div class="row" style="flex-wrap:wrap;gap:10px;margin-bottom:10px"><h2 class="ph2" style="margin:0">Your clients</h2>
-    ${s.hasOwn && s.hasClub ? `<div class="seg">${[['all', 'All'], ['own', 'Yours'], ['club', 'Your brokers’']].map(([v, n]) => `<button data-pt="${v}" class="${tab === v ? 'on' : ''}">${n}</button>`).join('')}</div>` : ''}
+    ${s.hasOwn && s.hasClub ? `<div class="seg">${[['all', 'All'], ['own', 'Yours'], ['club', 'Your brokers’']].map(([v, n]) => `<button data-pt="${v}" class="keep ${tab === v ? 'on' : ''}">${n}</button>`).join('')}</div>` : ''}
     <div class="sp"></div>${monthBar(sel, s.current, first, 'p')}</div>
     ${paidL.length ? `<a href="#" id="ppaid2" class="sub" style="display:inline-block;margin-bottom:8px">✓ ${paidL.length} paid deals (${N(sum(paidL))} AED) — show them ↓</a>` : ''}
     <div class="card" style="padding:0"><div class="prow ph"><span>Client and property</span><span>How the job is going</span><span class="num">Your money</span></div>
     ${open.map(row).join('') || `<div class="empty" style="padding:22px">${paidL.length ? 'Nothing waiting — everything is paid to you.' : 'No clients ' + (sel ? 'added in ' + mfmt(sel) : 'yet') + '.'}</div>`}
     ${open.length ? `<div class="prow tot"><span>${open.length} client${open.length === 1 ? '' : 's'} not paid out yet</span><span></span><span class="num">${N(sum(open))} AED</span></div>` : ''}</div>
-    ${paidL.length ? `<div id="paidbox" style="margin-top:14px"><button class="btn ${state.pshowPaid ? '' : 'pri'}" id="ppaid" style="width:100%;justify-content:center;padding:12px">${state.pshowPaid ? '▲ Hide paid deals' : `✓ See paid deals (${paidL.length} · ${N(sum(paidL))} AED)`}</button>
+    ${paidL.length ? `<div id="paidbox" style="margin-top:14px"><button class="btn keep ${state.pshowPaid ? '' : 'pri'}" id="ppaid" style="width:100%;justify-content:center;padding:12px">${state.pshowPaid ? '▲ Hide paid deals' : `✓ See paid deals (${paidL.length} · ${N(sum(paidL))} AED)`}</button>
       ${state.pshowPaid ? `<div class="card" style="padding:0;margin-top:10px"><div class="prow ph"><span>Paid to you</span><span></span><span class="num"></span></div>${paidL.map(row).join('')}<div class="prow tot"><span>${paidL.length} paid deal${paidL.length === 1 ? '' : 's'}</span><span></span><span class="num">${N(sum(paidL))} AED</span></div></div>` : ''}</div>` : ''}
 </section>
   ${s.hasClub ? `<section><h2 class="ph2">Brokers you introduced <span class="sub">· you get ${s.clubPct}% of their clients</span></h2><div class="card">${brokers()}</div></section>` : ''}
-  <div class="sub" style="margin:4px 0 20px">Questions about a client or a payment? Message Snaggit. <span style="opacity:.5">· v21.12-3</span></div>`;
+  <div class="sub" style="margin:4px 0 20px">Questions about a client or a payment? Message Snaggit. <span style="opacity:.5">· v21.12-4</span></div>`;
   wireMonthBar((v) => { state.pm = v; partnerView(id); });
   $('#main').querySelectorAll('[data-pt]').forEach((b) => b.onclick = () => { state.ptab = b.dataset.pt; partnerView(id); });
   const showPaid = async (v) => { state.pshowPaid = v; await partnerView(id); if (v && $('#paidbox')) $('#paidbox').scrollIntoView({block: 'start'}); };
