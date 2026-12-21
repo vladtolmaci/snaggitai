@@ -81,7 +81,6 @@ Document kinds:
 Look everywhere for the building and unit: file names (e.g. Report_Azura_1503_19-12-2026.pdf = building Azura, unit 1503),
 chat titles in screenshots, headers, addresses. A screenshot of a chat (WhatsApp, Telegram, e-mail) where a Snaggit report
 PDF is sent is "other" (those are not kept). Names of people chatting are usually not the client. Call file_document with what you found.
-For a passport, Emirates ID or Oqood / title deed also fill "details" with what is printed on it (exactly as printed, Latin letters).
 "sure" is true if the unit + building, or the client name, clearly match exactly one project."""
     tool = {"name": "file_document", "description": "File the document into a CRM project.",
             "input_schema": {"type": "object", "properties": {
@@ -91,15 +90,7 @@ For a passport, Emirates ID or Oqood / title deed also fill "details" with what 
                 "client": {"type": "string", "description": "client name if seen, else empty"},
                 "building": {"type": "string", "description": "building / project name if seen, else empty"},
                 "unit": {"type": "string", "description": "unit number if seen, else empty"},
-                "what": {"type": "string", "description": "5-10 words: what it is, amount if any"},
-                "details": {"type": "object", "description": "passport / Emirates ID / Oqood only, else omit", "properties": {
-                    "name": {"type": "string", "description": "holder's full name in Latin letters as printed"},
-                    "passport_no": {"type": "string"}, "nationality": {"type": "string", "description": "e.g. Russian"},
-                    "passport_valid": {"type": "string", "description": "expiry, e.g. 1 March 2034"},
-                    "emirates_id": {"type": "string", "description": "784-XXXX-XXXXXXX-X"},
-                    "title_deed": {"type": "string", "description": "Oqood / title deed / contract number"},
-                    "developer_legal": {"type": "string", "description": "developer's legal entity name on the Oqood"},
-                    "community": {"type": "string", "description": "area / community of the unit on the Oqood"}}}},
+                "what": {"type": "string", "description": "5-10 words: what it is, amount if any"}},
                 "required": ["kind", "project", "sure", "building", "unit", "what"]}}
     block = ({"type": "document", "source": {"type": "base64", "media_type": "application/pdf", "data": base64.b64encode(raw).decode()}}
              if mime == "application/pdf" else
@@ -130,6 +121,49 @@ For a passport, Emirates ID or Oqood / title deed also fill "details" with what 
     S.log.info(f"inbox AI: kind={out.get('kind')} project={out.get('project')} sure={out.get('sure')} "
                f"bld={out.get('building')!r} unit={out.get('unit')!r} cost=${out['_cost']:.4f}")
     return out
+
+
+async def read_details(raw: bytes, mime: str, kind: str) -> dict:
+    """Read what the agreement needs from a passport / Emirates ID / Oqood. Values go to the deal only, never to logs."""
+    if mime == "image/jpg":
+        mime = "image/jpeg"
+    if mime not in ("application/pdf", "image/jpeg", "image/png", "image/webp", "image/gif"):
+        return {}
+    if mime == "application/pdf":
+        raw = _first_pages(raw)
+    what = {"passport": "a passport", "eid": "an Emirates ID card", "oqood": "an Oqood / title deed / SPA of a property in the UAE"}[kind]
+    props = {"name": {"type": "string", "description": "the person's full name in Latin letters, given names then surname, as printed"},
+             "passport_no": {"type": "string", "description": "passport number exactly as printed"},
+             "emirates_id": {"type": "string", "description": "ID number 784-XXXX-XXXXXXX-X"},
+             "title_deed": {"type": "string", "description": "Oqood / title deed / contract number as printed (e.g. 40755/2026)"},
+             "developer_legal": {"type": "string", "description": "the developer's (seller's) legal entity name, as printed in English"},
+             "community": {"type": "string", "description": "area / community / master project of the unit, in English (e.g. Business Bay)"},
+             "tower": {"type": "string", "description": "tower / building name if printed separately from the project, else empty"},
+             "emirate": {"type": "string", "description": "emirate where the property is (Dubai, Sharjah, Abu Dhabi ...)"},
+             "handover_date": {"type": "string", "description": "expected completion / handover date if printed, e.g. Jan 2027"}}
+    keep = {"passport": ["name", "passport_no"], "eid": ["name", "emirates_id"],
+            "oqood": ["name", "title_deed", "developer_legal", "community", "tower", "emirate", "handover_date"]}[kind]
+    tool = {"name": "details", "description": "What is printed on the document.",
+            "input_schema": {"type": "object", "properties": {k: props[k] for k in keep}}}
+    block = ({"type": "document", "source": {"type": "base64", "media_type": "application/pdf", "data": base64.b64encode(raw).decode()}}
+             if mime == "application/pdf" else
+             {"type": "image", "source": {"type": "base64", "media_type": mime, "data": base64.b64encode(raw).decode()}})
+    global _ai
+    if _ai is None:
+        _ai = httpx.AsyncClient(timeout=httpx.Timeout(90, connect=10))
+    r = await _ai.post("https://api.anthropic.com/v1/messages", json={
+        "model": MODEL, "max_tokens": 400, "tools": [tool], "tool_choice": {"type": "tool", "name": "details"},
+        "messages": [{"role": "user", "content": [block, {"type": "text", "text":
+            f"This is {what}. Fill in only what is clearly printed on it; leave the rest out. For the Oqood, 'name' is the buyer."}]}]},
+        headers={"x-api-key": os.environ["ANTHROPIC_API_KEY"], "anthropic-version": "2023-06-01"})
+    if r.status_code >= 300:
+        raise RuntimeError(f"AI HTTP {r.status_code}")
+    j = r.json()
+    out = next((dict(b.get("input") or {}) for b in j.get("content", []) if b.get("type") == "tool_use"), {})
+    u = j.get("usage", {})
+    pi, po = PRICE.get(j.get("model", MODEL), PRICE["claude-haiku-5-5"])
+    S.log.info(f"agreement details: {kind} read, {len(out)} fields, ${(u.get('input_tokens', 0) * pi + u.get('output_tokens', 0) * po) / 1e6:.4f}")
+    return {k: str(v).strip() for k, v in out.items() if k in keep and isinstance(v, (str, int)) and str(v).strip()}
 
 
 def _norm(s):
@@ -233,7 +267,7 @@ async def on_file(update, ctx):
         what = html.escape(res.get("what") or fname)
         if p and kind and res.get("sure"):
             k = await _attach(p["id"], kind, path, fname, who["id"])
-            got = await crm.contract_fill(p["id"], res.get("details"))
+            got = await crm.read_and_fill(p["id"], k, raw, mime, who["id"])
             await note.edit_text(f"✅ <b>{crm.DOCS[k]}</b> → {html.escape(_label(p))}\n{what}" + (f"\nFor the agreement: {', '.join(got)}" if got else "")
                                  + f"\n{crm.crm_link()}#object/{p['id'].hex}{cost}",
                                  parse_mode="HTML", disable_web_page_preview=True)
@@ -251,7 +285,7 @@ async def on_file(update, ctx):
             if q not in cands and name and any(w in (q["client_name"] or "").lower() for w in name if len(w) > 2):
                 cands.append(q)
         _pending[iid] = {"path": path, "fname": fname, "uid": who["id"], "kind": kind, "cands": [c["id"] for c in cands], "what": what,
-                         "details": res.get("details")}
+                         "raw": raw, "mime": mime}
         rows = [[InlineKeyboardButton(_label(c)[:60], callback_data=f"ibx:{iid}:p:{i}")] for i, c in enumerate(cands)]
         rows.append([InlineKeyboardButton("Another project — open CRM", url=crm.crm_link() or "https://t.me")])
         head = f"🤔 {what}\n" + (f"Looks like: <b>{crm.DOCS[kind]}</b>\n" if kind else "") + (
@@ -287,11 +321,11 @@ async def on_button(update, ctx):
         item["kind"] = await _which(item["oid"], KINDS[int(parts[3])])
     if item.get("oid") and item.get("kind"):
         k = await _attach(item["oid"], item["kind"], item["path"], item["fname"], item["uid"])
-        if k in ("passport", "eid", "oqood"):
-            await crm.contract_fill(item["oid"], item.get("details"))
+        got = await crm.read_and_fill(item["oid"], k, item["raw"], item["mime"], item["uid"])
         p = await S.pool.fetchrow("select client_name, building, unit from app.crm_objects where id=$1", item["oid"])
         _pending.pop(parts[1], None)
-        await q.edit_message_text(f"✅ <b>{crm.DOCS[k]}</b> → {html.escape(_label(p))}\n{item['what']}\n{crm.crm_link()}#object/{item['oid'].hex}",
+        await q.edit_message_text(f"✅ <b>{crm.DOCS[k]}</b> → {html.escape(_label(p))}\n{item['what']}"
+                                  + (f"\nFor the agreement: {', '.join(got)}" if got else "") + f"\n{crm.crm_link()}#object/{item['oid'].hex}",
                                   parse_mode="HTML", disable_web_page_preview=True)
 
 
@@ -385,7 +419,7 @@ Action types:
 - task_move: move an open task to another date (task number, due)
 - visit: set the inspection or re-inspection (de-snagging) date and time of a project (visit, date, time HH:MM if said)
 - paid: client paid / has not paid (paid true/false)
-- agreement: make the client agreement (договор) PDF for a project; addendum true if they also ask for the addendum (аддендум)
+- agreement: make the client agreement (договор) PDF for a project
 If a project or task can't be identified, leave its number null. Write titles and notes in the language the manager used."""
     tool = {"name": "crm_actions", "description": "Actions to apply in the CRM.", "input_schema": {"type": "object", "properties": {
         "actions": {"type": "array", "items": {"type": "object", "properties": {
@@ -394,7 +428,7 @@ If a project or task can't be identified, leave its number null. Write titles an
             "assignee": {"type": ["integer", "null"]}, "text": {"type": "string"},
             "due": {"type": "string", "description": "YYYY-MM-DD"}, "visit": {"type": "string", "enum": ["inspection", "reinspection"]},
             "date": {"type": "string", "description": "YYYY-MM-DD"}, "time": {"type": "string", "description": "HH:MM or empty"},
-            "paid": {"type": "boolean"}, "addendum": {"type": "boolean"}}, "required": ["type"]}}}, "required": ["actions"]}}
+            "paid": {"type": "boolean"}}, "required": ["type"]}}}, "required": ["actions"]}}
     global _ai
     if _ai is None:
         _ai = httpx.AsyncClient(timeout=httpx.Timeout(90, connect=10))
@@ -444,7 +478,7 @@ def _resolve(acts, projects, tasks, team):
         elif t == "paid" and p and isinstance(a.get("paid"), bool):
             x["paid"] = a["paid"]; ok.append(x)
         elif t == "agreement" and p:
-            x["addendum"] = bool(a.get("addendum")) and p["package"] == "Care+"; ok.append(x)
+            ok.append(x)
         else:
             bad.append(t or "?")
     return ok, bad
@@ -470,7 +504,7 @@ def _line(x):
     if t == "visit":
         return f"🗓 {'Re-inspection' if x['visit'] == 'reinspection' else 'Inspection'} · {_pl(x['p'])}: {x['date']}" + (f" {x['time']}" if x["time"] else "")
     if t == "agreement":
-        return f"📄 Agreement{' + Addendum No. 1' if x['addendum'] else ''} · {_pl(x['p'])}"
+        return f"📄 Agreement · {_pl(x['p'])}"
     if t == "paid":
         return f"💳 {_pl(x['p'])}: client {'paid' if x['paid'] else 'has not paid'}"
     return t
@@ -498,9 +532,10 @@ async def _apply(x, u):
     elif t == "paid":
         await crm.do_patch_object(x["p"]["id"], {"paid": x["paid"]}, u)
     elif t == "agreement":
-        r = await crm.make_agreement(x["p"]["id"], u["id"], x["addendum"])
+        await crm.read_unread(x["p"]["id"], u["id"])
+        r = await crm.make_agreement(x["p"]["id"], u["id"])
         if not r["ok"]:
-            raise NeedMore([m.split(".")[-1].replace("_", " ") for m in r["missing"]])
+            raise NeedMore(r["missing"])
         return r["files"]
 
 
@@ -585,7 +620,7 @@ async def on_plan(update, ctx):
             files += await _apply(x, plan["u"]) or []
             done += 1
         except NeedMore as e:
-            fail.append(f"agreement — fill in first: {', '.join(e.args[0])} ({crm.crm_link()}#object/{x['p']['id'].hex})")
+            fail.append(f"agreement — still needed: {', '.join(e.args[0])} ({crm.crm_link()}#object/{x['p']['id'].hex})")
         except Exception as e:
             S.log.warning(f"assistant apply {x['type']}: {e!r}")
             fail.append(x["type"])

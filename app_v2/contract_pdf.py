@@ -1,17 +1,15 @@
 """Client agreements (DIVI INTERNATIONAL LLC-FZ / Snaggit) from the CRM deal card.
 
 Uses app_v2/contracts/ as supplied in "Snaggit Contracts CRM Package": the original PDF templates are filled
-in place (make_contract.py), Addendum No. 1 is typeset in the contract style (make_addendum.py).
+in place (make_contract.py).
 Personal data (passport, Emirates ID, address) is never logged.
 """
 import datetime, io, os, re, tempfile
 
 from .contracts import make_contract as MC
-from .contracts import make_addendum as MA
 
 DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "contracts")
 PKG = {"Economy": "express", "Care": "care", "Care+": "care_plus"}
-LOGO = os.path.join(DIR, "divi_logo.png")
 _fonts = False
 
 # Russian passport transliteration (ICAO / MVD 2014)
@@ -80,9 +78,3 @@ def contract(d: dict):
         MC.build(d, pkg, DIR, out)
         return open(out, "rb").read(), info
 
-
-def addendum(d: dict) -> bytes:
-    with tempfile.TemporaryDirectory() as tmp:
-        out = os.path.join(tmp, "a.pdf")
-        MA.build(d, LOGO, out)
-        return open(out, "rb").read()

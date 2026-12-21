@@ -38,10 +38,10 @@ DOCS = {  # kind -> label
     "sent_desnag": "Re-inspection report sent to client (screenshot)", "dev_desnag": "Re-inspection logged in developer's system",
     "details": "Client phone, e-mail, type and area",
     "invoice": "Invoice / payment receipt", "invoice_2": "Second invoice / receipt",
-    "contract_draft": "Agreement (to sign)", "addendum": "Addendum No. 1",
+    "contract_draft": "Agreement (to sign)",
 }
 GROUPS = {  # what the object card shows, in order
-    "handover": [("Documents", ["passport", "eid", "oqood", "contact", "contract_draft", "addendum", "contract"]),
+    "handover": [("Documents", ["passport", "eid", "oqood", "contact", "contract_draft", "contract"]),
                  ("Reports", ["report_primary", "dev_primary", "report_desnag", "dev_desnag"]),
                  ("Handover prep", ["dewa", "chiller", "service_charge", "poa", "handover"]),
                  ("Invoices & payments", ["invoice", "invoice_2"])],
@@ -513,6 +513,8 @@ async def do_patch_object(oid: uuid.UUID, b: dict, u: dict):
     if "unit" in b or "building" in b:  # the unit is known now: pick up its inspection reports
         asyncio.create_task(sync_reports())
     gcal.push(oid)
+    if any(k in b for k in ("client", "price", "package", "building", "unit", "ptype")):  # Care+ agreement follows the deal
+        await auto_agreement(oid, u["id"])
     await advance(oid, u["id"])
     return {"ok": True}
 
@@ -710,8 +712,12 @@ async def set_doc(oid: uuid.UUID, kind: str, req: Request):
                                on conflict (object_id, kind) do update set done=excluded.done, updated_by=excluded.updated_by, updated_at=now()""",
                             oid, kind, done, u["id"])
         await log_event(c, oid, "doc", f"{DOCS[kind]}: " + (f"uploaded {fname}" if path else ("done" if done else "unchecked")), u["id"])
+    read = []
+    if path and kind in READ_FROM:  # passport / EID / Oqood: read it for the agreement
+        mime = f.content_type or ("application/pdf" if fname.lower().endswith(".pdf") else "image/jpeg")
+        read = await read_and_fill(oid, kind, raw, mime, u["id"])
     await advance(oid, u["id"])
-    return {"ok": True}
+    return {"ok": True, "read": read}
 
 
 @router.get("/api/crm/objects/{oid}/docs/{kind}/file")
@@ -770,9 +776,11 @@ async def add_event(oid: uuid.UUID, req: Request):
 
 
 # ─────────────────────────────── client agreement (PDF from the deal card) ───────────────────────────────
-CONTRACT_FIELDS = ["name", "phone", "email", "passport_no", "nationality", "passport_valid", "emirates_id", "address",
-                   "community", "tower", "emirate", "developer_legal", "title_deed", "handover_date", "signatory", "date",
-                   "poa_holder", "inspection_date", "report_date", "reinspection_fee", "non_refundable"]
+CONTRACT_FIELDS = ["name", "passport_no", "emirates_id", "address", "community", "tower", "emirate", "developer_legal",
+                   "title_deed", "handover_date", "signatory"]
+# which document each detail is read from (the manager only uploads the documents)
+READ_FROM = {"passport": ["name", "passport_no"], "eid": ["emirates_id", "name"],
+             "oqood": ["title_deed", "developer_legal", "community", "tower", "emirate", "handover_date", "name"]}
 
 
 async def contract_data(oid) -> dict:
@@ -785,30 +793,15 @@ async def contract_data(oid) -> dict:
         k = json.loads(k)
     from . import contract_pdf as C
     g = lambda f, dflt="": (k.get(f) if k.get(f) not in (None, "") else dflt)
-    insp = o["inspection_date"]
     return {
         "package": C.PKG.get(o["package"], "care"), "kind": o["kind"], "price": float(o["package_price"] or 0),
-        "name": g("name", C.latin(o["client_name"] or "")), "phone": g("phone", C.phone(o["client_phone"])),
-        "email": g("email", C.email(o["client_email"])), "passport_no": g("passport_no"), "nationality": g("nationality"),
-        "passport_valid": g("passport_valid"), "emirates_id": g("emirates_id"), "address": g("address"),
+        "name": g("name", C.latin(o["client_name"] or "")), "phone": C.phone(o["client_phone"]), "email": C.email(o["client_email"]),
+        "passport_no": g("passport_no"), "emirates_id": g("emirates_id"), "address": g("address"),
         "building": o["building"] or "", "unit": o["unit"] or "", "ptype": o["ptype"] or "",
         "community": g("community"), "tower": g("tower"), "emirate": g("emirate", "Dubai"),
         "developer": o["developer"] or "", "developer_legal": g("developer_legal"), "title_deed": g("title_deed"),
-        "handover_date": g("handover_date"), "signatory": g("signatory"), "date": g("date", C.today()),
-        "poa_holder": g("poa_holder"), "inspection_date": g("inspection_date", f"{insp:%-d %B %Y}" if insp else ""),
-        "report_date": g("report_date", _report_by(g("inspection_date", f"{insp:%-d %B %Y}" if insp else ""))),
-        "reinspection_fee": g("reinspection_fee", "AED 600 + 5% VAT"), "non_refundable": g("non_refundable", "AED 2,000"),
+        "handover_date": g("handover_date"), "signatory": g("signatory"), "date": C.today(),
     }
-
-
-def _report_by(insp: str) -> str:
-    """The report is due 2 days after the inspection date (whatever date is written in the agreement)."""
-    for f in ("%d %B %Y", "%d %b %Y", "%Y-%m-%d", "%d.%m.%Y", "%d/%m/%Y"):
-        try:
-            return f"{datetime.strptime(insp.strip(), f) + timedelta(days=2):%-d %B %Y}"
-        except ValueError:
-            pass
-    return ""
 
 
 def contract_json(c: dict) -> dict:
@@ -826,25 +819,8 @@ def contract_json(c: dict) -> dict:
                          "handover_date": c["handover_date"]}}
 
 
-def addendum_json(c: dict) -> dict:
-    from . import contract_pdf as C
-    who_ = c["name"] + (f", {c['nationality']} national" if c["nationality"] else "")
-    if c["passport_no"]:
-        who_ += f", Passport No. {c['passport_no']}" + (f" (valid until {c['passport_valid']})" if c["passport_valid"] else "")
-    if c["emirates_id"]:
-        who_ += f", Emirates ID {c['emirates_id']}"
-    dev = c["developer"] + (f" ({c['developer_legal']})" if c["developer_legal"] and c["developer_legal"] != c["developer"] else "")
-    price = c["price"]
-    return {"date": c["date"], "inspection_date": c["inspection_date"], "report_date": c["report_date"],
-            "unit_label": f"Unit {c['unit']}", "building": c["building"], "developer": dev or c["developer_legal"],
-            "developer_short": c["developer"] or c["developer_legal"], "oqood": c["title_deed"], "client_line": who_ + ".",
-            "address": c["address"] or c["email"], "phone": c["phone"], "email": c["email"], "poa_holder": c["poa_holder"],
-            "fee": C.money(price / 1.05), "total": C.money(price), "sig_name": c["signatory"] or c["name"],
-            "reinspection_fee": c["reinspection_fee"], "non_refundable": c["non_refundable"]}
-
-
-async def contract_fill(oid, det) -> list:
-    """Details read from a passport / Emirates ID / Oqood photo go to the agreement, only where nothing is filled in yet.
+async def contract_fill(oid, det, overwrite=False) -> list:
+    """Details read from a passport / Emirates ID / Oqood go to the agreement (a new upload of that document replaces them).
     Returns the field names filled (never the values: personal data stays out of logs and chat)."""
     if not isinstance(det, dict):
         return []
@@ -854,11 +830,11 @@ async def contract_fill(oid, det) -> list:
     cur = await S.pool.fetchval("select contract from app.crm_objects where id=$1", oid) or {}
     if isinstance(cur, str):
         cur = json.loads(cur)
-    new = {k: v for k, v in det.items() if not (cur.get(k) or "").strip()}
+    new = {k: v for k, v in det.items() if overwrite or not (cur.get(k) or "").strip()}
     if new:
         await S.pool.execute("update app.crm_objects set contract = contract || $2::jsonb where id=$1", oid, new)
-    names = {"name": "name", "passport_no": "passport No.", "nationality": "nationality", "passport_valid": "passport expiry",
-             "emirates_id": "Emirates ID", "title_deed": "Oqood No.", "developer_legal": "developer's legal name", "community": "community"}
+    names = {"name": "name", "passport_no": "passport No.", "emirates_id": "Emirates ID", "title_deed": "Oqood No.",
+             "developer_legal": "developer", "community": "community", "tower": "tower", "emirate": "emirate", "handover_date": "handover date"}
     return [names.get(k, k) for k in new]
 
 
@@ -875,47 +851,117 @@ async def store_generated(oid, kind: str, raw: bytes, fname: str, uid):
         await log_event(c, oid, "doc", f"{DOCS[kind]}: {fname}", uid)
 
 
-async def make_agreement(oid, uid, with_addendum=False) -> dict:
-    """Build the agreement (and for Care+ optionally Addendum No. 1), store them in the project's documents.
-    Returns {missing: [...]} when something the agreement needs is not filled in."""
+MISSING_HOW = {"client.name": "client name", "client.phone": "client phone", "client.email": "client e-mail", "fee": "price",
+               "property": "building and unit", "client.passport_no": "passport", "client.address": "client e-mail",
+               "property.project": "building", "property.unit": "unit", "property.community": "Oqood (area)",
+               "property.developer": "Oqood (developer)", "property.title_deed": "Oqood"}
+
+
+async def make_agreement(oid, uid, quiet=False) -> dict:
+    """Build the agreement and store it in the project's documents ("Agreement (to sign)").
+    Returns {ok: False, missing: [what to add]} when something is not there yet."""
     from . import contract_pdf as C
     c = await contract_data(oid)
     raw, info = await asyncio.to_thread(C.contract, contract_json(c))
     if not raw:
-        return {"ok": False, "missing": info["missing"], "package": info["package"]}
+        miss = list(dict.fromkeys(MISSING_HOW.get(m, m) for m in info["missing"]))
+        return {"ok": False, "missing": miss, "package": info["package"]}
     tag = " ".join(x for x in [c["building"], c["unit"]] if x) or c["name"]
     tag = re.sub(r"[-_/\\]+", " ", tag).strip()
-    files = [(f"Inspection Agreement {tag}.pdf", raw)]
-    await store_generated(oid, "contract_draft", raw, files[0][0], uid)
-    if with_addendum and c["package"] == "care_plus":
-        araw = await asyncio.to_thread(C.addendum, addendum_json(c))
-        files.append((f"Addendum {tag}.pdf", araw))
-        await store_generated(oid, "addendum", araw, files[1][0], uid)
-    return {"ok": True, "files": files, "blankOptional": info["blankOptional"], "package": info["package"]}
+    fname = f"Inspection Agreement {tag}.pdf"
+    await store_generated(oid, "contract_draft", raw, fname, uid)
+    return {"ok": True, "files": [(fname, raw)], "package": info["package"]}
+
+
+async def read_and_fill(oid, kind: str, raw: bytes, mime: str, uid) -> list:
+    """A passport / Emirates ID / Oqood was uploaded: the model reads it, the agreement details are filled from it,
+    and once everything is there the agreement is made by itself. Returns the names of what was read."""
+    from . import inbox
+    if kind not in READ_FROM or not inbox.enabled():
+        return []
+    try:
+        det = await asyncio.wait_for(inbox.read_details(raw, mime, kind), 60)
+    except Exception as e:
+        S.log.warning(f"agreement details {kind}: {type(e).__name__}")
+        return []
+    det = {k: v for k, v in det.items() if k in READ_FROM[kind]}
+    if det.get("name", "").isupper():  # IVAN PETROV → Ivan Petrov
+        det["name"] = det["name"].title()
+    got = await contract_fill(oid, det, overwrite=True)
+    if got:
+        async with S.pool.acquire() as c:
+            await log_event(c, oid, "doc", f"{DOCS[kind]}: read for the agreement — {', '.join(got)}", uid)
+    await auto_agreement(oid, uid)
+    return got
+
+
+async def read_unread(oid, uid):
+    """Passports / Oqoods uploaded before the agreement existed (or read nothing): read them now."""
+    cur = await S.pool.fetchval("select contract from app.crm_objects where id=$1", oid) or {}
+    if isinstance(cur, str):
+        cur = json.loads(cur)
+    marker = {"passport": "passport_no", "eid": "emirates_id", "oqood": "title_deed"}
+    rows = await S.pool.fetch("select kind, path, filename from app.crm_docs where object_id=$1 and kind = any($2::text[]) and path is not null",
+                              oid, [k for k, f in marker.items() if not (cur.get(f) or "").strip()])
+    for r in rows:
+        got = await S.storage_call("GET", f"object/authenticated/{DOC_BKT}/{r['path']}")
+        if got.status_code >= 300:
+            continue
+        fn = (r["filename"] or r["path"]).lower()
+        mime = "application/pdf" if fn.endswith(".pdf") else "image/png" if fn.endswith(".png") else "image/webp" if fn.endswith(".webp") else "image/jpeg"
+        from . import inbox
+        if not inbox.enabled():
+            return
+        try:
+            det = await asyncio.wait_for(inbox.read_details(got.content, mime, r["kind"]), 60)
+        except Exception as e:
+            S.log.warning(f"agreement details {r['kind']}: {type(e).__name__}")
+            continue
+        det = {k: v for k, v in det.items() if k in READ_FROM[r["kind"]]}
+        if det.get("name", "").isupper():
+            det["name"] = det["name"].title()
+        names = await contract_fill(oid, det, overwrite=True)
+        if names:
+            async with S.pool.acquire() as c:
+                await log_event(c, oid, "doc", f"{DOCS[r['kind']]}: read for the agreement — {', '.join(names)}", uid)
+
+
+async def auto_agreement(oid, uid):
+    """Care+: once the passport and Oqood are read and phone, e-mail and price are in, the agreement is (re)made by itself."""
+    if await S.pool.fetchval("select package from app.crm_objects where id=$1", oid) != "Care+":
+        return
+    if not await S.pool.fetchval("select count(*) = 2 from app.crm_docs where object_id=$1 and kind in ('passport','oqood') and path is not null", oid):
+        return
+    try:
+        await make_agreement(oid, uid, quiet=True)
+    except Exception as e:
+        S.log.warning(f"auto agreement: {type(e).__name__}")
 
 
 @router.get("/api/crm/objects/{oid}/contract")
 async def get_contract(oid: uuid.UUID, req: Request):
+    """What was read from the documents for the agreement (to check or correct), and what is still missing."""
     u = await who(req); need(u, "owner", "admin")
     from . import contract_pdf as C
     c = await contract_data(oid)
-    _, info = await asyncio.to_thread(lambda: (None, {"missing": C.MC.missing(contract_json(c), c["package"]),
-                                                       "line": C.MC.property_line(contract_json(c)["property"])}))
-    if u["crm"] != "owner":  # the price stays the owner's (it is printed in the agreement itself)
-        c = {**c, "price": None, "priceSet": bool(c["price"])}
-    return {"fields": c, "missing": info["missing"], "propertyLine": info["line"]}
+    j = contract_json(c)
+    miss = list(dict.fromkeys(MISSING_HOW.get(m, m) for m in C.MC.missing(j, c["package"])))
+    return {"package": c["package"], "fields": {k: c[k] for k in CONTRACT_FIELDS}, "missing": miss,
+            "propertyLine": C.MC.property_line(j["property"])}
 
 
 @router.post("/api/crm/objects/{oid}/contract")
 async def post_contract(oid: uuid.UUID, req: Request):
-    """Save what the agreement should say; with generate=true also build the PDF(s)."""
+    """Correct a detail that was read wrong ({fields}), or make the agreement now ({generate: true})."""
     u = await who(req); need(u, "owner", "admin")
     b = await req.json()
-    f = {k: clean(str(v), 300) for k, v in (b.get("fields") or {}).items() if k in CONTRACT_FIELDS and v is not None}
-    await S.pool.execute("update app.crm_objects set contract = contract || $2::jsonb, updated_at=now() where id=$1", oid, f)
+    f = {k: clean(str(v), 200) for k, v in (b.get("fields") or {}).items() if k in CONTRACT_FIELDS and v is not None}
+    if f:
+        await S.pool.execute("update app.crm_objects set contract = contract || $2::jsonb, updated_at=now() where id=$1", oid, f)
     if not b.get("generate"):
         return {"ok": True}
-    r = await make_agreement(oid, u["id"], bool(b.get("addendum")))
+    await read_unread(oid, u["id"])
+    r = await make_agreement(oid, u["id"])
     r.pop("files", None)
     return r
 
