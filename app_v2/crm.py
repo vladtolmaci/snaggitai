@@ -612,9 +612,9 @@ async def delete_object(oid: uuid.UUID, req: Request):
         if n.endswith(" 0"):
             raise HTTPException(404, "project not found")
         await c.execute("delete from app.crm_tasks where object_id=$1 and done_at is null", oid)
-        await c.execute("delete from app.crm_gcal where object_id=$1", oid)  # calendar events stay as they are
         await log_event(c, oid, "system", "Project deleted", u["id"])
-    return {"ok": True}
+    n = await gcal.remove_project(oid)  # its visits go off Google Calendar too
+    return {"ok": True, "calendarRemoved": n}
 
 
 @router.post("/api/crm/objects/{oid}/stage")

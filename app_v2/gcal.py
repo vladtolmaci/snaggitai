@@ -163,6 +163,40 @@ async def sync_object(oid):
             S.log.warning(f"gcal push {oid}: {e!r}")
 
 
+async def remove_project(oid):
+    """A project was deleted: take its visits off Google Calendar — the linked events, and any event the CRM made for it."""
+    if not enabled():
+        return 0
+    n = 0
+    try:
+        ids = {r["event_id"] for r in await S.pool.fetch("select event_id from app.crm_gcal where object_id=$1", oid)}
+        r = await _call("GET", "/events", params={"privateExtendedProperty": f"crm={oid.hex}", "maxResults": 50})
+        if r.status_code < 300:
+            ids |= {e["id"] for e in r.json().get("items", []) if e.get("status") != "cancelled"}
+        for eid in ids:
+            d = await _call("DELETE", f"/events/{eid}")
+            if d.status_code < 300 or d.status_code in (404, 410):
+                n += 1
+            else:
+                S.log.warning(f"gcal remove {oid}: HTTP {d.status_code} {d.text[:120]}")
+        await S.pool.execute("delete from app.crm_gcal where object_id=$1", oid)
+    except Exception as e:
+        S.log.warning(f"gcal remove {oid}: {e!r}")
+    return n
+
+
+async def cleanup_deleted():
+    """Once at start: visits of projects deleted before this fix are still on the calendar."""
+    rows = await S.pool.fetch("""select o.id from app.crm_objects o where o.status='cancelled'
+                                 and exists (select 1 from app.crm_events e where e.object_id=o.id and e.body='Project deleted')
+                                 and o.updated_at > now() - interval '60 days'""")
+    n = 0
+    for r in rows:
+        n += await remove_project(r["id"])
+    if n:
+        S.log.info(f"gcal: removed {n} events of deleted projects")
+
+
 def push(oid):
     if enabled():
         asyncio.create_task(sync_object(oid))
@@ -338,6 +372,11 @@ async def loop():
         await load()
     except Exception as e:
         S.log.warning(f"gcal load: {e!r}")
+    try:
+        if enabled():
+            await cleanup_deleted()
+    except Exception as e:
+        S.log.warning(f"gcal cleanup: {e!r}")
     if enabled():
         S.log.info("Google Calendar sync on")
         try:

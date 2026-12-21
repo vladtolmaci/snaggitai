@@ -519,8 +519,8 @@ async function objectView(id) {
           closeModal(); toast(r.ok ? 'Agreement ready — downloading' : 'Saved. Still needed: ' + r.missing.join(', ')); objectView(id); if (r.ok) saveDoc(id, 'contract_draft'); } catch (er) { toast(er.message); } }; });
   };
   window.delObj = async () => {
-    if (!confirm(`Delete ${o.building || ''} ${o.unit || ''} · ${o.client.name}?\n\nIt disappears from the board, lists, tasks and all numbers. Its files and history are kept, and it can be restored if needed. Calendar events are not touched.`)) return;
-    try { await api('/api/crm/objects/' + id, {method: 'DELETE'}); toast('Project deleted'); go('objects'); } catch (e) { toast(e.message); } };
+    if (!confirm(`Delete ${o.building || ''} ${o.unit || ''} · ${o.client.name}?\n\nIt disappears from the board, lists, tasks and all numbers. Its files and history are kept, and it can be restored if needed. Its inspection visits are removed from Google Calendar.`)) return;
+    try { const r = await api('/api/crm/objects/' + id, {method: 'DELETE'}); toast('Project deleted' + (r.calendarRemoved ? ' · removed from Google Calendar' : '')); go('objects'); } catch (e) { toast(e.message); } };
   window.setPaid = (v) => { if (!v) { if (confirm('Mark as not paid? The deal leaves that month\'s numbers.')) patch({paid: false}); return; }
     modal(`<h2 style="margin-bottom:6px">Payment received</h2><div class="sub" style="margin-bottom:12px">The deal counts in the month the money came in.</div>
       <form id="pf" style="display:flex;flex-direction:column;gap:10px"><label class="f">Received on<input type="date" name="d" required value="${todayISO()}" max="${todayISO()}"></label>
