@@ -922,7 +922,7 @@ async function commissions() {
   ${rows.map((r) => `<tr><td>${esc(r.partner)}${r.level === 2 ? ' <span class="chip gray">club</span>' : ''}</td><td><a href="#object/${r.objectId}">${esc(r.client)}</a><div class="sub">${esc(r.object)} · price ${N(r.price)}</div></td>
     <td class="num"><b>${N(r.amount)}</b><div class="sub">${r.custom ? 'agreed amount' : r.pct + '%' + (r.standard ? ' of list price' : '')}</div></td>
     <td><span class="chip st-${r.status}">${stLabel(r.status)}</span>${r.paidOut ? ` <span class="sub">${dfmt(r.paidOut)}</span>` : ''}</td>
-    <td class="num">${r.status === 'paid' ? `<button class="btn sm gh" onclick="payComm('${r.objectId}',${r.level},false)">Undo</button>` : `<button class="btn sm ${r.status === 'due' ? 'pri' : ''}" onclick="payComm('${r.objectId}',${r.level},true)">Mark paid</button>`}</td></tr>`).join('') || '<tr><td colspan="5" class="empty">Nothing here.</td></tr>'}</tbody></table></div></section>
+    <td class="num">${r.status === 'paid' ? `<button class="btn sm gh" onclick="payComm('${r.objectId}',${r.level},false,this)">Undo</button>` : `<button class="btn sm ${r.status === 'due' ? 'pri' : ''}" onclick="payComm('${r.objectId}',${r.level},true,this)">Mark paid</button>`}</td></tr>`).join('') || '<tr><td colspan="5" class="empty">Nothing here.</td></tr>'}</tbody></table></div></section>
   <section><button class="btn" id="pset">⚙ ${state.pset ? 'Hide settings' : 'Settings: commissions, links, prices, add partner'}</button><div id="psb"></div></section>`;
   $('#main').querySelectorAll('[data-seg]').forEach((b) => b.onclick = () => { state.pseg = b.dataset.seg; commissions(); });
   $('#main').querySelectorAll('[data-sort]').forEach((b) => b.onclick = () => { state.psort = b.dataset.sort; commissions(); });
@@ -974,9 +974,22 @@ window.savePrices = async () => {
   const prices = {}; document.querySelectorAll('#prt input').forEach((i) => { prices[i.dataset.k] = i.value.trim(); });
   try { await api('/api/crm/prices', {method: 'POST', json: {prices}}); toast('Prices saved · club commissions recalculated'); route(); } catch (e) { toast(e.message); }
 };
-window.setPartner = async (id, b) => { try { await api('/api/crm/partners/' + id, {method: 'PATCH', json: b}); route(); } catch (e) { toast(e.message); } };
+// saved in place: the page stays where it is (no re-render, no jump to the top)
+window.setPartner = async (id, b) => { try { await api('/api/crm/partners/' + id, {method: 'PATCH', json: b}); PARTNERS = null; toast('Saved'); } catch (e) { toast(e.message); } };
 window.addPartner = async () => { const n = prompt('Partner name'); if (!n) return; try { await api('/api/crm/partners', {method: 'POST', json: {name: n}}); toast(n + ' added · 15% on own clients, change it in the table'); route(); } catch (e) { toast(e.message); } };
-window.payComm = async (oid, lvl, paid) => { try { await api(`/api/crm/commissions/${oid}/${lvl}`, {method: 'POST', json: {paid}}); route(); } catch (e) { toast(e.message); } };
+window.payComm = async (oid, lvl, paid, btn) => {
+  try {
+    await api(`/api/crm/commissions/${oid}/${lvl}`, {method: 'POST', json: {paid}});
+    const tr = btn && btn.closest('tr');
+    if (!tr) return route();
+    const st = paid ? 'paid' : 'due', today = new Date().toISOString().slice(0, 10);
+    tr.children[3].innerHTML = `<span class="chip st-${st}">${stLabel(st)}</span>${paid ? ` <span class="sub">${dfmt(today)}</span>` : ''}`;
+    tr.children[4].innerHTML = paid ? `<button class="btn sm gh" onclick="payComm('${oid}',${lvl},false,this)">Undo</button>`
+      : `<button class="btn sm pri" onclick="payComm('${oid}',${lvl},true,this)">Mark paid</button>`;
+    tr.style.opacity = (state.cmf || 'due') === 'due' && paid ? '.45' : '';
+    toast(paid ? 'Marked paid out' : 'Back to “to pay”');
+  } catch (e) { toast(e.message); }
+};
 
 // ───────── users (owner)
 async function users() {
