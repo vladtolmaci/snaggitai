@@ -77,12 +77,44 @@ def put(c, text, x0, x1, base_y, font, size, min_size=4.0, align="left", color=B
     s = size
     while s > min_size and pdfmetrics.stringWidth(text, font, s) > width:
         s -= 0.1
+    # still too long at the smallest size: never run into the next label — drop bracketed parts, then cut
+    if pdfmetrics.stringWidth(text, font, s) > width:
+        import re as _re
+        cut = _re.sub(r"\s*\(.*$", "", text).strip(" ,")  # everything from the first bracket on
+        if cut and cut != text:
+            text = cut
+        if pdfmetrics.stringWidth(text, font, s) > width:
+            while len(text) > 1 and pdfmetrics.stringWidth(text + "…", font, s) > width:
+                text = text[:-1].rstrip()
+            text += "…"
     c.setFont(font, s)
     c.setFillColorRGB(*color)
     if align == "center":
         c.drawCentredString((x0 + x1) / 2, base_y, text)
     else:
         c.drawString(x0 + pad, base_y, text)
+
+
+def put2(c, text, x0, x1, base_y, font, size, pad=1.5):
+    """A short blank that may get a long name (developer's legal name): one line if it fits at a readable size,
+    otherwise two smaller lines inside the same blank."""
+    text = " ".join((text or "").split())
+    if not text:
+        return
+    width = x1 - x0 - 2 * pad
+    if pdfmetrics.stringWidth(text, font, 4.3) <= width:
+        return put(c, text, x0, x1, base_y, font, size, min_size=4.3)
+    words, best = text.split(), None
+    for i in range(1, len(words)):  # the split with the most even lines
+        a, b = " ".join(words[:i]), " ".join(words[i:])
+        w = max(pdfmetrics.stringWidth(a, font, 1), pdfmetrics.stringWidth(b, font, 1))
+        if best is None or w < best[0]:
+            best = (w, a, b)
+    if not best:
+        return put(c, text, x0, x1, base_y, font, size)
+    s = max(3.0, min(3.4, width / best[0]))  # small enough that the upper line stays clear of the row above
+    put(c, best[1], x0, x1, base_y + s * 0.98, font, s, min_size=3.0)
+    put(c, best[2], x0, x1, base_y, font, s, min_size=3.0)
 
 
 def put_u(c, text, x0, x1, top, bottom, size=10.5, min_size=8.0, max_x=540.0, align="left"):
@@ -182,7 +214,7 @@ def overlay_p3(d):
     put(c, pr.get("unit"), 246.8, 291.8, b3(120.0), f, s)
     put(c, pr.get("tower"), 339.8, 384.8, b3(120.0), f, s)
     put(c, pr.get("community"), 423.0, 505.5, b3(120.0), f, s)
-    put(c, pr.get("developer"), 33.8, 116.2, b3(129.0), f, s)
+    put2(c, pr.get("developer"), 33.8, 116.2, b3(129.0), f, s)
     put(c, pr.get("title_deed"), 186.8, 231.8, b3(129.0), f, s)
     put(c, pr.get("handover_date"), 279.8, 324.8, b3(129.0), f, s)
     # signature block

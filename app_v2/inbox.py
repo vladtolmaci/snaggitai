@@ -142,7 +142,7 @@ async def read_details(raw: bytes, mime: str, kind: str) -> dict:
              "emirate": {"type": "string", "description": "emirate where the property is (Dubai, Sharjah, Abu Dhabi ...)"},
              "handover_date": {"type": "string", "description": "expected completion / handover date if printed, e.g. Jan 2027"}}
     keep = {"passport": ["name", "passport_no"], "eid": ["name", "emirates_id"],
-            "oqood": ["name", "title_deed", "developer_legal", "community", "tower", "emirate", "handover_date"]}[kind]
+            "oqood": ["name", "title_deed", "developer_legal", "community", "tower", "emirate"]}[kind]
     tool = {"name": "details", "description": "What is printed on the document.",
             "input_schema": {"type": "object", "properties": {k: props[k] for k in keep}}}
     block = ({"type": "document", "source": {"type": "base64", "media_type": "application/pdf", "data": base64.b64encode(raw).decode()}}

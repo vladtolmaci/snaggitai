@@ -787,7 +787,7 @@ CONTRACT_FIELDS = ["name", "passport_no", "emirates_id", "address", "community",
                    "title_deed", "handover_date", "signatory"]
 # which document each detail is read from (the manager only uploads the documents)
 READ_FROM = {"passport": ["name", "passport_no"], "eid": ["emirates_id", "name"],
-             "oqood": ["title_deed", "developer_legal", "community", "tower", "emirate", "handover_date", "name"]}
+             "oqood": ["title_deed", "developer_legal", "community", "tower", "emirate", "name"]}
 
 
 async def contract_data(oid) -> dict:
@@ -807,8 +807,16 @@ async def contract_data(oid) -> dict:
         "building": o["building"] or "", "unit": o["unit"] or "", "ptype": o["ptype"] or "",
         "community": g("community"), "tower": g("tower"), "emirate": g("emirate", "Dubai"),
         "developer": o["developer"] or "", "developer_legal": g("developer_legal"), "title_deed": g("title_deed"),
-        "handover_date": g("handover_date"), "signatory": g("signatory"), "date": C.today(),
+        "handover_date": _month_ahead(), "signatory": g("signatory"), "date": C.today(),
     }
+
+
+def _month_ahead() -> str:
+    """Handover date in the agreement: always one month from today (Dubai)."""
+    d = today()
+    y, m = (d.year + (d.month == 12), d.month % 12 + 1)
+    import calendar
+    return f"{date(y, m, min(d.day, calendar.monthrange(y, m)[1])):%-d %b %Y}"
 
 
 def contract_json(c: dict) -> dict:
@@ -822,8 +830,14 @@ def contract_json(c: dict) -> dict:
             "client": {"name": c["name"], "phone": c["phone"], "email": c["email"], "passport_no": c["passport_no"],
                        "emirates_id": c["emirates_id"], "address": c["address"] or c["email"]},
             "property": {"line": line, "project": c["building"], "unit": c["unit"], "tower": c["tower"], "community": c["community"],
-                         "developer": c["developer_legal"] or c["developer"], "title_deed": c["title_deed"],
+                         "developer": _dev(c["developer_legal"] or c["developer"]), "title_deed": c["title_deed"],
                          "handover_date": c["handover_date"]}}
+
+
+def _dev(s: str) -> str:
+    """Developer's legal name without the branch note: "X DEVELOPMENT L.L.C (BR OF Y (L.L.C))" → "X DEVELOPMENT L.L.C"."""
+    s = re.sub(r"\s*\(\s*(BR|BRANCH)\b.*$", "", s or "", flags=re.I).strip(" ,")
+    return re.sub(r"\s+", " ", s)
 
 
 async def contract_fill(oid, det, overwrite=False) -> list:
