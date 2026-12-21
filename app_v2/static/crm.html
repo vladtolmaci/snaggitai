@@ -487,7 +487,7 @@ async function objectView(id) {
     try {
       const r = await api(`/api/crm/objects/${id}/contract`, {method: 'POST', json: {generate: true}});
       if (!r.ok) { toast('To make the agreement, add: ' + r.missing.join(', ')); return; }
-      toast('Agreement ready — it is in Documents'); objectView(id);
+      toast('Agreement ready — downloading'); objectView(id); saveDoc(id, 'contract_draft');
     } catch (e) { toast(e.message); }
   };
   // check or correct what was read from the documents (only if something was read wrong)
@@ -502,7 +502,7 @@ async function objectView(id) {
       <div class="row" style="grid-column:1/-1"><div class="sp"></div><button type="button" class="btn" onclick="closeModal()">Cancel</button><button class="btn pri">Save and make PDF</button></div></form>`,
       () => { $('#agf').onsubmit = async (e) => { e.preventDefault();
         try { const r = await api(`/api/crm/objects/${id}/contract`, {method: 'POST', json: {fields: Object.fromEntries(new FormData($('#agf'))), generate: true}});
-          closeModal(); toast(r.ok ? 'Agreement ready — it is in Documents' : 'Saved. Still needed: ' + r.missing.join(', ')); objectView(id); } catch (er) { toast(er.message); } }; });
+          closeModal(); toast(r.ok ? 'Agreement ready — downloading' : 'Saved. Still needed: ' + r.missing.join(', ')); objectView(id); if (r.ok) saveDoc(id, 'contract_draft'); } catch (er) { toast(er.message); } }; });
   };
   window.delObj = async () => {
     if (!confirm(`Delete ${o.building || ''} ${o.unit || ''} · ${o.client.name}?\n\nIt disappears from the board, lists, tasks and all numbers. Its files and history are kept, and it can be restored if needed. Calendar events are not touched.`)) return;
@@ -536,6 +536,14 @@ async function objectView(id) {
     <div class="row" style="grid-column:1/-1"><div class="sp"></div><button type="button" class="btn" onclick="closeModal()">Cancel</button><button class="btn pri">Save</button></div></form>`,
     async () => { if (ME.role === 'owner') wirePartnerPicker($('#ef'), await partnerNames()); PARTNERS = null; $('#ef').onsubmit = async (e) => { e.preventDefault(); closeModal(); patch(Object.fromEntries(new FormData(e.target))); }; });
 }
+// save a document to the device (in Telegram through its own download sheet)
+window.saveDoc = async (id, k) => {
+  try {
+    const r = await api(`/api/crm/objects/${id}/docs/${k}/file?download=1`);
+    if (TG && TG.downloadFile) { TG.downloadFile({url: r.url, file_name: r.name || 'file.pdf'}); return; }
+    const a = document.createElement('a'); a.href = r.url; a.download = r.name || ''; a.rel = 'noopener'; document.body.append(a); a.click(); a.remove();
+  } catch (e) { toast(e.message); }
+};
 window.openDoc = async (id, k) => { try { const r = await api(`/api/crm/objects/${id}/docs/${k}/file`); (r.urls || [r.url]).forEach((u) => window.open(u, '_blank', 'noopener')); } catch (e) { toast(e.message); } };
 window.upDoc = async (id, k, inp) => { const f = inp.files[0]; if (!f) return; const fd = new FormData(); fd.append('file', f); toast(['passport', 'eid', 'oqood'].includes(k) ? 'Uploading and reading…' : 'Uploading…'); try { const r = await api(`/api/crm/objects/${id}/docs/${k}`, {method: 'POST', body: fd}); if (r && r.read && r.read.length) toast('Read for the agreement: ' + r.read.join(', ')); objectView(id); } catch (e) { toast(e.message); } };
 window.naDoc = async (id, k, v) => { try { await api(`/api/crm/objects/${id}/docs/${k}`, {method: 'POST', json: {na: v}}); objectView(id); } catch (e) { toast(e.message); } };

@@ -726,7 +726,8 @@ async def set_doc(oid: uuid.UUID, kind: str, req: Request):
 @router.get("/api/crm/objects/{oid}/docs/{kind}/file")
 async def get_doc(oid: uuid.UUID, kind: str, req: Request):
     u = await who(req); await can_see(u, oid)
-    p = await S.pool.fetchval("select path from app.crm_docs where object_id=$1 and kind=$2", oid, kind)
+    d = await S.pool.fetchrow("select path, filename from app.crm_docs where object_id=$1 and kind=$2", oid, kind)
+    p = d["path"] if d else None
     if not p:
         raise HTTPException(404, "no file")
     if p.startswith("url:"):
@@ -737,7 +738,10 @@ async def get_doc(oid: uuid.UUID, kind: str, req: Request):
     url = x.get("signedURL") or x.get("signedUrl")
     if not url:
         raise HTTPException(502, "storage")
-    return {"url": url if url.startswith("http") else f"{S._SUPA}/storage/v1{url}"}
+    url = url if url.startswith("http") else f"{S._SUPA}/storage/v1{url}"
+    if req.query_params.get("download"):  # storage sends it as an attachment with this name
+        url += ("&" if "?" in url else "?") + "download=" + urllib.parse.quote(d["filename"] or "file")
+    return {"url": url, "name": d["filename"]}
 
 
 # ─────────────────────────────── activity ───────────────────────────────
@@ -871,7 +875,7 @@ async def make_agreement(oid, uid, quiet=False) -> dict:
         return {"ok": False, "missing": miss, "package": info["package"]}
     tag = " ".join(x for x in [c["building"], c["unit"]] if x) or c["name"]
     tag = re.sub(r"[-_/\\]+", " ", tag).strip()
-    fname = f"Inspection Agreement {tag}.pdf"
+    fname = f"Agreement {tag}.pdf"
     await store_generated(oid, "contract_draft", raw, fname, uid)
     return {"ok": True, "files": [(fname, raw)], "package": info["package"]}
 
