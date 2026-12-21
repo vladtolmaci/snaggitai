@@ -168,7 +168,7 @@ async function api(path, opt = {}) {
   const r = await fetch(path, {...opt, headers: h});
   if (r.status === 401 && PKEY) { try { localStorage.removeItem('crmPartnerKey'); } catch (e) {} PKEY = null; $('#nav').innerHTML = ''; $('#main').innerHTML = '<div class="card">This link is not valid any more. Ask Snaggit for a new one.</div>'; throw new Error('sign in'); }
   if (r.status === 401 && !TG) { localStorage.removeItem('crmLogin'); LOGIN = null; showLogin(); throw new Error('sign in'); }
-  if (!r.ok) { let m = r.statusText; try { m = (await r.json()).detail || m; } catch (e) {} throw new Error(m); }
+  if (!r.ok) { let m = r.statusText; try { m = (await r.json()).detail || m; } catch (e) {} throw new Error(m || (r.status >= 500 ? 'Server error — try again or tell the owner' : 'Error ' + r.status)); }
   return opt.raw ? r : r.json();
 }
 
@@ -483,6 +483,7 @@ async function objectView(id) {
   // the deal counts in the month the money came in, so ask for that date (not the day the button is pressed)
   // client agreement: made from the deal (phone, e-mail, price, package) and what the model read from the passport / Oqood
   window.agreementForm = async () => {
+    toast('Making the agreement…');
     try {
       const r = await api(`/api/crm/objects/${id}/contract`, {method: 'POST', json: {generate: true}});
       if (!r.ok) { toast('To make the agreement, add: ' + r.missing.join(', ')); return; }

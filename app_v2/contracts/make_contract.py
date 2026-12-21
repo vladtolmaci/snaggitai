@@ -250,13 +250,12 @@ def normalise(d):
 
 
 def build(d, pkg, tdir, out):
-    w = PdfWriter()
-    base = PdfReader(os.path.join(tdir, {"express": "express.pdf", "care": "care.pdf",
-                                         "care_plus": "careplus.pdf"}[pkg]))
+    # pages are attached to the writer first (pypdf 7 refuses to merge into pages not owned by a writer)
+    w = PdfWriter(clone_from=os.path.join(tdir, {"express": "express.pdf", "care": "care.pdf",
+                                                  "care_plus": "careplus.pdf"}[pkg]))
     overlays = [overlay_p1(d, pkg), overlay_p2(d)] + ([overlay_p3(d)] if pkg == "care_plus" else [])
-    for page, ov in zip(base.pages, overlays):
+    for page, ov in zip(w.pages, overlays):
         page.merge_page(PdfReader(io.BytesIO(ov)).pages[0])
-        w.add_page(page)
     name = d["client"].get("name") or "Client"
     w.add_metadata({"/Title": f"Inspection Agreement - {name}",
                     "/Author": "DIVI INTERNATIONAL LLC-FZ"})

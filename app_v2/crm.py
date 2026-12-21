@@ -964,7 +964,13 @@ async def post_contract(oid: uuid.UUID, req: Request):
     if not b.get("generate"):
         return {"ok": True}
     await read_unread(oid, u["id"])
-    r = await make_agreement(oid, u["id"])
+    try:
+        r = await make_agreement(oid, u["id"])
+    except HTTPException:
+        raise
+    except Exception as e:
+        S.log.exception("agreement build failed")
+        raise HTTPException(500, f"Could not make the agreement ({type(e).__name__}). Tell the owner.")
     r.pop("files", None)
     return r
 
