@@ -105,6 +105,20 @@ input.pl:hover,.er input:hover{border-color:var(--line)}input.pl:focus,.er input
 .ban{padding:10px 12px;border-radius:10px;background:var(--redbg);color:#A11E23;font-size:13px;margin-top:12px}
 .li{display:flex;justify-content:space-between;align-items:center;gap:10px;padding:10px 0;border-bottom:1px solid var(--line2)}.li:last-child{border-bottom:0}
 .li>span:first-child{flex:1;min-width:0}.li a{max-width:140px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;display:inline-block;vertical-align:middle}.li .row{flex-wrap:nowrap}.li .ok{color:var(--g)}.li .no{color:var(--red);font-weight:500}
+.phead{margin-bottom:18px}.phead h1{margin:2px 0 6px}.phow{font-size:14px;color:var(--tx)}
+.ph2{margin:0 0 10px}
+.pmoney{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}
+.pm{border-radius:14px;padding:16px 18px;background:var(--card,#fff);border:1px solid var(--line)}.pm .t{font-weight:600;font-size:14px}
+.pm .v{font-size:30px;font-weight:700;margin:6px 0 4px}.pm .v small{font-size:14px;font-weight:500;color:var(--mu)}.pm .n{font-size:12.5px;color:var(--mu)}
+.pm.done{border-color:#BFE3D2;background:#F1FAF5}.pm.done .v{color:var(--g)}.pm.ready{border-color:#F3D28B;background:#FFF9EC}.pm.ready .v{color:#A86A00}
+.pflow{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-top:10px;font-size:13px}.pflow>span:not(.sub){background:#fff;border:1px solid var(--line);border-radius:20px;padding:5px 11px}.pflow i{color:var(--mu);font-style:normal}
+.prow{display:grid;grid-template-columns:minmax(0,1.5fr) minmax(0,1.2fr) minmax(0,1fr);gap:16px;padding:14px 18px;border-top:1px solid var(--line);align-items:center}
+.prow.ph{border-top:0;font-size:12px;color:var(--mu);padding-bottom:8px}.prow.tot{font-weight:600;background:var(--bg)}.prow.click{cursor:pointer}.prow.click:hover{background:var(--bg)}
+.prow .num,.pmy{text-align:right}.pmy .amt{font-size:17px;font-weight:700}
+.pst{display:inline-block;margin-top:6px;border-radius:20px;padding:3px 10px;font-size:12px;font-weight:600}.pst.wait{background:var(--bg);color:var(--mu)}.pst.ready{background:#FFF1CF;color:#8A5700}.pst.done{background:#DDF3E8;color:var(--g)}
+.pbar{display:flex;gap:3px;margin-bottom:5px}.pbar i{flex:1;height:5px;border-radius:3px;background:var(--line)}.pbar i.on{background:var(--g)}.pj{font-size:13px}.pj.done{color:var(--g);font-weight:600}
+.pbk{display:grid;grid-template-columns:1fr auto auto;gap:18px;padding:8px 0;border-top:1px solid var(--line)}.pbk:first-child{border-top:0}
+@media (max-width:760px){.pflow i{display:none}.pflow{gap:6px}.pmoney{grid-template-columns:1fr}.prow{grid-template-columns:1fr;gap:6px}.prow.ph{display:none}.pmy{text-align:left}}
 .grid2{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px 16px}
 .f{display:flex;flex-direction:column;gap:6px;font-size:13px}
 .f input,.f select,.f textarea{height:44px;border:1px solid #CFD8D3;border-radius:10px;padding:0 12px;font-size:14px;background:#fff;width:100%}
@@ -189,7 +203,7 @@ window.onTgAuth = (user) => { LOGIN = JSON.stringify(user); localStorage.setItem
 const NAV = [['dashboard', 'Dashboard'], ['objects', 'Projects'], ['calendar', 'Calendar'], ['tasks', 'Tasks']];
 const OWN = [['finance', 'Finance'], ['team', 'Team'], ['metrics', 'Metrics'], ['commissions', 'Partners'], ['users', 'Users & roles']];
 const isBoss = () => ME && (ME.role === 'owner' || ME.role === 'admin');
-const PNAV = () => ME.partner && ME.partner.own ? [['partner', 'My commissions'], ['objects', 'My deals'], ['tasks', 'Tasks']] : [['partner', 'My commissions']];
+const PNAV = () => ME.partner && ME.partner.own ? [['partner', 'My clients & money'], ['objects', 'Deal details'], ['tasks', 'Tasks']] : [['partner', 'My clients & money']];
 function drawNav(badge) {
   const a = (v, t, b) => `<a href="#${v}" class="${state.view === v || (v === 'objects' && state.view === 'object') ? 'on' : ''}">${t}${b ? `<span class="badge">${b}</span>` : ''}</a>`;
   if (ME.role === 'partner') { $('#nav').innerHTML = PNAV().map(([v, t]) => a(v, t)).join('') + `<div class="cap">${esc(ME.partner.name)} · partner</div><a href="#" onclick="exitPartner();return false" class="sub" style="padding:6px 12px;display:block">Exit partner page</a>`; return; }
@@ -841,42 +855,49 @@ function monthBar(sel, cur, first, key) {
 function wireMonthBar(onPick) { document.querySelectorAll('[data-mv]').forEach((b) => b.onclick = () => onPick(b.dataset.mv)); }
 const stepDots = (d) => d.closed ? '<span class="chip">✓ Completed</span>'
   : `<div class="steps">${Array.from({length: d.steps}, (_, j) => `<i class="${j < d.step ? 'on' : ''}"></i>`).join('')}</div><div class="sub">${esc(d.stage)}</div>`;
+// partner page: written for people outside the company — plain words, one list, money first
+const PSTAGE = {'Documents & contract': 'Preparing documents', 'Booking': 'Booking the inspection', 'Inspection': 'Inspection',
+  'Report sent': 'Report sent to client', 'Defect rectification': 'Developer is fixing defects', 'Re-inspection': 'Re-inspection', 'Handover prep': 'Preparing handover'};
+const PPAY = {pending: ['wait', '⏳ Waiting for client to pay', 'Becomes yours when the client pays Snaggit'],
+  due: ['ready', '💰 Ready — we will pay you', 'The client has paid. Snaggit will transfer it to you'],
+  paid: ['done', '✓ Paid to you', 'Transferred']};
 async function partnerView(id) {
   const s = await api('/api/crm/partner/summary' + (id ? '?partner=' + id : ''));
   const N = (v) => v == null ? '—' : Number(v).toLocaleString('en-US', {maximumFractionDigits: 0});
-  if (state.pm === undefined) state.pm = s.current;
+  if (state.pm === undefined) state.pm = '';
+  const tab = (s.hasOwn && s.hasClub) ? (state.ptab || 'all') : 'all';
   const sel = state.pm, first = s.deals.length ? s.deals[s.deals.length - 1].month : s.current;
-  const inM = (d) => !sel || d.month === sel;
-  const own = s.deals.filter((d) => d.level === 1), club = s.deals.filter((d) => d.level === 2);
-  const sum = (xs, st) => xs.filter((d) => !st || d.status === st).reduce((a, d) => a + d.amount, 0);
-  const k = (t, v, d, c) => `<div class="card kpi"><div class="k">${t}</div><div class="v ${c || ''}">${v}</div><div class="d">${d}</div></div>`;
-  const kp = (xs, lbl) => `<div class="kpis">${k(lbl, xs.length, sel ? mfmt(sel) : 'all time')}${k('Your commission', N(sum(xs)), 'AED')}
-    ${k('Paid to you', N(sum(xs, 'paid')), 'AED', 'grn')}${k('To pay you', N(sum(xs, 'due')), 'AED · client has paid', sum(xs, 'due') ? 'amb' : '')}${k('Expected', N(sum(xs, 'pending')), 'AED · client has not paid yet')}</div>`;
-  const table = (xs, withBroker) => `<div class="tw"><table class="pt"><thead><tr><th>Client</th>${withBroker ? '<th>Broker</th>' : ''}<th>Property</th><th class="num">Estimate, AED</th><th>Where it is now</th><th class="num">Your commission</th><th>Payment</th></tr></thead><tbody>
-    ${xs.map((d) => `<tr ${d.id && !id ? `class="click" onclick="go('object','${d.id}')"` : ''}><td><b>${esc(d.client)}</b><div class="sub">${dfmt(d.date)}</div></td>${withBroker ? `<td>${esc(d.broker || '—')}</td>` : ''}
-      <td>${esc(d.type || '—')}<div class="sub">${esc(d.object)}</div></td><td class="num">${N(d.estimate)}</td><td>${stepDots(d)}</td>
-      <td class="num"><b>${N(d.amount)}</b><div class="sub">${d.custom ? 'agreed' : d.pct + '%' + (d.club ? ` + ${d.club}% club` : '')}</div></td><td><span class="chip st-${d.status}">${stLabel(d.status)}</span></td></tr>`).join('')
-      || `<tr><td colspan="${withBroker ? 7 : 6}" class="empty">No clients ${sel ? 'in ' + mfmt(sel) : 'yet'}.</td></tr>`}
-    ${xs.length ? `<tr class="tot"><td>Total · ${xs.length} client${xs.length === 1 ? '' : 's'}</td>${withBroker ? '<td></td>' : ''}<td></td><td class="num">${N(xs.reduce((a, d) => a + (d.estimate || 0), 0))}</td><td></td><td class="num">${N(sum(xs))}</td><td></td></tr>` : ''}</tbody></table></div>`;
-  // where clients are now: all time, deals still in work
-  const pipe = (xs) => { const m = {}; xs.forEach((d) => { const n = d.closed ? '✓ Completed' : d.stage; m[n] = (m[n] || 0) + 1; }); const mx = Math.max(1, ...Object.values(m));
-    return Object.entries(m).sort((a, b) => b[1] - a[1]).map(([n, c]) => `<div class="er"><span>${esc(n)}</span><i><b style="width:${c / mx * 100}%"></b></i><span class="num"><b>${c}</b></span><span class="tv"></span></div>`).join('') || '<div class="sub">No clients yet.</div>'; };
-  const byBroker = (xs) => { const m = {}; xs.forEach((d) => { const b = d.broker || '—'; (m[b] = m[b] || {n: 0, a: 0}); m[b].n++; m[b].a += d.amount; }); const mx = Math.max(1, ...Object.values(m).map((x) => x.a));
-    return s.brokers.concat(Object.keys(m).filter((b) => !s.brokers.includes(b))).map((b) => { const x = m[b] || {n: 0, a: 0};
-      return `<div class="er ${x.n ? '' : 'z'}"><span>${esc(b)}</span><i><b style="width:${x.a / mx * 100}%"></b></i><span class="num">${x.n} client${x.n === 1 ? '' : 's'}</span><span class="tv"><b>${N(x.a)}</b> AED</span></div>`; }).join(''); };
   const all = s.deals;
-  $('#main').innerHTML = `<div class="row"><div>${id ? '<a href="#commissions">← Partners</a>' : ''}<div class="sub">Snaggit partner page</div><h1>${esc(s.name)}</h1></div><div class="sp"></div>${monthBar(sel, s.current, first, 'p')}</div>
-  ${id ? '<div class="ban" style="background:var(--gl);color:var(--gd)">Preview: this is what the partner sees.</div>' : ''}
-  <section class="card"><div class="row"><h2>All time</h2><div class="sp"></div><span class="sub">${s.hasOwn ? `your clients ${s.pct}%${s.selfClub && s.clubPct ? ` + ${s.clubPct}% club = ${s.pct + s.clubPct}%` : ''}` : ''}${s.hasOwn && s.hasClub ? ' · ' : ''}${s.hasClub ? `brokers you brought in ${s.clubPct}%` : ''}</span></div>
-    <div class="sumrow">${[['Clients', all.length, ''], ['Your commission', N(sum(all)), 'AED'], ['Paid to you', N(sum(all, 'paid')), 'AED'], ['To pay you', N(sum(all, 'due')), 'AED'], ['Expected', N(sum(all, 'pending')), 'AED']].map(([a, v, u]) => `<div><span class="sub">${a}</span><b>${v}</b><span class="sub">${u}</span></div>`).join('')}</div>
-    <div class="cols" style="margin-top:14px"><div><div class="lab" style="margin-bottom:6px">Where your clients are now</div>${pipe(all)}</div>
-    ${s.hasClub ? `<div><div class="lab" style="margin-bottom:6px">Brokers you brought in · all time</div>${byBroker(club)}</div>` : ''}</div></section>
-  ${s.hasOwn ? `<section><h2 style="margin-bottom:10px">Your clients <span class="sub">· ${sel ? mfmt(sel) : 'all time'}</span></h2>${kp(own.filter(inM), 'Clients')}<div style="margin-top:12px">${table(own.filter(inM), false)}</div></section>` : ''}
-  ${s.hasClub ? `<section><h2 style="margin-bottom:10px">Clients of brokers you brought in <span class="sub">· ${sel ? mfmt(sel) : 'all time'}</span></h2>${kp(club.filter(inM), 'Clients')}
-    <div class="card" style="margin-top:12px"><div class="lab" style="margin-bottom:6px">By broker · ${sel ? mfmt(sel) : 'all time'}</div>${byBroker(club.filter(inM))}</div>
-    <div style="margin-top:12px">${table(club.filter(inM), true)}</div></section>` : ''}
-  ${!s.hasOwn && !s.hasClub ? '<div class="card empty">No clients yet.</div>' : ''}`;
+  const sum = (xs, st) => xs.filter((d) => !st || d.status === st).reduce((a, d) => a + d.amount, 0);
+  const list = all.filter((d) => (!sel || d.month === sel) && (tab === 'all' || (tab === 'own' ? d.level === 1 : d.level === 2)));
+  const how = [s.hasOwn ? `<b>${s.selfClub && s.clubPct ? s.pct + s.clubPct : s.pct}%</b> of every client you bring` : '',
+    s.hasClub ? `<b>${s.clubPct}%</b> of every client brought by brokers you introduced` : ''].filter(Boolean).join(' · ');
+  const money = (cls, title, v, note) => `<div class="pm ${cls}"><div class="t">${title}</div><div class="v">${N(v)} <small>AED</small></div><div class="n">${note}</div></div>`;
+  const job = (d) => d.closed ? '<span class="pj done">✓ Job done</span>'
+    : `<div class="pbar">${Array.from({length: d.steps - 1}, (_, j) => `<i class="${j < d.step ? 'on' : ''}"></i>`).join('')}</div><div class="pj">${esc(PSTAGE[d.stage] || d.stage)}</div>`;
+  const row = (d) => { const [c, lbl, tip] = PPAY[d.status] || PPAY.pending;
+    return `<div class="prow ${d.id && !id ? 'click' : ''}" ${d.id && !id ? `onclick="go('object','${d.id}')"` : ''}>
+      <div><b>${esc(d.client)}</b><div class="sub">${esc([d.type, d.object].filter(Boolean).join(' · '))}</div><div class="sub">Added ${dfmt(d.date)}${d.level === 2 ? ` · brought by <b>${esc(d.broker || '—')}</b>` : s.hasClub ? ' · your client' : ''}</div></div>
+      <div>${job(d)}</div>
+      <div class="pmy"><div class="amt">${N(d.amount)} AED</div><div class="sub">${d.custom ? 'agreed amount' : d.pct + '%' + (d.club ? ` + ${d.club}% club` : '')}${d.estimate ? ` of ${N(d.estimate)}` : ''}</div><span class="pst ${c}" title="${tip}">${lbl}</span></div></div>`; };
+  const brokers = () => { const m = {}; all.filter((d) => d.level === 2).forEach((d) => { const b = d.broker || '—'; m[b] = m[b] || {n: 0, a: 0}; m[b].n++; m[b].a += d.amount; });
+    const names = s.brokers.concat(Object.keys(m).filter((b) => !s.brokers.includes(b)));
+    return names.map((b) => { const x = m[b] || {n: 0, a: 0}; return `<div class="pbk"><b>${esc(b)}</b><span>${x.n} client${x.n === 1 ? '' : 's'}</span><span class="num"><b>${N(x.a)}</b> AED to you</span></div>`; }).join('') || '<div class="sub">No brokers yet.</div>'; };
+  $('#main').innerHTML = `${id ? '<a href="#commissions">← Partners</a><div class="ban" style="background:var(--gl);color:var(--gd);margin:8px 0">Preview: this is exactly what the partner sees.</div>' : ''}
+  <div class="phead"><div class="sub">Snaggit · your partner page</div><h1>Hello, ${esc(s.name)}</h1>${how ? `<div class="phow">You earn ${how}. Counted on the price without VAT.</div>` : ''}</div>
+  <section><h2 class="ph2">Your money <span class="sub">· all time</span></h2>
+    <div class="pmoney">${money('done', '✓ Paid to you', sum(all, 'paid'), 'Already transferred to you')}${money('ready', '💰 Ready to be paid', sum(all, 'due'), 'Your clients have paid. Snaggit will transfer this to you')}${money('wait', '⏳ Coming later', sum(all, 'pending'), 'Becomes yours as soon as the client pays Snaggit')}</div>
+    <div class="pflow"><span>1. Client pays Snaggit</span><i>→</i><span>2. Your commission is “Ready”</span><i>→</i><span>3. Snaggit pays you</span><div class="sp"></div><span class="sub">Total earned: <b>${N(sum(all))} AED</b> from ${all.length} client${all.length === 1 ? '' : 's'}</span></div></section>
+  <section><div class="row" style="flex-wrap:wrap;gap:10px;margin-bottom:10px"><h2 class="ph2" style="margin:0">Your clients</h2>
+    ${s.hasOwn && s.hasClub ? `<div class="seg">${[['all', 'All'], ['own', 'Yours'], ['club', 'Your brokers’']].map(([v, n]) => `<button data-pt="${v}" class="${tab === v ? 'on' : ''}">${n}</button>`).join('')}</div>` : ''}
+    <div class="sp"></div>${monthBar(sel, s.current, first, 'p')}</div>
+    <div class="card" style="padding:0"><div class="prow ph"><span>Client and property</span><span>How the job is going</span><span class="num">Your money</span></div>
+    ${list.map(row).join('') || `<div class="empty" style="padding:22px">No clients ${sel ? 'added in ' + mfmt(sel) : 'yet'}.</div>`}
+    ${list.length ? `<div class="prow tot"><span>${list.length} client${list.length === 1 ? '' : 's'}${sel ? ' added in ' + mfmt(sel) : ''}</span><span></span><span class="num">${N(sum(list))} AED</span></div>` : ''}</div></section>
+  ${s.hasClub ? `<section><h2 class="ph2">Brokers you introduced <span class="sub">· you get ${s.clubPct}% of their clients</span></h2><div class="card">${brokers()}</div></section>` : ''}
+  <div class="sub" style="margin:4px 0 20px">Questions about a client or a payment? Message Snaggit.</div>`;
   wireMonthBar((v) => { state.pm = v; partnerView(id); });
+  $('#main').querySelectorAll('[data-pt]').forEach((b) => b.onclick = () => { state.ptab = b.dataset.pt; partnerView(id); });
 }
 
 const SEG = {active: ['Active', 'last client ≤ 30 days', '#007E50'], slowing: ['Slowing down', '31–60 days', '#F59E00'], sleeping: ['Sleeping', '61–120 days', '#C9741A'], lost: ['Lost', 'over 120 days', '#C62A2F'], none: ['No clients yet', '', '#A3AEA8']};
