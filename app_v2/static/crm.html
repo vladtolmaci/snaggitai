@@ -894,6 +894,7 @@ async function partnerView(id) {
   <section><div class="row" style="flex-wrap:wrap;gap:10px;margin-bottom:10px"><h2 class="ph2" style="margin:0">Your clients</h2>
     ${s.hasOwn && s.hasClub ? `<div class="seg">${[['all', 'All'], ['own', 'Yours'], ['club', 'Your brokers’']].map(([v, n]) => `<button data-pt="${v}" class="${tab === v ? 'on' : ''}">${n}</button>`).join('')}</div>` : ''}
     <div class="sp"></div>${monthBar(sel, s.current, first, 'p')}</div>
+    ${paidL.length ? `<a href="#" id="ppaid2" class="sub" style="display:inline-block;margin-bottom:8px">✓ ${paidL.length} paid deals (${N(sum(paidL))} AED) — show them ↓</a>` : ''}
     <div class="card" style="padding:0"><div class="prow ph"><span>Client and property</span><span>How the job is going</span><span class="num">Your money</span></div>
     ${open.map(row).join('') || `<div class="empty" style="padding:22px">${paidL.length ? 'Nothing waiting — everything is paid to you.' : 'No clients ' + (sel ? 'added in ' + mfmt(sel) : 'yet') + '.'}</div>`}
     ${open.length ? `<div class="prow tot"><span>${open.length} client${open.length === 1 ? '' : 's'} not paid out yet</span><span></span><span class="num">${N(sum(open))} AED</span></div>` : ''}</div>
@@ -901,12 +902,13 @@ async function partnerView(id) {
       ${state.pshowPaid ? `<div class="card" style="padding:0;margin-top:10px"><div class="prow ph"><span>Paid to you</span><span></span><span class="num"></span></div>${paidL.map(row).join('')}<div class="prow tot"><span>${paidL.length} paid deal${paidL.length === 1 ? '' : 's'}</span><span></span><span class="num">${N(sum(paidL))} AED</span></div></div>` : ''}</div>` : ''}
 </section>
   ${s.hasClub ? `<section><h2 class="ph2">Brokers you introduced <span class="sub">· you get ${s.clubPct}% of their clients</span></h2><div class="card">${brokers()}</div></section>` : ''}
-  <div class="sub" style="margin:4px 0 20px">Questions about a client or a payment? Message Snaggit.</div>`;
+  <div class="sub" style="margin:4px 0 20px">Questions about a client or a payment? Message Snaggit. <span style="opacity:.5">· v21.12-3</span></div>`;
   wireMonthBar((v) => { state.pm = v; partnerView(id); });
   $('#main').querySelectorAll('[data-pt]').forEach((b) => b.onclick = () => { state.ptab = b.dataset.pt; partnerView(id); });
   const showPaid = async (v) => { state.pshowPaid = v; await partnerView(id); if (v && $('#paidbox')) $('#paidbox').scrollIntoView({block: 'start'}); };
   const pp = $('#ppaid'); if (pp) pp.onclick = () => showPaid(!state.pshowPaid);
   const pc = $('#pmpaid'); if (pc) pc.onclick = () => showPaid(true);
+  const p2 = $('#ppaid2'); if (p2) p2.onclick = (e) => { e.preventDefault(); showPaid(true); };
 }
 
 const SEG = {active: ['Active', 'last client ≤ 30 days', '#007E50'], slowing: ['Slowing down', '31–60 days', '#F59E00'], sleeping: ['Sleeping', '61–120 days', '#C9741A'], lost: ['Lost', 'over 120 days', '#C62A2F'], none: ['No clients yet', '', '#A3AEA8']};
