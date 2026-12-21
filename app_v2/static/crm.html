@@ -119,6 +119,7 @@ input.pl:hover,.er input:hover{border-color:var(--line)}input.pl:focus,.er input
 .pbar{display:flex;gap:3px;margin-bottom:5px}.pbar i{flex:1;height:5px;border-radius:3px;background:var(--line)}.pbar i.on{background:var(--g)}.pj{font-size:13px}.pj.done{color:var(--g);font-weight:600}
 .pbk{display:grid;grid-template-columns:1fr auto auto;gap:18px;padding:8px 0;border-top:1px solid var(--line)}.pbk:first-child{border-top:0}
 @media (max-width:760px){.pflow i{display:none}.pflow{gap:6px}.pmoney{grid-template-columns:1fr}.prow{grid-template-columns:1fr;gap:6px}.prow.ph{display:none}.pmy{text-align:left}}
+.kits{display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:12px;margin-top:12px}.kits .card{box-shadow:none;border:1px solid var(--line)}
 .grid2{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px 16px}
 .f{display:flex;flex-direction:column;gap:6px;font-size:13px}
 .f input,.f select,.f textarea{height:44px;border:1px solid #CFD8D3;border-radius:10px;padding:0 12px;font-size:14px;background:#fff;width:100%}
@@ -701,7 +702,7 @@ async function metrics() {
 let FIN = {month: null, table: false};
 async function finance() {
   if (ME.role !== 'owner') { $('#main').innerHTML = '<div class="card">Owner only.</div>'; return; }
-  const f = await api('/api/crm/finance');
+  const [f, fd] = await Promise.all([api('/api/crm/finance'), api('/api/crm/fund')]);
   const cur = f.current, all = f.months;
   const past = all.filter((m) => !m.future);
   if (!FIN.month || !all.some((m) => m.month === FIN.month)) FIN.month = cur;
@@ -761,6 +762,7 @@ async function finance() {
         <i class="g1" style="height:${(x.gross || 0) / top * H}px"></i><i class="g2" style="height:${Math.max(0, x.net || 0) / top * H}px"></i></div>
       <b>${x.net != null ? N(Math.round(x.net / 1000)) + 'k' : ''}</b><span>${mfmt(x.month).replace(' 20', " '")}</span></div>`).join('')}</div>
     <div class="sub" style="margin-top:6px">Click a month to open it. Number under each bar is net profit.</div></section>
+  ${fundBlock(fd, N)}
   <section><button class="btn sm" id="tbl">${FIN.table ? 'Hide' : 'Show'} all months as a table</button>
   ${FIN.table ? monthTable(past, N) : ''}</section>`;
   const open = (mm) => { FIN.month = mm; finance(); };
@@ -777,6 +779,32 @@ async function finance() {
   wire('input[data-plan]', (el) => save(el, '/api/crm/finance/plan', {month: m.month, field: el.dataset.plan, value: el.value}));
   wire('input[data-exp]', (el) => save(el, '/api/crm/finance/expense', {month: m.month, category: el.dataset.exp, amount: el.value}));
   wire('input[data-hist]', (el) => save(el, '/api/crm/finance/history', {month: m.month, field: el.dataset.hist, value: el.value}));
+  const keep = async () => { const y = window.scrollY; await finance(); window.scrollTo(0, y); };
+  $('#fkits').onclick = () => { FIN.kits = !FIN.kits; keep(); };
+  $('#fspend').onclick = () => modal(`<h2 style="margin-bottom:6px">Bought from the fund</h2><div class="sub" style="margin-bottom:12px">Equipment paid for out of the amortization fund.</div>
+    <form id="fsf" class="grid2"><label class="f">What<input name="what" placeholder="Thermal camera, ladder…" required></label><label class="f">Amount, AED<input name="amount" inputmode="decimal" required></label>
+    <label class="f">Month<input name="month" type="month" value="${cur}" required></label><div></div>
+    <div class="row" style="grid-column:1/-1"><div class="sp"></div><button type="button" class="btn" onclick="closeModal()">Cancel</button><button class="btn pri">Save</button></div></form>`,
+    () => { $('#fsf').onsubmit = async (e) => { e.preventDefault(); try { await api('/api/crm/fund/spend', {method: 'POST', json: Object.fromEntries(new FormData(e.target))}); closeModal(); toast('Saved'); keep(); } catch (er) { toast(er.message); } }; });
+  $('#main').querySelectorAll('[data-fdel]').forEach((b) => b.onclick = async () => { if (!confirm('Remove this purchase from the fund?')) return; await api('/api/crm/fund/spend', {method: 'POST', json: {id: b.dataset.fdel, delete: true}}); keep(); });
+  $('#main').querySelectorAll('[data-kdel]').forEach((b) => b.onclick = async () => { if (!confirm('Remove this item from the kit?')) return; await api('/api/crm/fund/kit', {method: 'POST', json: {id: b.dataset.kdel, delete: true}}); keep(); });
+  $('#main').querySelectorAll('[data-kadd]').forEach((b) => b.onclick = async () => { const item = prompt('Item'); if (!item) return; const price = prompt('Price, AED (optional)') || '';
+    try { await api('/api/crm/fund/kit', {method: 'POST', json: {kit: b.dataset.kadd, item, price}}); keep(); } catch (e) { toast(e.message); } });
+}
+// amortization fund: what goes in each month (the Amortization expense), what was bought from it, what is left; inspector kits
+function fundBlock(fd, N) {
+  const ms = fd.months.slice().reverse(), mx = Math.max(1, ...fd.months.map((x) => x.balance));
+  return `<section class="card"><div class="row"><div><h2>Amortization fund</h2><div class="sub">Each month the “Amortization” expense goes in; equipment bought from it comes out. Since ${mfmt(fd.start)}.</div></div>
+    <div class="sp"></div><div style="text-align:right"><div class="sub">Reserved now</div><div style="font-size:26px;font-weight:700" class="${fd.balance < 0 ? 'red' : 'grn'}">${N(fd.balance)} AED</div></div></div>
+    <div class="tw" style="margin-top:10px"><table class="mt"><thead><tr><th>Month</th><th class="num">In</th><th class="num">Bought</th><th class="num">Difference</th><th class="num">Reserved</th></tr></thead><tbody>
+    ${ms.map((x) => `<tr><td>${mfmt(x.month)}</td><td class="num">${N(x.in)}${x.expected ? ' <span class="chip gray" title="Amortization for this month is not entered yet: the usual amount is counted">expected</span>' : ''}</td>
+      <td class="num ${x.out ? 'red' : 'mu'}">${x.out ? '−' + N(x.out) : '—'}</td><td class="num ${x.diff < 0 ? 'red' : ''}">${N(x.diff)}</td>
+      <td class="num"><div class="mc"><span><b>${N(x.balance)}</b></span><i><b class="g2" style="width:${Math.max(0, x.balance / mx * 100)}%"></b></i></div></td></tr>`).join('')}</tbody></table></div>
+    <div class="row" style="margin-top:12px;flex-wrap:wrap;gap:8px"><h2 style="font-size:14px">Bought from the fund</h2><div class="sp"></div><button class="btn sm" id="fkits">${FIN.kits ? 'Hide kits' : `Inspector kits (${fd.kits.length})`}</button><button class="btn sm pri" id="fspend">+ Bought from the fund</button></div>
+    ${fd.spend.length ? fd.spend.slice().reverse().map((s) => `<div class="er"><span>${esc(s.what)} <span class="sub">· ${mfmt(s.month)}</span></span><i></i><span class="num red">−${N(s.amount)}</span><span class="tv"><a href="#" data-fdel="${s.id}" onclick="return false" class="sub">remove</a></span></div>`).join('') : '<div class="sub">Nothing bought yet.</div>'}
+    ${FIN.kits ? `<div class="kits">${fd.kits.map((k) => `<div class="card"><div class="row"><h2 style="font-size:15px">${esc(k.name)}</h2><div class="sp"></div><b>${N(k.total)} AED</b></div>
+      ${k.items.map((i) => `<div class="er"><span>${esc(i.item)}</span><i></i><span class="num">${i.price == null ? '—' : N(i.price)}</span><span class="tv"><a href="#" data-kdel="${i.id}" onclick="return false" class="sub">×</a></span></div>`).join('')}
+      <a href="#" class="sub" data-kadd="${esc(k.name)}" onclick="return false">+ add item</a></div>`).join('')}</div>` : ''}</section>`;
 }
 function monthTable(past, N) {
   const mxG = Math.max(1, ...past.map((x) => x.gross || 0)), mxN = Math.max(1, ...past.map((x) => Math.abs(x.net || 0)));

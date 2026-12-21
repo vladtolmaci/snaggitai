@@ -1382,6 +1382,76 @@ def _months(a: str, b: str) -> list:
     return out
 
 
+# ─────────────────────────────── amortization fund ───────────────────────────────
+FUND_START = "2026-07"  # the fund in the sheet starts in July 2026
+
+
+@router.get("/api/crm/fund")
+async def fund(req: Request):
+    """Amortization fund, month by month: in = that month's "Amortization" expense, out = equipment bought from the fund."""
+    u = await who(req); need(u, "owner")
+    cur = datetime.now(DUBAI).strftime("%Y-%m")
+    cred = {r["month"]: float(r["amount"]) for r in await S.pool.fetch(
+        "select month, amount from app.crm_expenses where category='Amortization' and month >= $1", FUND_START)}
+    sp = await S.pool.fetch("select * from app.crm_fund_spend order by month, created_at")
+    months, m, bal, last = [], FUND_START, 0.0, None
+    while m <= cur:
+        c = cred.get(m)
+        expected = c is None and last is not None and m == cur  # this month not entered yet: the usual amount
+        cin = c if c is not None else (last if expected else 0.0)
+        out = sum(float(s["amount"]) for s in sp if s["month"] == m)
+        bal += cin - out
+        months.append({"month": m, "in": cin, "out": out, "diff": cin - out, "balance": round(bal, 2), "expected": expected})
+        if c is not None:
+            last = c
+        m = _months_back(m, -1)
+    kits = {}
+    for k in await S.pool.fetch("select * from app.crm_kits order by kit, pos, item"):
+        kits.setdefault(k["kit"], []).append({"id": k["id"].hex, "item": k["item"], "price": float(k["price"]) if k["price"] is not None else None})
+    return {"months": months, "balance": round(bal, 2), "start": FUND_START,
+            "spend": [{"id": s["id"].hex, "month": s["month"], "amount": float(s["amount"]), "what": s["what"]} for s in sp],
+            "kits": [{"name": n, "items": it, "total": sum(i["price"] or 0 for i in it)} for n, it in kits.items()]}
+
+
+@router.post("/api/crm/fund/spend")
+async def fund_spend(req: Request):
+    """Owner: equipment bought from the fund {month, amount, what}; {id, delete: true} removes a line."""
+    u = await who(req); need(u, "owner")
+    b = await req.json()
+    if b.get("delete"):
+        await S.pool.execute("delete from app.crm_fund_spend where id=$1", uuid.UUID(b["id"]))
+        return {"ok": True}
+    m = str(b.get("month") or "")
+    if not re.fullmatch(r"\d{4}-\d{2}", m):
+        raise HTTPException(400, "month is YYYY-MM")
+    try:
+        amt = float(str(b.get("amount")).replace(",", ""))
+    except ValueError:
+        raise HTTPException(400, "amount must be a number")
+    await S.pool.execute("insert into app.crm_fund_spend (month, amount, what) values ($1,$2,$3)", m, amt, clean(b.get("what"), 200) or "Equipment")
+    return {"ok": True}
+
+
+@router.post("/api/crm/fund/kit")
+async def fund_kit(req: Request):
+    """Owner: add an item to a kit {kit, item, price}, or {id, delete: true}."""
+    u = await who(req); need(u, "owner")
+    b = await req.json()
+    if b.get("delete"):
+        await S.pool.execute("delete from app.crm_kits where id=$1", uuid.UUID(b["id"]))
+        return {"ok": True}
+    kit, item = clean(b.get("kit"), 80), clean(b.get("item"), 120)
+    if not kit or not item:
+        raise HTTPException(400, "kit and item are required")
+    try:
+        price = float(str(b.get("price")).replace(",", "")) if str(b.get("price") or "").strip() else None
+    except ValueError:
+        raise HTTPException(400, "price must be a number")
+    pos = await S.pool.fetchval("select coalesce(max(pos), 0) + 1 from app.crm_kits where kit=$1", kit)
+    await S.pool.execute("insert into app.crm_kits (kit, item, price, pos) values ($1,$2,$3,$4)", kit, item, price, pos)
+    return {"ok": True}
+
+
 @router.get("/api/crm/finance")
 async def finance(req: Request):
     u = await who(req); need(u, "owner")
