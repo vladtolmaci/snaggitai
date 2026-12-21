@@ -869,7 +869,9 @@ async function partnerView(id) {
   const sel = state.pm, first = s.deals.length ? s.deals[s.deals.length - 1].month : s.current;
   const all = s.deals;
   const sum = (xs, st) => xs.filter((d) => !st || d.status === st).reduce((a, d) => a + d.amount, 0);
-  const list = all.filter((d) => (!sel || d.month === sel) && (tab === 'all' || (tab === 'own' ? d.level === 1 : d.level === 2)));
+  const ORD = {due: 0, pending: 1, paid: 2};  // ready to be paid first, then coming later, then paid
+  const list = all.filter((d) => (!sel || d.month === sel) && (tab === 'all' || (tab === 'own' ? d.level === 1 : d.level === 2)))
+    .map((d, i) => [d, i]).sort((a, b) => (ORD[a[0].status] ?? 3) - (ORD[b[0].status] ?? 3) || a[1] - b[1]).map((x) => x[0]);
   const how = [s.hasOwn ? `<b>${s.selfClub && s.clubPct ? s.pct + s.clubPct : s.pct}%</b> of every client you bring` : '',
     s.hasClub ? `<b>${s.clubPct}%</b> of every client brought by brokers you introduced` : ''].filter(Boolean).join(' · ');
   const money = (cls, title, v, note) => `<div class="pm ${cls}"><div class="t">${title}</div><div class="v">${N(v)} <small>AED</small></div><div class="n">${note}</div></div>`;
@@ -914,7 +916,8 @@ async function commissions() {
   const mm = pm || cur, thisM = st.partners.reduce((a, p) => a + ((p.byMonth[mm] || {}).deals || 0), 0), allM = st.dealsByMonth[mm] || 0;
   const firstM = Object.keys(st.dealsByMonth).sort()[0] || cur;
   const tot = (s) => cm.rows.filter((r) => r.status === s).reduce((a, r) => a + r.amount, 0);
-  const f = state.cmf || 'due', rows = cm.rows.filter((r) => f === 'all' || r.status === f);
+  const f = state.cmf || 'due', OR = {due: 0, pending: 1, paid: 2};
+  const rows = cm.rows.filter((r) => f === 'all' || r.status === f).map((r, i) => [r, i]).sort((a, b) => (OR[a[0].status] ?? 3) - (OR[b[0].status] ?? 3) || a[1] - b[1]).map((x) => x[0]);
   const ago = (d) => d == null ? 'never' : d === 0 ? 'today' : d === 1 ? 'yesterday' : `${d} days ago`;
   const k = (t, v, d, c) => `<div class="card kpi"><div class="k">${t}</div><div class="v ${c || ''}">${v}</div><div class="d">${d}</div></div>`;
   $('#main').innerHTML = `<div class="row"><div><div class="sub">Visible only to you · counted from projects in the CRM</div><h1>Partners</h1></div><div class="sp"></div>${monthBar(pm, cur, firstM, 'po')}</div>
