@@ -81,6 +81,7 @@ Document kinds:
 Look everywhere for the building and unit: file names (e.g. Report_Azura_1503_19-12-2026.pdf = building Azura, unit 1503),
 chat titles in screenshots, headers, addresses. A screenshot of a chat (WhatsApp, Telegram, e-mail) where a Snaggit report
 PDF is sent is "other" (those are not kept). Names of people chatting are usually not the client. Call file_document with what you found.
+For a passport, Emirates ID or Oqood / title deed also fill "details" with what is printed on it (exactly as printed, Latin letters).
 "sure" is true if the unit + building, or the client name, clearly match exactly one project."""
     tool = {"name": "file_document", "description": "File the document into a CRM project.",
             "input_schema": {"type": "object", "properties": {
@@ -90,7 +91,15 @@ PDF is sent is "other" (those are not kept). Names of people chatting are usuall
                 "client": {"type": "string", "description": "client name if seen, else empty"},
                 "building": {"type": "string", "description": "building / project name if seen, else empty"},
                 "unit": {"type": "string", "description": "unit number if seen, else empty"},
-                "what": {"type": "string", "description": "5-10 words: what it is, amount if any"}},
+                "what": {"type": "string", "description": "5-10 words: what it is, amount if any"},
+                "details": {"type": "object", "description": "passport / Emirates ID / Oqood only, else omit", "properties": {
+                    "name": {"type": "string", "description": "holder's full name in Latin letters as printed"},
+                    "passport_no": {"type": "string"}, "nationality": {"type": "string", "description": "e.g. Russian"},
+                    "passport_valid": {"type": "string", "description": "expiry, e.g. 1 March 2034"},
+                    "emirates_id": {"type": "string", "description": "784-XXXX-XXXXXXX-X"},
+                    "title_deed": {"type": "string", "description": "Oqood / title deed / contract number"},
+                    "developer_legal": {"type": "string", "description": "developer's legal entity name on the Oqood"},
+                    "community": {"type": "string", "description": "area / community of the unit on the Oqood"}}}},
                 "required": ["kind", "project", "sure", "building", "unit", "what"]}}
     block = ({"type": "document", "source": {"type": "base64", "media_type": "application/pdf", "data": base64.b64encode(raw).decode()}}
              if mime == "application/pdf" else
@@ -224,7 +233,9 @@ async def on_file(update, ctx):
         what = html.escape(res.get("what") or fname)
         if p and kind and res.get("sure"):
             k = await _attach(p["id"], kind, path, fname, who["id"])
-            await note.edit_text(f"✅ <b>{crm.DOCS[k]}</b> → {html.escape(_label(p))}\n{what}\n{crm.crm_link()}#object/{p['id'].hex}{cost}",
+            got = await crm.contract_fill(p["id"], res.get("details"))
+            await note.edit_text(f"✅ <b>{crm.DOCS[k]}</b> → {html.escape(_label(p))}\n{what}" + (f"\nFor the agreement: {', '.join(got)}" if got else "")
+                                 + f"\n{crm.crm_link()}#object/{p['id'].hex}{cost}",
                                  parse_mode="HTML", disable_web_page_preview=True)
             return
         # not sure: let the manager pick
@@ -239,7 +250,8 @@ async def on_file(update, ctx):
                 break
             if q not in cands and name and any(w in (q["client_name"] or "").lower() for w in name if len(w) > 2):
                 cands.append(q)
-        _pending[iid] = {"path": path, "fname": fname, "uid": who["id"], "kind": kind, "cands": [c["id"] for c in cands], "what": what}
+        _pending[iid] = {"path": path, "fname": fname, "uid": who["id"], "kind": kind, "cands": [c["id"] for c in cands], "what": what,
+                         "details": res.get("details")}
         rows = [[InlineKeyboardButton(_label(c)[:60], callback_data=f"ibx:{iid}:p:{i}")] for i, c in enumerate(cands)]
         rows.append([InlineKeyboardButton("Another project — open CRM", url=crm.crm_link() or "https://t.me")])
         head = f"🤔 {what}\n" + (f"Looks like: <b>{crm.DOCS[kind]}</b>\n" if kind else "") + (
@@ -275,6 +287,8 @@ async def on_button(update, ctx):
         item["kind"] = await _which(item["oid"], KINDS[int(parts[3])])
     if item.get("oid") and item.get("kind"):
         k = await _attach(item["oid"], item["kind"], item["path"], item["fname"], item["uid"])
+        if k in ("passport", "eid", "oqood"):
+            await crm.contract_fill(item["oid"], item.get("details"))
         p = await S.pool.fetchrow("select client_name, building, unit from app.crm_objects where id=$1", item["oid"])
         _pending.pop(parts[1], None)
         await q.edit_message_text(f"✅ <b>{crm.DOCS[k]}</b> → {html.escape(_label(p))}\n{item['what']}\n{crm.crm_link()}#object/{item['oid'].hex}",
@@ -371,15 +385,16 @@ Action types:
 - task_move: move an open task to another date (task number, due)
 - visit: set the inspection or re-inspection (de-snagging) date and time of a project (visit, date, time HH:MM if said)
 - paid: client paid / has not paid (paid true/false)
+- agreement: make the client agreement (договор) PDF for a project; addendum true if they also ask for the addendum (аддендум)
 If a project or task can't be identified, leave its number null. Write titles and notes in the language the manager used."""
     tool = {"name": "crm_actions", "description": "Actions to apply in the CRM.", "input_schema": {"type": "object", "properties": {
         "actions": {"type": "array", "items": {"type": "object", "properties": {
-            "type": {"type": "string", "enum": ["note", "task", "task_done", "task_move", "visit", "paid"]},
+            "type": {"type": "string", "enum": ["note", "task", "task_done", "task_move", "visit", "paid", "agreement"]},
             "project": {"type": ["integer", "null"]}, "task": {"type": ["integer", "null"]},
             "assignee": {"type": ["integer", "null"]}, "text": {"type": "string"},
             "due": {"type": "string", "description": "YYYY-MM-DD"}, "visit": {"type": "string", "enum": ["inspection", "reinspection"]},
             "date": {"type": "string", "description": "YYYY-MM-DD"}, "time": {"type": "string", "description": "HH:MM or empty"},
-            "paid": {"type": "boolean"}}, "required": ["type"]}}}, "required": ["actions"]}}
+            "paid": {"type": "boolean"}, "addendum": {"type": "boolean"}}, "required": ["type"]}}}, "required": ["actions"]}}
     global _ai
     if _ai is None:
         _ai = httpx.AsyncClient(timeout=httpx.Timeout(90, connect=10))
@@ -428,6 +443,8 @@ def _resolve(acts, projects, tasks, team):
             ok.append(x)
         elif t == "paid" and p and isinstance(a.get("paid"), bool):
             x["paid"] = a["paid"]; ok.append(x)
+        elif t == "agreement" and p:
+            x["addendum"] = bool(a.get("addendum")) and p["package"] == "Care+"; ok.append(x)
         else:
             bad.append(t or "?")
     return ok, bad
@@ -452,6 +469,8 @@ def _line(x):
         return f"↪️ Move: {html.escape(x['task']['title'])} → {x['due']}"
     if t == "visit":
         return f"🗓 {'Re-inspection' if x['visit'] == 'reinspection' else 'Inspection'} · {_pl(x['p'])}: {x['date']}" + (f" {x['time']}" if x["time"] else "")
+    if t == "agreement":
+        return f"📄 Agreement{' + Addendum No. 1' if x['addendum'] else ''} · {_pl(x['p'])}"
     if t == "paid":
         return f"💳 {_pl(x['p'])}: client {'paid' if x['paid'] else 'has not paid'}"
     return t
@@ -478,6 +497,15 @@ async def _apply(x, u):
         await crm.do_patch_object(x["p"]["id"], {f"{k}Date": x["date"], f"{k}Time": x["time"]}, u)
     elif t == "paid":
         await crm.do_patch_object(x["p"]["id"], {"paid": x["paid"]}, u)
+    elif t == "agreement":
+        r = await crm.make_agreement(x["p"]["id"], u["id"], x["addendum"])
+        if not r["ok"]:
+            raise NeedMore([m.split(".")[-1].replace("_", " ") for m in r["missing"]])
+        return r["files"]
+
+
+class NeedMore(Exception):
+    pass
 
 
 async def on_voice(update, ctx):
@@ -551,15 +579,20 @@ async def on_plan(update, ctx):
     if yn != "y":
         await q.edit_message_text(body + "\n\n✖ Cancelled", parse_mode="HTML")
         return
-    done, fail = 0, []
+    done, fail, files = 0, [], []
     for x in plan["ok"]:
         try:
-            await _apply(x, plan["u"])
+            files += await _apply(x, plan["u"]) or []
             done += 1
+        except NeedMore as e:
+            fail.append(f"agreement — fill in first: {', '.join(e.args[0])} ({crm.crm_link()}#object/{x['p']['id'].hex})")
         except Exception as e:
             S.log.warning(f"assistant apply {x['type']}: {e!r}")
             fail.append(x["type"])
-    await q.edit_message_text(body + f"\n\n✅ Done: {done}" + (f" · failed: {', '.join(fail)}" if fail else ""), parse_mode="HTML")
+    await q.edit_message_text(body + f"\n\n✅ Done: {done}" + (f" · failed: {html.escape('; '.join(fail))}" if fail else ""),
+                              parse_mode="HTML", disable_web_page_preview=True)
+    for name, raw in files:  # the agreement goes back to this chat, ready to send to the client for signing
+        await q.message.reply_document(document=raw, filename=name)
 
 
 def register_voice(tg):

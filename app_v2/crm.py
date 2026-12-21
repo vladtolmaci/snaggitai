@@ -38,15 +38,16 @@ DOCS = {  # kind -> label
     "sent_desnag": "Re-inspection report sent to client (screenshot)", "dev_desnag": "Re-inspection logged in developer's system",
     "details": "Client phone, e-mail, type and area",
     "invoice": "Invoice / payment receipt", "invoice_2": "Second invoice / receipt",
+    "contract_draft": "Agreement (to sign)", "addendum": "Addendum No. 1",
 }
 GROUPS = {  # what the object card shows, in order
-    "handover": [("Documents", ["passport", "eid", "oqood", "contact", "contract"]),
+    "handover": [("Documents", ["passport", "eid", "oqood", "contact", "contract_draft", "addendum", "contract"]),
                  ("Reports", ["report_primary", "dev_primary", "report_desnag", "dev_desnag"]),
                  ("Handover prep", ["dewa", "chiller", "service_charge", "poa", "handover"]),
                  ("Invoices & payments", ["invoice", "invoice_2"])],
-    "inspection": [("Documents", ["contact", "contract"]), ("Reports", ["report_primary", "dev_primary"]),
+    "inspection": [("Documents", ["contact", "contract_draft", "contract"]), ("Reports", ["report_primary", "dev_primary"]),
                    ("Invoices & payments", ["invoice", "invoice_2"])],
-    "care": [("Documents", ["contact", "contract"]),
+    "care": [("Documents", ["contact", "contract_draft", "contract"]),
              ("Reports", ["report_primary", "dev_primary", "report_desnag", "dev_desnag"]),
              ("Invoices & payments", ["invoice", "invoice_2"])],
 }
@@ -766,6 +767,157 @@ async def add_event(oid: uuid.UUID, req: Request):
                         oid, kind, ch, body, u["id"], files)
         await c.execute("update app.crm_objects set updated_at=now() where id=$1", oid)
     return {"ok": True}
+
+
+# ─────────────────────────────── client agreement (PDF from the deal card) ───────────────────────────────
+CONTRACT_FIELDS = ["name", "phone", "email", "passport_no", "nationality", "passport_valid", "emirates_id", "address",
+                   "community", "tower", "emirate", "developer_legal", "title_deed", "handover_date", "signatory", "date",
+                   "poa_holder", "inspection_date", "report_date", "reinspection_fee", "non_refundable"]
+
+
+async def contract_data(oid) -> dict:
+    """What the agreement will say: the deal's details plus what was typed for the agreement (overrides)."""
+    o = await S.pool.fetchrow("select * from app.crm_objects where id=$1", oid)
+    if not o:
+        raise HTTPException(404, "project not found")
+    k = o["contract"] or {}
+    if isinstance(k, str):
+        k = json.loads(k)
+    from . import contract_pdf as C
+    g = lambda f, dflt="": (k.get(f) if k.get(f) not in (None, "") else dflt)
+    insp = o["inspection_date"]
+    return {
+        "package": C.PKG.get(o["package"], "care"), "kind": o["kind"], "price": float(o["package_price"] or 0),
+        "name": g("name", C.latin(o["client_name"] or "")), "phone": g("phone", C.phone(o["client_phone"])),
+        "email": g("email", C.email(o["client_email"])), "passport_no": g("passport_no"), "nationality": g("nationality"),
+        "passport_valid": g("passport_valid"), "emirates_id": g("emirates_id"), "address": g("address"),
+        "building": o["building"] or "", "unit": o["unit"] or "", "ptype": o["ptype"] or "",
+        "community": g("community"), "tower": g("tower"), "emirate": g("emirate", "Dubai"),
+        "developer": o["developer"] or "", "developer_legal": g("developer_legal"), "title_deed": g("title_deed"),
+        "handover_date": g("handover_date"), "signatory": g("signatory"), "date": g("date", C.today()),
+        "poa_holder": g("poa_holder"), "inspection_date": g("inspection_date", f"{insp:%-d %B %Y}" if insp else ""),
+        "report_date": g("report_date", _report_by(g("inspection_date", f"{insp:%-d %B %Y}" if insp else ""))),
+        "reinspection_fee": g("reinspection_fee", "AED 600 + 5% VAT"), "non_refundable": g("non_refundable", "AED 2,000"),
+    }
+
+
+def _report_by(insp: str) -> str:
+    """The report is due 2 days after the inspection date (whatever date is written in the agreement)."""
+    for f in ("%d %B %Y", "%d %b %Y", "%Y-%m-%d", "%d.%m.%Y", "%d/%m/%Y"):
+        try:
+            return f"{datetime.strptime(insp.strip(), f) + timedelta(days=2):%-d %B %Y}"
+        except ValueError:
+            pass
+    return ""
+
+
+def contract_json(c: dict) -> dict:
+    """The package's input (schema.json) from contract_data()."""
+    from . import contract_pdf as C
+    kind = "Townhouse" if c["ptype"] == "Townhouse" else "Villa" if "villa" in c["ptype"].lower() else "Unit"
+    line = ", ".join(x for x in [f"{kind} {c['unit']}" if c["unit"] else "", c["building"], c["community"], c["emirate"]] if x)
+    price = c["price"]
+    return {"package": c["package"], "fee": round(price / 1.05, 2) if price else None, "total": price or None, "date": c["date"],
+            "signatory": c["signatory"],
+            "client": {"name": c["name"], "phone": c["phone"], "email": c["email"], "passport_no": c["passport_no"],
+                       "emirates_id": c["emirates_id"], "address": c["address"] or c["email"]},
+            "property": {"line": line, "project": c["building"], "unit": c["unit"], "tower": c["tower"], "community": c["community"],
+                         "developer": c["developer_legal"] or c["developer"], "title_deed": c["title_deed"],
+                         "handover_date": c["handover_date"]}}
+
+
+def addendum_json(c: dict) -> dict:
+    from . import contract_pdf as C
+    who_ = c["name"] + (f", {c['nationality']} national" if c["nationality"] else "")
+    if c["passport_no"]:
+        who_ += f", Passport No. {c['passport_no']}" + (f" (valid until {c['passport_valid']})" if c["passport_valid"] else "")
+    if c["emirates_id"]:
+        who_ += f", Emirates ID {c['emirates_id']}"
+    dev = c["developer"] + (f" ({c['developer_legal']})" if c["developer_legal"] and c["developer_legal"] != c["developer"] else "")
+    price = c["price"]
+    return {"date": c["date"], "inspection_date": c["inspection_date"], "report_date": c["report_date"],
+            "unit_label": f"Unit {c['unit']}", "building": c["building"], "developer": dev or c["developer_legal"],
+            "developer_short": c["developer"] or c["developer_legal"], "oqood": c["title_deed"], "client_line": who_ + ".",
+            "address": c["address"] or c["email"], "phone": c["phone"], "email": c["email"], "poa_holder": c["poa_holder"],
+            "fee": C.money(price / 1.05), "total": C.money(price), "sig_name": c["signatory"] or c["name"],
+            "reinspection_fee": c["reinspection_fee"], "non_refundable": c["non_refundable"]}
+
+
+async def contract_fill(oid, det) -> list:
+    """Details read from a passport / Emirates ID / Oqood photo go to the agreement, only where nothing is filled in yet.
+    Returns the field names filled (never the values: personal data stays out of logs and chat)."""
+    if not isinstance(det, dict):
+        return []
+    det = {k: clean(str(v), 120) for k, v in det.items() if k in CONTRACT_FIELDS and isinstance(v, str) and v.strip()}
+    if not det:
+        return []
+    cur = await S.pool.fetchval("select contract from app.crm_objects where id=$1", oid) or {}
+    if isinstance(cur, str):
+        cur = json.loads(cur)
+    new = {k: v for k, v in det.items() if not (cur.get(k) or "").strip()}
+    if new:
+        await S.pool.execute("update app.crm_objects set contract = contract || $2::jsonb where id=$1", oid, new)
+    names = {"name": "name", "passport_no": "passport No.", "nationality": "nationality", "passport_valid": "passport expiry",
+             "emirates_id": "Emirates ID", "title_deed": "Oqood No.", "developer_legal": "developer's legal name", "community": "community"}
+    return [names.get(k, k) for k in new]
+
+
+async def store_generated(oid, kind: str, raw: bytes, fname: str, uid):
+    path = f"{oid.hex}/{kind}-{uuid.uuid4().hex[:8]}.pdf"
+    r = await S.storage_call("POST", f"object/{DOC_BKT}/{path}", content=raw,
+                             headers={"content-type": "application/pdf", "x-upsert": "true"})
+    if r.status_code >= 300:
+        raise HTTPException(502, f"Upload failed, try again ({r.status_code})")
+    async with S.pool.acquire() as c, c.transaction():
+        await c.execute("""insert into app.crm_docs (object_id, kind, done, path, filename, updated_by) values ($1,$2,true,$3,$4,$5)
+                           on conflict (object_id, kind) do update set done=true, path=excluded.path, filename=excluded.filename,
+                           updated_by=excluded.updated_by, updated_at=now()""", oid, kind, path, fname, uid)
+        await log_event(c, oid, "doc", f"{DOCS[kind]}: {fname}", uid)
+
+
+async def make_agreement(oid, uid, with_addendum=False) -> dict:
+    """Build the agreement (and for Care+ optionally Addendum No. 1), store them in the project's documents.
+    Returns {missing: [...]} when something the agreement needs is not filled in."""
+    from . import contract_pdf as C
+    c = await contract_data(oid)
+    raw, info = await asyncio.to_thread(C.contract, contract_json(c))
+    if not raw:
+        return {"ok": False, "missing": info["missing"], "package": info["package"]}
+    tag = " ".join(x for x in [c["building"], c["unit"]] if x) or c["name"]
+    tag = re.sub(r"[-_/\\]+", " ", tag).strip()
+    files = [(f"Inspection Agreement {tag}.pdf", raw)]
+    await store_generated(oid, "contract_draft", raw, files[0][0], uid)
+    if with_addendum and c["package"] == "care_plus":
+        araw = await asyncio.to_thread(C.addendum, addendum_json(c))
+        files.append((f"Addendum {tag}.pdf", araw))
+        await store_generated(oid, "addendum", araw, files[1][0], uid)
+    return {"ok": True, "files": files, "blankOptional": info["blankOptional"], "package": info["package"]}
+
+
+@router.get("/api/crm/objects/{oid}/contract")
+async def get_contract(oid: uuid.UUID, req: Request):
+    u = await who(req); need(u, "owner", "admin")
+    from . import contract_pdf as C
+    c = await contract_data(oid)
+    _, info = await asyncio.to_thread(lambda: (None, {"missing": C.MC.missing(contract_json(c), c["package"]),
+                                                       "line": C.MC.property_line(contract_json(c)["property"])}))
+    if u["crm"] != "owner":  # the price stays the owner's (it is printed in the agreement itself)
+        c = {**c, "price": None, "priceSet": bool(c["price"])}
+    return {"fields": c, "missing": info["missing"], "propertyLine": info["line"]}
+
+
+@router.post("/api/crm/objects/{oid}/contract")
+async def post_contract(oid: uuid.UUID, req: Request):
+    """Save what the agreement should say; with generate=true also build the PDF(s)."""
+    u = await who(req); need(u, "owner", "admin")
+    b = await req.json()
+    f = {k: clean(str(v), 300) for k, v in (b.get("fields") or {}).items() if k in CONTRACT_FIELDS and v is not None}
+    await S.pool.execute("update app.crm_objects set contract = contract || $2::jsonb, updated_at=now() where id=$1", oid, f)
+    if not b.get("generate"):
+        return {"ok": True}
+    r = await make_agreement(oid, u["id"], bool(b.get("addendum")))
+    r.pop("files", None)
+    return r
 
 
 @router.get("/api/crm/objects/{oid}/events/{eid}/files/{i}")

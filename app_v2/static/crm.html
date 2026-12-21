@@ -98,6 +98,7 @@ input.pl:hover,.er input:hover{border-color:var(--line)}input.pl:focus,.er input
 .acl div{padding:9px 12px;border-radius:8px;cursor:pointer}.acl div:hover,.acl div.on{background:var(--gl)}.acl div.new{color:var(--gd);font-weight:600;border-top:1px solid var(--line2);border-radius:0 0 8px 8px}
 .tg{display:inline-flex;align-items:center;cursor:pointer;vertical-align:middle}.tg input{display:none}.tg i{width:38px;height:22px;border-radius:11px;background:#CFD8D3;position:relative;transition:background .2s}
 .tg i::after{content:'';position:absolute;left:3px;top:3px;width:16px;height:16px;border-radius:50%;background:#fff;transition:transform .2s}.tg input:checked+i{background:var(--g)}.tg input:checked+i::after{transform:translateX(16px)}
+.f.req input{border-color:#E6A23C;background:#FFFBF2}
 .chip.wvd{background:#FFF3D6;color:#8A5A00}
 .ro main button:not(.keep),.ro main label.btn,.ro main input[type=checkbox],.ro main label:has(input[type=checkbox]){display:none!important}
 .ro main input,.ro main select,.ro main textarea,.ro .top input{display:none!important}
@@ -417,7 +418,7 @@ async function objectView(id) {
     const naBox = opt ? `<label class="sub" style="display:flex;align-items:center;gap:6px;cursor:pointer"><input type="checkbox" ${na ? 'checked' : ''} onchange="naDoc('${o.id}','${k}',this.checked)">${esc((CFG.naLabel || {})[k] || 'Not needed')}</label>` : '';
     if ((CFG.fromDetails || []).includes(k)) return `<div class="li"><span class="${on ? 'ok' : (o.missing.includes(k) ? 'no' : '')}">${on ? '✓' : (o.missing.includes(k) ? '✕' : '○')} ${esc(CFG.docs[k])}</span><span class="sub">${on ? 'from client details' : 'fill in phone and e-mail (Edit)'}</span></div>`;
     if (na) return `<div class="li"><span class="mu">— ${esc(CFG.docs[k])} · ${k === 'eid' ? 'not a resident — no Emirates ID' : ((CFG.naLabel || {})[k] || 'Not needed').toLowerCase() + ' for this project'}</span><span class="row" style="gap:8px">${naBox}</span></div>`;
-    const wv = (o.waived || []).includes(k), extra = k.startsWith('invoice');
+    const wv = (o.waived || []).includes(k), extra = k.startsWith('invoice') || k === 'contract_draft' || k === 'addendum';
     const label = esc(CFG.docs[k]) + (wv && !on ? ' <span class="chip wvd" title="The process goes on without it; it still shows as missing">Waived</span>' : up && !on && !extra ? ' <span class="sub">· upload required</span>' : '');
     const own = ME.role === 'owner' && !on && !extra ? `<button class="btn sm wv" title="${wv ? 'Make it required again' : 'Let the process go on without it — it still shows as missing'}" onclick="waiveDoc('${o.id}','${k}',${!wv})">${wv ? 'Undo waive' : 'Mark as waived'}</button>` : '';
     return `<div class="li"><span class="${on ? 'ok' : (o.missing.includes(k) ? 'no' : '')}">${on ? '✓' : (o.missing.includes(k) ? '✕' : '○')} ${label}</span>
@@ -461,7 +462,7 @@ async function objectView(id) {
           ${o.finance && ME.role === 'owner' ? `<div style="grid-column:1/-1"><div class="lab">Money</div>${money(o.finance)}</div>` : ''}
           ${o.finance && ME.role === 'partner' ? `<div style="grid-column:1/-1"><div class="lab">Your commission</div><b>${fmt(o.finance.commission)} AED</b> <span class="chip st-${o.finance.status}">${stLabel(o.finance.status)}</span></div>` : ''}
         </div></section>
-      ${CFG.groups[o.kind].map(([g, ks]) => `<section class="card"><div class="row"><h2>${esc(g)}</h2><div class="sp"></div><span class="sub">${total(ks)} of ${ks.length}</span></div>${ks.map(docRow).join('')}</section>`).join('')}
+      ${CFG.groups[o.kind].map(([g, ks]) => `<section class="card"><div class="row"><h2>${esc(g)}</h2><div class="sp"></div>${g === 'Documents' && boss ? '<button class="btn sm pri" onclick="agreementForm()">📝 Make agreement</button>' : ''}<span class="sub">${total(ks)} of ${ks.length}</span></div>${ks.map(docRow).join('')}</section>`).join('')}
     </div>
     <div style="display:flex;flex-direction:column;gap:16px">
       <section class="card"><h2 style="margin-bottom:8px">Inspections in Snaggit AI</h2>
@@ -481,6 +482,43 @@ async function objectView(id) {
   const reload = () => objectView(id);
   window.patch = async (b) => { try { await api('/api/crm/objects/' + id, {method: 'PATCH', json: b}); reload(); } catch (e) { toast(e.message); } };
   // the deal counts in the month the money came in, so ask for that date (not the day the button is pressed)
+  // client agreement from the deal: everything known is filled in; only what the agreement still needs is asked
+  window.agreementForm = async () => {
+    let d; try { d = await api(`/api/crm/objects/${id}/contract`); } catch (e) { toast(e.message); return; }
+    const f = d.fields, cp = f.package === 'care_plus', miss = new Set(d.missing.map((m) => m.split('.').pop()));
+    const key = {property: 'unit', fee: 'price', project: 'building', unit: 'unit', community: 'community', developer: 'developer_legal', title_deed: 'title_deed', passport_no: 'passport_no', address: 'address', name: 'name', phone: 'phone', email: 'email'};
+    const need = new Set([...miss].map((m) => key[m] || m));
+    const inp = (n, l, hint) => `<label class="f ${need.has(n) ? 'req' : ''}">${l}${need.has(n) ? ' <b class="red">needed</b>' : ''}<input name="${n}" value="${esc(f[n] || '')}" placeholder="${esc(hint || '')}"></label>`;
+    const PK = {express: 'Express (Economy)', care: 'Care', care_plus: 'Care+'};
+    modal(`<h2 style="margin-bottom:4px">Client agreement · ${PK[f.package]}</h2>
+      <div class="sub" style="margin-bottom:12px">Filled in from the project. Check it, add what is missing, and make the PDF. ${f.price ? `Price ${fmt(f.price)} AED incl. VAT (${(f.price / 1.05).toLocaleString("en-US", {maximumFractionDigits: 2})} + 5% VAT).` : f.priceSet ? '' : '<b class="red">No package price in the project yet — the owner sets it.</b>'}</div>
+      <form id="agf" class="grid2">
+        <div class="lab" style="grid-column:1/-1">Client</div>
+        ${inp('name', 'Name (Latin, as in the passport)')}${inp('phone', 'Phone', '+971 58 000 0000')}${inp('email', 'Email')}
+        ${cp ? inp('passport_no', 'Passport No.') + inp('emirates_id', 'Emirates ID (if any)', '784-…') + inp('address', 'Address (empty = e-mail)') + inp('nationality', 'Nationality (addendum)', 'Russian') + inp('passport_valid', 'Passport valid until (addendum)', '1 March 2034') : ''}
+        <div class="lab" style="grid-column:1/-1;margin-top:6px">Property · <span class="sub">${esc(d.propertyLine || '—')}</span></div>
+        ${inp('community', 'Area / community', 'Business Bay')}${inp('emirate', 'Emirate', 'Dubai')}
+        ${cp ? inp('tower', 'Tower (if any)') + inp('developer_legal', 'Developer, legal name (from Oqood)', 'Pathfinder Property Development L.L.C') + inp('title_deed', 'Oqood / Title Deed No.', '40755/2026') + inp('handover_date', 'Handover date', 'Jan 2027') : ''}
+        <div class="lab" style="grid-column:1/-1;margin-top:6px">Signing</div>
+        ${inp('date', 'Date on the agreement')}${inp('signatory', 'Signed by someone else (POA)?', 'Jane Doe (POA for John Smith)')}
+        ${cp ? `<label class="f" style="grid-column:1/-1;flex-direction:row;align-items:center;gap:8px"><input type="checkbox" name="withAdd" style="width:18px;height:18px;flex:none"> Also make Addendum No. 1 (special terms)</label>
+          <div id="addf" class="grid2" style="grid-column:1/-1;display:none">${inp('inspection_date', 'Inspection date')}${inp('report_date', 'Report by')}${inp('poa_holder', 'Client’s POA holder (signs instead of the client)')}${inp('reinspection_fee', 'Extra re-inspection fee')}${inp('non_refundable', 'Non-refundable part (Care+)')}</div>` : ''}
+        <div class="row" style="grid-column:1/-1"><button type="button" class="btn" id="agsave">Save only</button><div class="sp"></div><button type="button" class="btn" onclick="closeModal()">Cancel</button><button class="btn pri">Make PDF</button></div></form>`,
+      () => {
+        const fm = $('#agf'), add = fm.querySelector('[name=withAdd]');
+        if (add) add.onchange = () => { $('#addf').style.display = add.checked ? 'grid' : 'none'; };
+        const vals = () => { const o2 = Object.fromEntries(new FormData(fm)); delete o2.withAdd; return o2; };
+        const send = async (gen) => {
+          try {
+            const r = await api(`/api/crm/objects/${id}/contract`, {method: 'POST', json: {fields: vals(), generate: gen, addendum: !!(add && add.checked)}});
+            if (gen && !r.ok) { toast('Still needed: ' + r.missing.map((m) => m.split('.').pop().replace('_', ' ')).join(', ')); return; }
+            closeModal(); toast(gen ? 'Agreement ready — it is in Documents' : 'Saved'); objectView(id);
+          } catch (e) { toast(e.message); }
+        };
+        $('#agsave').onclick = () => send(false);
+        fm.onsubmit = (e) => { e.preventDefault(); send(true); };
+      });
+  };
   window.delObj = async () => {
     if (!confirm(`Delete ${o.building || ''} ${o.unit || ''} · ${o.client.name}?\n\nIt disappears from the board, lists, tasks and all numbers. Its files and history are kept, and it can be restored if needed. Calendar events are not touched.`)) return;
     try { await api('/api/crm/objects/' + id, {method: 'DELETE'}); toast('Project deleted'); go('objects'); } catch (e) { toast(e.message); } };
