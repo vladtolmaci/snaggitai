@@ -332,7 +332,10 @@ async def partner_id(c, name):
 @router.post("/api/crm/objects")
 async def create_object(req: Request):
     u = await who(req); need(u, "owner", "admin")
-    b = await req.json()
+    return await do_create_object(await req.json(), u)
+
+
+async def do_create_object(b: dict, u: dict):
     cl, pr = b.get("client") or {}, b.get("property") or {}
     f = {"client_name": clean(cl.get("name"), 120), "client_phone": clean(cl.get("phone"), 40), "client_email": clean(cl.get("email"), 120),
          "building": clean(pr.get("building"), 120), "unit": clean(pr.get("unit"), 40), "ptype": clean(pr.get("ptype"), 40),

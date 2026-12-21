@@ -411,6 +411,9 @@ Team (number. name):
 {tm}
 
 Action types:
+- new_project: a NEW deal / project card ("новая сделка", "создай карточку", "новый клиент", "заведи объект"…). Fill client, phone,
+  email, building, unit, ptype, package, price, partner only from what was said. Projects mentioned this way are NOT in the list above.
+  Other actions in the same message about this new project (inspection date, paid, note, task) get "new": true instead of a project number.
 - note: a note in a project's history (text)
 - task: new task (text = short title, due date, assignee number if named, project if mentioned)
 - task_done: an open task or developer follow-up is done (task number). Put what was learned (e.g. what the developer said) in text.
@@ -420,10 +423,18 @@ Action types:
 - visit: set the inspection or re-inspection (de-snagging) date and time of a project (visit, date, time HH:MM if said)
 - paid: client paid / has not paid (paid true/false)
 - agreement: make the client agreement (договор) PDF for a project
+Packages: Economy (also "эконом", "экспресс", "одна инспекция"), Care, Care+ ("кеа плюс", "с приёмкой", "handover").
+Property types: Studio, 1BR ("однушка"), 2BR ("двушка"), 2BR + maids, 3BR ("трёшка"), 4BR+, Townhouse, Villa, Large villa.
+Price is in AED including VAT, only if a number was said. Spell client names in Latin letters as a passport would.
 If a project or task can't be identified, leave its number null. Write titles and notes in the language the manager used."""
     tool = {"name": "crm_actions", "description": "Actions to apply in the CRM.", "input_schema": {"type": "object", "properties": {
         "actions": {"type": "array", "items": {"type": "object", "properties": {
-            "type": {"type": "string", "enum": ["note", "task", "task_done", "task_move", "visit", "paid", "agreement"]},
+            "type": {"type": "string", "enum": ["new_project", "note", "task", "task_done", "task_move", "visit", "paid", "agreement"]},
+            "new": {"type": "boolean", "description": "true = about the new project created in this message"},
+            "client": {"type": "string"}, "phone": {"type": "string"}, "email": {"type": "string"},
+            "building": {"type": "string"}, "unit": {"type": "string"},
+            "ptype": {"type": "string", "enum": crm.PTYPES + [""]}, "package": {"type": "string", "enum": crm.PACKAGES + [""]},
+            "price": {"type": ["number", "null"]}, "partner": {"type": "string", "description": "who brought the client (broker / partner), if said"},
             "project": {"type": ["integer", "null"]}, "task": {"type": ["integer", "null"]},
             "assignee": {"type": ["integer", "null"]}, "text": {"type": "string"},
             "due": {"type": "string", "description": "YYYY-MM-DD"}, "visit": {"type": "string", "enum": ["inspection", "reinspection"]},
@@ -433,7 +444,7 @@ If a project or task can't be identified, leave its number null. Write titles an
     if _ai is None:
         _ai = httpx.AsyncClient(timeout=httpx.Timeout(90, connect=10))
     r = await _ai.post("https://api.anthropic.com/v1/messages", json={
-        "model": MODEL, "max_tokens": 800, "tools": [tool], "tool_choice": {"type": "tool", "name": "crm_actions"},
+        "model": MODEL, "max_tokens": 1200, "tools": [tool], "tool_choice": {"type": "tool", "name": "crm_actions"},
         "messages": [{"role": "user", "content": prompt}]},
         headers={"x-api-key": os.environ["ANTHROPIC_API_KEY"], "anthropic-version": "2023-06-01"})
     if r.status_code >= 300:
@@ -446,6 +457,9 @@ If a project or task can't be identified, leave its number null. Write titles an
     return out
 
 
+NEW = {"id": None, "client_name": "new project", "building": "", "unit": "", "package": ""}  # stands for the project made in this message
+
+
 def _pick(seq, n):
     return seq[n - 1] if isinstance(n, int) and 1 <= n <= len(seq) else None
 
@@ -454,16 +468,30 @@ def _resolve(acts, projects, tasks, team):
     """Turn numbers into rows; drop what can't be done. Returns (ready, problems)."""
     from datetime import date
     ok, bad = [], []
+    acts = sorted(acts, key=lambda a: a.get("type") != "new_project")  # the new project first: the rest may point to it
     for a in acts:
         t = a.get("type")
         p, tk, who = _pick(projects, a.get("project")), _pick(tasks, a.get("task")), _pick(team, a.get("assignee"))
+        if a.get("new") and t != "new_project" and any(y["type"] == "new_project" for y in ok):
+            p = NEW
         def d(k):
             try:
                 return date.fromisoformat((a.get(k) or "")[:10]).isoformat()
             except ValueError:
                 return None
         x = {"type": t, "p": p, "task": tk, "who": who, "text": (a.get("text") or "").strip()[:300]}
-        if t == "note" and p and x["text"]:
+        if t == "new_project":
+            s = lambda k, n=120: (a.get(k) or "").strip()[:n] if isinstance(a.get(k), str) else ""
+            x["new"] = {"client": s("client"), "phone": s("phone", 40), "email": s("email"), "building": s("building"),
+                        "unit": s("unit", 40), "ptype": a.get("ptype") if a.get("ptype") in crm.PTYPES else "",
+                        "package": a.get("package") if a.get("package") in crm.PACKAGES else "Care",
+                        "price": a.get("price") if isinstance(a.get("price"), (int, float)) and a["price"] > 0 else None,
+                        "partner": s("partner")}
+            if x["new"]["client"] or x["new"]["unit"]:
+                ok.append(x)
+            else:
+                bad.append("new project (no client name)")
+        elif t == "note" and p and x["text"]:
             ok.append(x)
         elif t == "task" and x["text"] and d("due"):
             x["due"] = d("due"); ok.append(x)
@@ -485,11 +513,16 @@ def _resolve(acts, projects, tasks, team):
 
 
 def _pl(p):
-    return html.escape(_label(p)) if p else "no project"
+    return "the new project" if p is NEW else html.escape(_label(p)) if p else "no project"
 
 
 def _line(x):
     t = x["type"]
+    if t == "new_project":
+        n = x["new"]
+        bits = [n["client"] or "client ?", " ".join(v for v in (n["building"], n["unit"]) if v), n["ptype"], n["package"],
+                f"{n['price']:,.0f} AED" if n["price"] else "", n["phone"], n["email"], ("from " + n["partner"]) if n["partner"] else ""]
+        return "🆕 New project: " + html.escape(" · ".join(b for b in bits if b))
     if t == "note":
         return f"📝 Note · {_pl(x['p'])}: {html.escape(x['text'])}"
     if t == "task":
@@ -510,8 +543,23 @@ def _line(x):
     return t
 
 
-async def _apply(x, u):
+async def _apply(x, u, made=None):
     t = x["type"]
+    if x.get("p") is NEW:  # the project created earlier in this message
+        if not made:
+            raise RuntimeError("new project was not created")
+        x = {**x, "p": made}
+    if t == "new_project":
+        n = x["new"]
+        b = {"client": {"name": n["client"] or f"Client {n['unit']}", "phone": n["phone"], "email": n["email"]},
+             "property": {"building": n["building"], "unit": n["unit"], "ptype": n["ptype"]},
+             "package": n["package"], "channel": "Agent / broker" if n["partner"] else "Other"}
+        if u["crm"] == "owner":  # price and partner: owner only, as in the CRM
+            b["price"] = n["price"] or 0
+            b["partner"] = n["partner"]
+        r = await crm.do_create_object(b, u)
+        oid = uuid.UUID(r["id"])
+        return {"made": {"id": oid, "client_name": b["client"]["name"], "building": n["building"], "unit": n["unit"], "package": n["package"]}}
     if t == "note":
         async with S.pool.acquire() as c:
             await crm.log_event(c, x["p"]["id"], "comment", x["text"], u["id"], "telegram")
@@ -614,17 +662,22 @@ async def on_plan(update, ctx):
     if yn != "y":
         await q.edit_message_text(body + "\n\n✖ Cancelled", parse_mode="HTML")
         return
-    done, fail, files = 0, [], []
+    done, fail, files, made = 0, [], [], None
     for x in plan["ok"]:
         try:
-            files += await _apply(x, plan["u"]) or []
+            r = await _apply(x, plan["u"], made)
+            if isinstance(r, dict):
+                made = r["made"]
+            else:
+                files += r or []
             done += 1
         except NeedMore as e:
-            fail.append(f"agreement — still needed: {', '.join(e.args[0])} ({crm.crm_link()}#object/{x['p']['id'].hex})")
+            fail.append(f"agreement — still needed: {', '.join(e.args[0])} ({crm.crm_link()}#object/{(made if x['p'] is NEW else x['p'])['id'].hex})")
         except Exception as e:
             S.log.warning(f"assistant apply {x['type']}: {e!r}")
             fail.append(x["type"])
-    await q.edit_message_text(body + f"\n\n✅ Done: {done}" + (f" · failed: {html.escape('; '.join(fail))}" if fail else ""),
+    link = f"\n{crm.crm_link()}#object/{made['id'].hex}" if made else ""
+    await q.edit_message_text(body + f"\n\n✅ Done: {done}" + link + (f" · failed: {html.escape('; '.join(fail))}" if fail else ""),
                               parse_mode="HTML", disable_web_page_preview=True)
     for name, raw in files:  # the agreement goes back to this chat, ready to send to the client for signing
         await q.message.reply_document(document=raw, filename=name)
