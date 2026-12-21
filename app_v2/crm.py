@@ -1363,7 +1363,7 @@ async def metrics(req: Request):
 
 
 # ─────────────────────────────── finance: P&L by month, expenses, plan vs fact ───────────────────────────────
-CRM_START = "2027-01"   # months before this come from the Google Sheet (app.crm_history); from here on, from the CRM
+CRM_START = "2026-12"   # months before this come from the Google Sheet (app.crm_history); from here on, from the CRM
 TEST_FROM = "2026-12"   # test run: the CRM also counts these months next to the sheet, for comparison
 EXPENSE_CATS = ["Salaries", "Fees / bank", "Designs", "Consumables", "Amortization", "Accounting", "Marketing",
                 "Transportation", "Reinvest", "Other"]
