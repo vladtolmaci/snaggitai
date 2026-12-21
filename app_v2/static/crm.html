@@ -873,13 +873,13 @@ async function partnerView(id) {
   const how = [s.hasOwn ? `<b>${s.selfClub && s.clubPct ? s.pct + s.clubPct : s.pct}%</b> of every client you bring` : '',
     s.hasClub ? `<b>${s.clubPct}%</b> of every client brought by brokers you introduced` : ''].filter(Boolean).join(' · ');
   const money = (cls, title, v, note) => `<div class="pm ${cls}"><div class="t">${title}</div><div class="v">${N(v)} <small>AED</small></div><div class="n">${note}</div></div>`;
-  const job = (d) => d.closed ? '<span class="pj done">✓ Job done</span>'
+  const job = (d) => d.extra ? `<div class="pj">Earlier client</div><div class="sub">from ${esc(d.extra)}</div>` : d.closed ? '<span class="pj done">✓ Job done</span>'
     : `<div class="pbar">${Array.from({length: d.steps - 1}, (_, j) => `<i class="${j < d.step ? 'on' : ''}"></i>`).join('')}</div><div class="pj">${esc(PSTAGE[d.stage] || d.stage)}</div>`;
   const row = (d) => { const [c, lbl, tip] = PPAY[d.status] || PPAY.pending;
     return `<div class="prow ${d.id && !id ? 'click' : ''}" ${d.id && !id ? `onclick="go('object','${d.id}')"` : ''}>
-      <div><b>${esc(d.client)}</b><div class="sub">${esc([d.type, d.object].filter(Boolean).join(' · '))}</div><div class="sub">Added ${dfmt(d.date)}${d.level === 2 ? ` · brought by <b>${esc(d.broker || '—')}</b>` : s.hasClub ? ' · your client' : ''}</div></div>
+      <div><b>${esc(d.client)}</b><div class="sub">${esc([d.type, d.object].filter(Boolean).join(' · '))}</div><div class="sub">${d.date ? 'Added ' + dfmt(d.date) : 'Earlier'}${d.level === 2 ? ` · brought by <b>${esc(d.broker || '—')}</b>` : s.hasClub ? ' · your client' : ''}</div></div>
       <div>${job(d)}</div>
-      <div class="pmy"><div class="amt">${N(d.amount)} AED</div><div class="sub">${d.custom ? 'agreed amount' : d.pct + '%' + (d.club ? ` + ${d.club}% club` : '')}${d.estimate ? ` of ${N(d.estimate)}` : ''}</div><span class="pst ${c}" title="${tip}">${lbl}</span></div></div>`; };
+      <div class="pmy"><div class="amt">${N(d.amount)} AED</div><div class="sub">${d.extra ? (d.estimate ? `estimate ${N(d.estimate)}` : '') : (d.custom ? 'agreed amount' : d.pct + '%' + (d.club ? ` + ${d.club}% club` : '')) + (d.estimate ? ` of ${N(d.estimate)}` : '')}</div><span class="pst ${c}" title="${tip}">${lbl}</span></div></div>`; };
   const brokers = () => { const m = {}; all.filter((d) => d.level === 2).forEach((d) => { const b = d.broker || '—'; m[b] = m[b] || {n: 0, a: 0}; m[b].n++; m[b].a += d.amount; });
     const names = s.brokers.concat(Object.keys(m).filter((b) => !s.brokers.includes(b)));
     return names.map((b) => { const x = m[b] || {n: 0, a: 0}; return `<div class="pbk"><b>${esc(b)}</b><span>${x.n} client${x.n === 1 ? '' : 's'}</span><span class="num"><b>${N(x.a)}</b> AED to you</span></div>`; }).join('') || '<div class="sub">No brokers yet.</div>'; };
@@ -940,7 +940,7 @@ async function commissions() {
   </section>
   <section><div class="row" style="margin-bottom:10px"><h2>Payouts</h2><div class="sp"></div><div class="seg">${[['due', 'To pay'], ['pending', 'Expected'], ['paid', 'Paid out'], ['all', 'All']].map(([kk, n]) => `<button class="${kk === f ? 'on' : ''}" data-cmf="${kk}">${n}</button>`).join('')}</div></div>
   <div class="tw"><table><thead><tr><th>Partner</th><th>Client · property</th><th class="num">Commission, AED</th><th>Status</th><th></th></tr></thead><tbody>
-  ${rows.map((r) => `<tr><td>${esc(r.partner)}${r.level === 2 ? ' <span class="chip gray">club</span>' : ''}</td><td><a href="#object/${r.objectId}">${esc(r.client)}</a><div class="sub">${esc(r.object)} · price ${N(r.price)}</div></td>
+  ${rows.map((r) => `<tr><td>${esc(r.partner)}${r.level === 2 ? ' <span class="chip gray">club</span>' : ''}</td><td>${r.extra ? `${esc(r.client)} <span class="chip gray">${esc(r.extra)}</span>` : `<a href="#object/${r.objectId}">${esc(r.client)}</a>`}<div class="sub">${esc(r.object)}${r.price ? ' · price ' + N(r.price) : ''}</div></td>
     <td class="num"><b>${N(r.amount)}</b><div class="sub">${r.custom ? 'agreed amount' : r.pct + '%' + (r.standard ? ' of list price' : '')}</div></td>
     <td><span class="chip st-${r.status}">${stLabel(r.status)}</span>${r.paidOut ? ` <span class="sub">${dfmt(r.paidOut)}</span>` : ''}</td>
     <td class="num">${r.status === 'paid' ? `<button class="btn sm gh" onclick="payComm('${r.objectId}',${r.level},false,this)">Undo</button>` : `<button class="btn sm ${r.status === 'due' ? 'pri' : ''}" onclick="payComm('${r.objectId}',${r.level},true,this)">Mark paid</button>`}</td></tr>`).join('') || '<tr><td colspan="5" class="empty">Nothing here.</td></tr>'}</tbody></table></div></section>
@@ -1000,7 +1000,7 @@ window.setPartner = async (id, b) => { try { await api('/api/crm/partners/' + id
 window.addPartner = async () => { const n = prompt('Partner name'); if (!n) return; try { await api('/api/crm/partners', {method: 'POST', json: {name: n}}); toast(n + ' added · 15% on own clients, change it in the table'); route(); } catch (e) { toast(e.message); } };
 window.payComm = async (oid, lvl, paid, btn) => {
   try {
-    await api(`/api/crm/commissions/${oid}/${lvl}`, {method: 'POST', json: {paid}});
+    await api(String(oid).startsWith('x') ? `/api/crm/extras/${oid.slice(1)}` : `/api/crm/commissions/${oid}/${lvl}`, {method: 'POST', json: {paid}});
     const tr = btn && btn.closest('tr');
     if (!tr) return route();
     const st = paid ? 'paid' : 'due', today = new Date().toISOString().slice(0, 10);
