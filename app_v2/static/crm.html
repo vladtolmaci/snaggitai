@@ -96,6 +96,8 @@ input.pl:hover,.er input:hover{border-color:var(--line)}input.pl:focus,.er input
 .chip.pay-y{background:var(--gl);color:var(--gd);font-weight:600}.chip.pay-n{background:var(--ambbg);color:var(--amb);font-weight:600}
 .ac{position:relative}.ac input{width:100%}.acl{display:none;position:absolute;left:0;right:0;top:calc(100% + 4px);background:#fff;border:1px solid #CFD8D3;border-radius:12px;box-shadow:0 8px 24px rgba(0,0,0,.08);z-index:30;max-height:280px;overflow:auto;padding:4px}
 .acl div{padding:9px 12px;border-radius:8px;cursor:pointer}.acl div:hover,.acl div.on{background:var(--gl)}.acl div.new{color:var(--gd);font-weight:600;border-top:1px solid var(--line2);border-radius:0 0 8px 8px}
+.tg{display:inline-flex;align-items:center;cursor:pointer;vertical-align:middle}.tg input{display:none}.tg i{width:38px;height:22px;border-radius:11px;background:#CFD8D3;position:relative;transition:background .2s}
+.tg i::after{content:'';position:absolute;left:3px;top:3px;width:16px;height:16px;border-radius:50%;background:#fff;transition:transform .2s}.tg input:checked+i{background:var(--g)}.tg input:checked+i::after{transform:translateX(16px)}
 .chip.wvd{background:#FFF3D6;color:#8A5A00}
 .ro main button:not(.keep),.ro main label.btn,.ro main input[type=checkbox],.ro main label:has(input[type=checkbox]){display:none!important}
 .ro main input,.ro main select,.ro main textarea,.ro .top input{display:none!important}
@@ -822,7 +824,7 @@ async function partnerView(id) {
   const table = (xs, withBroker) => `<div class="tw"><table class="pt"><thead><tr><th>Client</th>${withBroker ? '<th>Broker</th>' : ''}<th>Property</th><th class="num">Estimate, AED</th><th>Where it is now</th><th class="num">Your commission</th><th>Payment</th></tr></thead><tbody>
     ${xs.map((d) => `<tr ${d.id && !id ? `class="click" onclick="go('object','${d.id}')"` : ''}><td><b>${esc(d.client)}</b><div class="sub">${dfmt(d.date)}</div></td>${withBroker ? `<td>${esc(d.broker || '—')}</td>` : ''}
       <td>${esc(d.type || '—')}<div class="sub">${esc(d.object)}</div></td><td class="num">${N(d.estimate)}</td><td>${stepDots(d)}</td>
-      <td class="num"><b>${N(d.amount)}</b><div class="sub">${d.custom ? 'agreed' : d.pct + '%'}</div></td><td><span class="chip st-${d.status}">${stLabel(d.status)}</span></td></tr>`).join('')
+      <td class="num"><b>${N(d.amount)}</b><div class="sub">${d.custom ? 'agreed' : d.pct + '%' + (d.club ? ` + ${d.club}% club` : '')}</div></td><td><span class="chip st-${d.status}">${stLabel(d.status)}</span></td></tr>`).join('')
       || `<tr><td colspan="${withBroker ? 7 : 6}" class="empty">No clients ${sel ? 'in ' + mfmt(sel) : 'yet'}.</td></tr>`}
     ${xs.length ? `<tr class="tot"><td>Total · ${xs.length} client${xs.length === 1 ? '' : 's'}</td>${withBroker ? '<td></td>' : ''}<td></td><td class="num">${N(xs.reduce((a, d) => a + (d.estimate || 0), 0))}</td><td></td><td class="num">${N(sum(xs))}</td><td></td></tr>` : ''}</tbody></table></div>`;
   // where clients are now: all time, deals still in work
@@ -834,7 +836,7 @@ async function partnerView(id) {
   const all = s.deals;
   $('#main').innerHTML = `<div class="row"><div>${id ? '<a href="#commissions">← Partners</a>' : ''}<div class="sub">Snaggit partner page</div><h1>${esc(s.name)}</h1></div><div class="sp"></div>${monthBar(sel, s.current, first, 'p')}</div>
   ${id ? '<div class="ban" style="background:var(--gl);color:var(--gd)">Preview: this is what the partner sees.</div>' : ''}
-  <section class="card"><div class="row"><h2>All time</h2><div class="sp"></div><span class="sub">${s.hasOwn ? `your clients ${s.pct}%` : ''}${s.hasOwn && s.hasClub ? ' · ' : ''}${s.hasClub ? `brokers you brought in ${s.clubPct}%` : ''}</span></div>
+  <section class="card"><div class="row"><h2>All time</h2><div class="sp"></div><span class="sub">${s.hasOwn ? `your clients ${s.pct}%${s.selfClub && s.clubPct ? ` + ${s.clubPct}% club = ${s.pct + s.clubPct}%` : ''}` : ''}${s.hasOwn && s.hasClub ? ' · ' : ''}${s.hasClub ? `brokers you brought in ${s.clubPct}%` : ''}</span></div>
     <div class="sumrow">${[['Clients', all.length, ''], ['Your commission', N(sum(all)), 'AED'], ['Paid to you', N(sum(all, 'paid')), 'AED'], ['To pay you', N(sum(all, 'due')), 'AED'], ['Expected', N(sum(all, 'pending')), 'AED']].map(([a, v, u]) => `<div><span class="sub">${a}</span><b>${v}</b><span class="sub">${u}</span></div>`).join('')}</div>
     <div class="cols" style="margin-top:14px"><div><div class="lab" style="margin-bottom:6px">Where your clients are now</div>${pipe(all)}</div>
     ${s.hasClub ? `<div><div class="lab" style="margin-bottom:6px">Brokers you brought in · all time</div>${byBroker(club)}</div>` : ''}</div></section>
@@ -902,11 +904,12 @@ async function commissions() {
 async function partnerSettings() {
   const [ps, pr] = await Promise.all([api('/api/crm/partners/full'), api('/api/crm/prices')]);
   $('#psb').innerHTML = `<div class="card" style="margin-top:12px"><div class="row"><h2>Partners: commission and access</h2><div class="sp"></div><button class="btn pri sm" onclick="addPartner()">+ Add partner</button></div>
-  <div class="sub" style="margin:6px 0 10px">“Own %” is paid on deals they bring (price without VAT). “Club %” is paid on deals of brokers they brought in, counted on the list price. The personal link is the partner's only way in: no Telegram, read-only, only their own deals. A new link stops the old one.</div>
-  <div class="tw"><table><thead><tr><th>Partner</th><th class="num">Own %</th><th class="num">Club %</th><th>Brought in by</th><th>Personal link</th></tr></thead><tbody>
+  <div class="sub" style="margin:6px 0 10px">“Own %” is paid on deals they bring (price without VAT). “Club %” is paid on deals of brokers they brought in, counted on the list price. “Club % on own deals” (special terms) pays the club % on their own deals too, e.g. 15% + 10% = 25%; a deal with an agreed custom payout pays only that. The personal link is the partner's only way in: no Telegram, read-only, only their own deals. A new link stops the old one.</div>
+  <div class="tw"><table><thead><tr><th>Partner</th><th class="num">Own %</th><th class="num">Club %</th><th title="Also gets the club % on deals they bring themselves">Club % on own deals</th><th>Brought in by</th><th>Personal link</th></tr></thead><tbody>
   ${ps.partners.map((p) => `<tr><td><input class="btn sm" style="width:170px;text-align:left" value="${esc(p.name)}" onchange="renamePartner('${p.id}',this)" title="Rename"></td>
     <td class="num"><input class="btn sm" style="width:64px;text-align:right" value="${p.pct}" onchange="setPartner('${p.id}',{pct:this.value})"></td>
     <td class="num"><input class="btn sm" style="width:64px;text-align:right" value="${p.clubPct}" onchange="setPartner('${p.id}',{clubPct:this.value})"></td>
+    <td><label class="tg" title="${p.selfClub ? `Own deals: ${p.pct}% + ${p.clubPct}% = ${p.pct + p.clubPct}%` : 'Off: club % only on deals of their brokers'}"><input type="checkbox" ${p.selfClub ? 'checked' : ''} onchange="setPartner('${p.id}',{selfClub:this.checked})"><i></i></label>${p.selfClub ? `<span class="sub"> ${p.pct + p.clubPct}%</span>` : ''}</td>
     <td><select class="btn sm" onchange="setPartner('${p.id}',{parentId:this.value})"><option value="">nobody</option>${ps.partners.filter((c) => c.id !== p.id).map((c) => `<option value="${c.id}" ${c.id === p.parentId ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}</select></td>
     <td>${p.link ? `<span class="chip ${p.seen ? 'st-paid' : 'gray'}">${p.seen ? 'opened ' + dfmt(p.seen) : 'not opened yet'}</span> <button class="btn sm" onclick="invite('${p.id}')">New link</button> <button class="btn sm wv" onclick="revokeLink('${p.id}')">Turn off</button>`
       : `<button class="btn sm pri" onclick="invite('${p.id}')">Create link</button>`}</td></tr>`).join('') || '<tr><td colspan="5" class="empty">No partners yet.</td></tr>'}</tbody></table></div></div>
