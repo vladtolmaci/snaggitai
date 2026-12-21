@@ -120,6 +120,8 @@ input.pl:hover,.er input:hover{border-color:var(--line)}input.pl:focus,.er input
 .pbk{display:grid;grid-template-columns:1fr auto auto;gap:18px;padding:8px 0;border-top:1px solid var(--line)}.pbk:first-child{border-top:0}
 @media (max-width:760px){.pflow i{display:none}.pflow{gap:6px}.pmoney{grid-template-columns:1fr}.prow{grid-template-columns:1fr;gap:6px}.prow.ph{display:none}.pmy{text-align:left}}
 .vq{display:grid;grid-template-columns:minmax(0,1.6fr) minmax(0,.7fr) minmax(0,1.3fr);gap:12px;align-items:center;padding:10px 0;border-top:1px solid var(--line)}.vq:first-child{border-top:0}.vq.on b{color:var(--amb)}
+.fcats{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:8px;margin:8px 0 6px}.fcats>div{background:var(--bg);border-radius:10px;padding:8px 10px;display:flex;flex-direction:column;gap:2px}
+@media (max-width:760px){.fcats{grid-template-columns:repeat(2,1fr)}}
 .kits{display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:12px;margin-top:12px}.kits .card{box-shadow:none;border:1px solid var(--line)}
 .grid2{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px 16px}
 .f{display:flex;flex-direction:column;gap:6px;font-size:13px}
@@ -703,7 +705,7 @@ async function metrics() {
 let FIN = {month: null, table: false};
 async function finance() {
   if (ME.role !== 'owner') { $('#main').innerHTML = '<div class="card">Owner only.</div>'; return; }
-  const [f, fd] = await Promise.all([api('/api/crm/finance'), api('/api/crm/fund')]);
+  const [f, fd] = await Promise.all([api('/api/crm/finance'), api('/api/crm/fund')]); FIN.fd = fd;
   const cur = f.current, all = f.months;
   const past = all.filter((m) => !m.future);
   if (!FIN.month || !all.some((m) => m.month === FIN.month)) FIN.month = cur;
@@ -789,12 +791,16 @@ async function finance() {
       <div class="row" style="grid-column:1/-1"><div class="sp"></div><button type="button" class="btn" onclick="closeModal()">Cancel</button><button class="btn pri">Mark paid</button></div></form>`,
       () => { $('#vpf').onsubmit = async (e) => { e.preventDefault(); try { await api('/api/crm/finance/vat', {method: 'POST', json: {quarter: q, paid: true, ...Object.fromEntries(new FormData(e.target))}}); closeModal(); toast('Saved'); keep(); } catch (er) { toast(er.message); } }; }); });
   $('#main').querySelectorAll('[data-vundo]').forEach((b) => b.onclick = async () => { if (!confirm('Mark this VAT quarter as not paid?')) return; await api('/api/crm/finance/vat', {method: 'POST', json: {quarter: b.dataset.vundo, paid: false}}); keep(); });
-  $('#fspend').onclick = () => modal(`<h2 style="margin-bottom:6px">Bought from the fund</h2><div class="sub" style="margin-bottom:12px">Equipment paid for out of the amortization fund.</div>
-    <form id="fsf" class="grid2"><label class="f">What<input name="what" placeholder="Thermal camera, ladder…" required></label><label class="f">Amount, AED<input name="amount" inputmode="decimal" required></label>
-    <label class="f">Month<input name="month" type="month" value="${cur}" required></label><div></div>
+  const spendForm = (x) => modal(`<h2 style="margin-bottom:6px">${x ? 'Edit payment' : 'Paid from the fund'}</h2><div class="sub" style="margin-bottom:12px">Insurance, IDs / visas, licenses, end-of-service gratuity.</div>
+    <form id="fsf" class="grid2"><label class="f">For<select name="category">${fd.categories.map((c) => `<option ${x && x.category === c ? 'selected' : ''}>${esc(c)}</option>`).join('')}</select></label>
+    <label class="f">Amount, AED<input name="amount" inputmode="decimal" value="${x ? x.amount : ''}" required></label>
+    <label class="f">Details<input name="what" value="${x ? esc(x.what) : ''}" placeholder="Health insurance Ahmed, trade licence renewal…"></label>
+    <label class="f">Month<input name="month" type="month" value="${x ? x.month : cur}" required></label>
     <div class="row" style="grid-column:1/-1"><div class="sp"></div><button type="button" class="btn" onclick="closeModal()">Cancel</button><button class="btn pri">Save</button></div></form>`,
-    () => { $('#fsf').onsubmit = async (e) => { e.preventDefault(); try { await api('/api/crm/fund/spend', {method: 'POST', json: Object.fromEntries(new FormData(e.target))}); closeModal(); toast('Saved'); keep(); } catch (er) { toast(er.message); } }; });
-  $('#main').querySelectorAll('[data-fdel]').forEach((b) => b.onclick = async () => { if (!confirm('Remove this purchase from the fund?')) return; await api('/api/crm/fund/spend', {method: 'POST', json: {id: b.dataset.fdel, delete: true}}); keep(); });
+    () => { $('#fsf').onsubmit = async (e) => { e.preventDefault(); try { await api('/api/crm/fund/spend', {method: 'POST', json: {...Object.fromEntries(new FormData(e.target)), ...(x ? {id: x.id} : {})}}); closeModal(); toast('Saved'); keep(); } catch (er) { toast(er.message); } }; });
+  $('#fspend').onclick = () => spendForm(null);
+  $('#main').querySelectorAll('[data-fedit]').forEach((el) => el.onclick = () => spendForm(fd.spend.find((s) => s.id === el.dataset.fedit)));
+  $('#main').querySelectorAll('[data-fdel]').forEach((b) => b.onclick = async (e) => { e.preventDefault(); e.stopPropagation(); if (!confirm('Remove this payment from the fund?')) return; await api('/api/crm/fund/spend', {method: 'POST', json: {id: b.dataset.fdel, delete: true}}); keep(); });
   $('#main').querySelectorAll('[data-kdel]').forEach((b) => b.onclick = async () => { if (!confirm('Remove this item from the kit?')) return; await api('/api/crm/fund/kit', {method: 'POST', json: {id: b.dataset.kdel, delete: true}}); keep(); });
   $('#main').querySelectorAll('[data-kadd]').forEach((b) => b.onclick = async () => { const item = prompt('Item'); if (!item) return; const price = prompt('Price, AED (optional)') || '';
     try { await api('/api/crm/fund/kit', {method: 'POST', json: {kit: b.dataset.kadd, item, price}}); keep(); } catch (e) { toast(e.message); } });
@@ -825,14 +831,15 @@ function vatBlock(f, N) {
 // amortization fund: what goes in each month (the Amortization expense), what was bought from it, what is left; inspector kits
 function fundBlock(fd, N) {
   const ms = fd.months.slice().reverse(), mx = Math.max(1, ...fd.months.map((x) => x.balance));
-  return `<section class="card"><div class="row"><div><h2>Amortization fund</h2><div class="sub">Each month the “Amortization” expense goes in; equipment bought from it comes out. Since ${mfmt(fd.start)}.</div></div>
+  return `<section class="card"><div class="row"><div><h2>Amortization fund</h2><div class="sub">Money kept aside for insurance, IDs / visas, licenses and end-of-service gratuity. Each month the “Amortization” expense goes in; what it pays for comes out. Since ${mfmt(fd.start)}.</div></div>
     <div class="sp"></div><div style="text-align:right"><div class="sub">Reserved now</div><div style="font-size:26px;font-weight:700" class="${fd.balance < 0 ? 'red' : 'grn'}">${N(fd.balance)} AED</div></div></div>
-    <div class="tw" style="margin-top:10px"><table class="mt"><thead><tr><th>Month</th><th class="num">In</th><th class="num">Bought</th><th class="num">Difference</th><th class="num">Reserved</th></tr></thead><tbody>
+    <div class="tw" style="margin-top:10px"><table class="mt"><thead><tr><th>Month</th><th class="num">In</th><th class="num">Paid out</th><th class="num">Difference</th><th class="num">Reserved</th></tr></thead><tbody>
     ${ms.map((x) => `<tr><td>${mfmt(x.month)}</td><td class="num">${N(x.in)}${x.expected ? ' <span class="chip gray" title="Amortization for this month is not entered yet: the usual amount is counted">expected</span>' : ''}</td>
       <td class="num ${x.out ? 'red' : 'mu'}">${x.out ? '−' + N(x.out) : '—'}</td><td class="num ${x.diff < 0 ? 'red' : ''}">${N(x.diff)}</td>
       <td class="num"><div class="mc"><span><b>${N(x.balance)}</b></span><i><b class="g2" style="width:${Math.max(0, x.balance / mx * 100)}%"></b></i></div></td></tr>`).join('')}</tbody></table></div>
-    <div class="row" style="margin-top:12px;flex-wrap:wrap;gap:8px"><h2 style="font-size:14px">Bought from the fund</h2><div class="sp"></div><button class="btn sm" id="fkits">${FIN.kits ? 'Hide kits' : `Inspector kits (${fd.kits.length})`}</button><button class="btn sm pri" id="fspend">+ Bought from the fund</button></div>
-    ${fd.spend.length ? fd.spend.slice().reverse().map((s) => `<div class="er"><span>${esc(s.what)} <span class="sub">· ${mfmt(s.month)}</span></span><i></i><span class="num red">−${N(s.amount)}</span><span class="tv"><a href="#" data-fdel="${s.id}" onclick="return false" class="sub">remove</a></span></div>`).join('') : '<div class="sub">Nothing bought yet.</div>'}
+    <div class="row" style="margin-top:12px;flex-wrap:wrap;gap:8px"><h2 style="font-size:14px">Paid from the fund</h2><div class="sp"></div><button class="btn sm" id="fkits">${FIN.kits ? 'Hide kits' : `Inspector kits (${fd.kits.length})`}</button><button class="btn sm pri" id="fspend">+ Paid from the fund</button></div>
+    <div class="fcats">${fd.categories.map((c) => `<div><span class="sub">${esc(c)}</span><b>${N(fd.byCategory[c])}</b></div>`).join('')}</div>
+    ${fd.spend.length ? fd.spend.slice().reverse().map((s) => `<div class="er click" data-fedit="${s.id}" title="Click to edit"><span><span class="chip gray">${esc(s.category)}</span> ${esc(s.what)} <span class="sub">· ${mfmt(s.month)}</span></span><i></i><span class="num red">−${N(s.amount)}</span><span class="tv"><a href="#" data-fdel="${s.id}" onclick="event.stopPropagation();return false" class="sub">remove</a></span></div>`).join('') : '<div class="sub">Nothing paid from the fund yet.</div>'}
     ${FIN.kits ? `<div class="kits">${fd.kits.map((k) => `<div class="card"><div class="row"><h2 style="font-size:15px">${esc(k.name)}</h2><div class="sp"></div><b>${N(k.total)} AED</b></div>
       ${k.items.map((i) => `<div class="er"><span>${esc(i.item)}</span><i></i><span class="num">${i.price == null ? '—' : N(i.price)}</span><span class="tv"><a href="#" data-kdel="${i.id}" onclick="return false" class="sub">×</a></span></div>`).join('')}
       <a href="#" class="sub" data-kadd="${esc(k.name)}" onclick="return false">+ add item</a></div>`).join('')}</div>` : ''}</section>`;

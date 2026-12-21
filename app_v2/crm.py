@@ -1384,11 +1384,13 @@ def _months(a: str, b: str) -> list:
 
 # ─────────────────────────────── amortization fund ───────────────────────────────
 FUND_START = "2026-07"  # the fund in the sheet starts in July 2026
+FUND_CATS = ["Insurance", "IDs / visas", "Licenses", "End of service gratuity", "Other"]  # what the fund is kept for
 
 
 @router.get("/api/crm/fund")
 async def fund(req: Request):
-    """Amortization fund, month by month: in = that month's "Amortization" expense, out = equipment bought from the fund."""
+    """Amortization fund, month by month: in = that month's "Amortization" expense, out = what it paid for
+    (insurance, IDs / visas, licenses, end-of-service gratuity)."""
     u = await who(req); need(u, "owner")
     cur = datetime.now(DUBAI).strftime("%Y-%m")
     cred = {r["month"]: float(r["amount"]) for r in await S.pool.fetch(
@@ -1409,13 +1411,15 @@ async def fund(req: Request):
     for k in await S.pool.fetch("select * from app.crm_kits order by kit, pos, item"):
         kits.setdefault(k["kit"], []).append({"id": k["id"].hex, "item": k["item"], "price": float(k["price"]) if k["price"] is not None else None})
     return {"months": months, "balance": round(bal, 2), "start": FUND_START,
-            "spend": [{"id": s["id"].hex, "month": s["month"], "amount": float(s["amount"]), "what": s["what"]} for s in sp],
+            "spend": [{"id": s["id"].hex, "month": s["month"], "amount": float(s["amount"]), "what": s["what"], "category": s["category"]} for s in sp],
+            "categories": FUND_CATS,
+            "byCategory": {c: round(sum(float(s["amount"]) for s in sp if s["category"] == c), 2) for c in FUND_CATS},
             "kits": [{"name": n, "items": it, "total": sum(i["price"] or 0 for i in it)} for n, it in kits.items()]}
 
 
 @router.post("/api/crm/fund/spend")
 async def fund_spend(req: Request):
-    """Owner: equipment bought from the fund {month, amount, what}; {id, delete: true} removes a line."""
+    """Owner: paid from the fund {month, amount, category, what}; with id: change that line; {id, delete: true} removes it."""
     u = await who(req); need(u, "owner")
     b = await req.json()
     if b.get("delete"):
@@ -1428,7 +1432,12 @@ async def fund_spend(req: Request):
         amt = float(str(b.get("amount")).replace(",", ""))
     except ValueError:
         raise HTTPException(400, "amount must be a number")
-    await S.pool.execute("insert into app.crm_fund_spend (month, amount, what) values ($1,$2,$3)", m, amt, clean(b.get("what"), 200) or "Equipment")
+    cat = b.get("category") if b.get("category") in FUND_CATS else "Other"
+    if b.get("id"):  # change the category / text / amount of a line
+        await S.pool.execute("update app.crm_fund_spend set month=$2, amount=$3, what=$4, category=$5 where id=$1",
+                             uuid.UUID(b["id"]), m, amt, clean(b.get("what"), 200) or cat, cat)
+        return {"ok": True}
+    await S.pool.execute("insert into app.crm_fund_spend (month, amount, what, category) values ($1,$2,$3,$4)", m, amt, clean(b.get("what"), 200) or cat, cat)
     return {"ok": True}
 
 
