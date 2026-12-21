@@ -119,6 +119,7 @@ input.pl:hover,.er input:hover{border-color:var(--line)}input.pl:focus,.er input
 .pbar{display:flex;gap:3px;margin-bottom:5px}.pbar i{flex:1;height:5px;border-radius:3px;background:var(--line)}.pbar i.on{background:var(--g)}.pj{font-size:13px}.pj.done{color:var(--g);font-weight:600}
 .pbk{display:grid;grid-template-columns:1fr auto auto;gap:18px;padding:8px 0;border-top:1px solid var(--line)}.pbk:first-child{border-top:0}
 @media (max-width:760px){.pflow i{display:none}.pflow{gap:6px}.pmoney{grid-template-columns:1fr}.prow{grid-template-columns:1fr;gap:6px}.prow.ph{display:none}.pmy{text-align:left}}
+.vq{display:grid;grid-template-columns:minmax(0,1.6fr) minmax(0,.7fr) minmax(0,1.3fr);gap:12px;align-items:center;padding:10px 0;border-top:1px solid var(--line)}.vq:first-child{border-top:0}.vq.on b{color:var(--amb)}
 .kits{display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:12px;margin-top:12px}.kits .card{box-shadow:none;border:1px solid var(--line)}
 .grid2{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px 16px}
 .f{display:flex;flex-direction:column;gap:6px;font-size:13px}
@@ -762,6 +763,7 @@ async function finance() {
         <i class="g1" style="height:${(x.gross || 0) / top * H}px"></i><i class="g2" style="height:${Math.max(0, x.net || 0) / top * H}px"></i></div>
       <b>${x.net != null ? N(Math.round(x.net / 1000)) + 'k' : ''}</b><span>${mfmt(x.month).replace(' 20', " '")}</span></div>`).join('')}</div>
     <div class="sub" style="margin-top:6px">Click a month to open it. Number under each bar is net profit.</div></section>
+  ${vatBlock(f, N)}
   ${fundBlock(fd, N)}
   <section><button class="btn sm" id="tbl">${FIN.table ? 'Hide' : 'Show'} all months as a table</button>
   ${FIN.table ? monthTable(past, N) : ''}</section>`;
@@ -781,6 +783,12 @@ async function finance() {
   wire('input[data-hist]', (el) => save(el, '/api/crm/finance/history', {month: m.month, field: el.dataset.hist, value: el.value}));
   const keep = async () => { const y = window.scrollY; await finance(); window.scrollTo(0, y); };
   $('#fkits').onclick = () => { FIN.kits = !FIN.kits; keep(); };
+  $('#main').querySelectorAll('[data-vpay]').forEach((b) => b.onclick = () => { const q = b.dataset.vpay, amt = b.dataset.amt;
+    modal(`<h2 style="margin-bottom:6px">VAT paid · ${esc(b.dataset.lbl)}</h2><div class="sub" style="margin-bottom:12px">What was paid to the FTA for this quarter.</div>
+      <form id="vpf" class="grid2"><label class="f">Amount, AED<input name="amount" inputmode="decimal" value="${amt}"></label><label class="f">Paid on<input name="date" type="date" value="${new Date().toISOString().slice(0, 10)}"></label>
+      <div class="row" style="grid-column:1/-1"><div class="sp"></div><button type="button" class="btn" onclick="closeModal()">Cancel</button><button class="btn pri">Mark paid</button></div></form>`,
+      () => { $('#vpf').onsubmit = async (e) => { e.preventDefault(); try { await api('/api/crm/finance/vat', {method: 'POST', json: {quarter: q, paid: true, ...Object.fromEntries(new FormData(e.target))}}); closeModal(); toast('Saved'); keep(); } catch (er) { toast(er.message); } }; }); });
+  $('#main').querySelectorAll('[data-vundo]').forEach((b) => b.onclick = async () => { if (!confirm('Mark this VAT quarter as not paid?')) return; await api('/api/crm/finance/vat', {method: 'POST', json: {quarter: b.dataset.vundo, paid: false}}); keep(); });
   $('#fspend').onclick = () => modal(`<h2 style="margin-bottom:6px">Bought from the fund</h2><div class="sub" style="margin-bottom:12px">Equipment paid for out of the amortization fund.</div>
     <form id="fsf" class="grid2"><label class="f">What<input name="what" placeholder="Thermal camera, ladder…" required></label><label class="f">Amount, AED<input name="amount" inputmode="decimal" required></label>
     <label class="f">Month<input name="month" type="month" value="${cur}" required></label><div></div>
@@ -790,6 +798,29 @@ async function finance() {
   $('#main').querySelectorAll('[data-kdel]').forEach((b) => b.onclick = async () => { if (!confirm('Remove this item from the kit?')) return; await api('/api/crm/fund/kit', {method: 'POST', json: {id: b.dataset.kdel, delete: true}}); keep(); });
   $('#main').querySelectorAll('[data-kadd]').forEach((b) => b.onclick = async () => { const item = prompt('Item'); if (!item) return; const price = prompt('Price, AED (optional)') || '';
     try { await api('/api/crm/fund/kit', {method: 'POST', json: {kit: b.dataset.kadd, item, price}}); keep(); } catch (e) { toast(e.message); } });
+}
+// VAT: paid to the FTA every 3 months (Nov–Jan, Feb–Apr, May–Jul, Aug–Oct). Each month's VAT = its "Tax" line
+// (counted from the deals in CRM months, typed in for sheet months). What is not paid yet is money to keep aside.
+function vatBlock(f, N) {
+  const qStart = (m) => { let x = m; while (+x.slice(5) % 3 !== 2) x = shiftM(x, -1); return x; };
+  const cur = f.current, curQ = qStart(cur);
+  const qs = [];
+  for (let q = f.vat.from; q <= curQ; q = shiftM(q, 3)) {
+    const ms = [q, shiftM(q, 1), shiftM(q, 2)].map((m) => { const r = f.months.find((x) => x.month === m); return {m, v: r && !r.future ? (r.expenses.Tax ?? null) : null, future: m > cur}; });
+    const total = ms.reduce((a, x) => a + (x.v || 0), 0), end = shiftM(q, 2);
+    const [y, mo] = end.split('-').map(Number), due = new Date(Date.UTC(y, mo, 28));  // 28 days after the quarter ends
+    qs.push({q, ms, total, paid: f.vat.paid[q], open: q === curQ, label: `${mfmt(q).split(' ')[0]} – ${mfmt(end)}`, due: due.toISOString().slice(0, 10)});
+  }
+  const owed = qs.filter((x) => !x.paid).reduce((a, x) => a + x.total, 0), now = qs.find((x) => x.open);
+  const row = (x) => `<div class="vq ${x.open ? 'on' : ''}"><div><b>${x.label}</b><div class="sub">${x.ms.map((m) => `${mfmt(m.m).split(' ')[0]} ${m.future ? '<span class="mu">—</span>' : N(m.v)}`).join(' · ')}</div></div>
+    <div class="num"><b>${N(x.total)}</b> AED${x.open ? '<div class="sub">so far</div>' : ''}</div>
+    <div class="num">${x.paid ? `<span class="chip">✓ Paid${x.paid.amount != null && Math.round(x.paid.amount) !== Math.round(x.total) ? ' ' + N(x.paid.amount) : ''}${x.paid.on ? ' · ' + dfmt(x.paid.on) : ''}</span> <a href="#" class="sub" data-vundo="${x.q}" onclick="return false">undo</a>`
+      : x.open ? `<span class="chip amb">Collecting · pay by ${dfmt(x.due)}</span>` : `<span class="chip red">To pay by ${dfmt(x.due)}</span> <button class="btn sm pri" data-vpay="${x.q}" data-amt="${Math.round(x.total * 100) / 100}" data-lbl="${esc(x.label)}">Mark paid</button>`}</div></div>`;
+  return `<section class="card"><div class="row"><div><h2>VAT</h2><div class="sub">Paid every 3 months. Each month's VAT is the “Tax” line: 5% inside the prices.</div></div><div class="sp"></div>
+    <div style="text-align:right"><div class="sub">Keep aside for VAT now</div><div style="font-size:26px;font-weight:700" class="amb">${N(owed)} AED</div>
+    ${now ? `<div class="sub">this quarter so far ${N(now.total)} · pay by ${dfmt(now.due)} ${now.due.slice(0, 4)}</div>` : ''}</div></div>
+    <div style="margin-top:10px">${qs.slice().reverse().map(row).join('')}</div>
+    ${now && now.open ? `<div class="sub" style="margin-top:8px">${now.label}: the quarter is still running, its VAT grows with every paid deal until ${mfmt(shiftM(now.q, 2))} ends.</div>` : ''}</section>`;
 }
 // amortization fund: what goes in each month (the Amortization expense), what was bought from it, what is left; inspector kits
 function fundBlock(fd, N) {

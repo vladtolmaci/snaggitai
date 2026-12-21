@@ -1543,7 +1543,34 @@ async def finance(req: Request):
             "cum": {"planGross": cum_pg if pl else None, "factGross": None if future else cum_fg,
                     "planNet": cum_pn if pl else None, "factNet": None if future else cum_fn},
         })
-    return {"months": rows, "categories": EXPENSE_CATS, "autoCategories": AUTO_CATS, "belowLine": BELOW_LINE, "crmStart": CRM_START, "testFrom": TEST_FROM, "targets": TARGETS, "current": cur}
+    vat_paid = {r["quarter"]: {"amount": float(r["amount"]) if r["amount"] is not None else None, "on": iso(r["paid_on"])}
+                for r in await S.pool.fetch("select * from app.crm_vat_paid")}
+    return {"months": rows, "categories": EXPENSE_CATS, "autoCategories": AUTO_CATS, "belowLine": BELOW_LINE, "crmStart": CRM_START, "testFrom": TEST_FROM, "targets": TARGETS, "current": cur,
+            "vat": {"from": VAT_FROM, "paid": vat_paid}}
+
+
+VAT_FROM = "2026-08"  # first VAT quarter shown in Finance (Aug–Oct 2026, already paid)
+
+
+@router.post("/api/crm/finance/vat")
+async def finance_vat(req: Request):
+    """Owner: a VAT quarter paid {quarter: 'YYYY-MM' (first month), paid: true, amount, date} or not paid {paid: false}."""
+    u = await who(req); need(u, "owner")
+    b = await req.json()
+    q = str(b.get("quarter") or "")
+    if not re.fullmatch(r"\d{4}-\d{2}", q) or int(q[5:]) % 3 != 2:
+        raise HTTPException(400, "quarter is the first month: Feb, May, Aug or Nov")
+    if not b.get("paid"):
+        await S.pool.execute("delete from app.crm_vat_paid where quarter=$1", q)
+        return {"ok": True}
+    try:
+        amt = float(str(b.get("amount")).replace(",", "")) if str(b.get("amount") or "").strip() else None
+        on = date.fromisoformat(b["date"]) if b.get("date") else today()
+    except ValueError:
+        raise HTTPException(400, "amount must be a number, date YYYY-MM-DD")
+    await S.pool.execute("""insert into app.crm_vat_paid (quarter, amount, paid_on) values ($1,$2,$3)
+                            on conflict (quarter) do update set amount=excluded.amount, paid_on=excluded.paid_on""", q, amt, on)
+    return {"ok": True}
 
 
 @router.post("/api/crm/finance/expense")
