@@ -207,10 +207,10 @@ window.onTgAuth = (user) => { LOGIN = JSON.stringify(user); localStorage.setItem
 const NAV = [['dashboard', 'Dashboard'], ['objects', 'Projects'], ['calendar', 'Calendar'], ['tasks', 'Tasks']];
 const OWN = [['finance', 'Finance'], ['team', 'Team'], ['metrics', 'Metrics'], ['commissions', 'Partners'], ['users', 'Users & roles']];
 const isBoss = () => ME && (ME.role === 'owner' || ME.role === 'admin');
-const PNAV = () => ME.partner && ME.partner.own ? [['partner', 'My clients & money'], ['objects', 'Deal details'], ['tasks', 'Tasks']] : [['partner', 'My clients & money']];
+const PNAV = () => ME.partner && ME.partner.own ? [['partner', T('My clients & money', 'Мои клиенты и деньги')], ['objects', T('Deal details', 'Детали сделок')], ['tasks', T('Tasks', 'Задачи')]] : [['partner', T('My clients & money', 'Мои клиенты и деньги')]];
 function drawNav(badge) {
   const a = (v, t, b) => `<a href="#${v}" class="${state.view === v || (v === 'objects' && state.view === 'object') ? 'on' : ''}">${t}${b ? `<span class="badge">${b}</span>` : ''}</a>`;
-  if (ME.role === 'partner') { $('#nav').innerHTML = PNAV().map(([v, t]) => a(v, t)).join('') + `<div class="cap">${esc(ME.partner.name)} · partner</div><a href="#" onclick="exitPartner();return false" class="sub" style="padding:6px 12px;display:block">Exit partner page</a>`; return; }
+  if (ME.role === 'partner') { $('#nav').innerHTML = PNAV().map(([v, t]) => a(v, t)).join('') + `<div class="cap">${esc(ME.partner.name)} · ${T('partner', 'партнёр')}</div><a href="#" onclick="exitPartner();return false" class="sub" style="padding:6px 12px;display:block">${T('Exit partner page', 'Выйти со страницы партнёра')}</a>`; return; }
   $('#nav').innerHTML = NAV.map(([v, t]) => a(v, t, v === 'dashboard' ? badge : 0)).join('') +
     (ME.role === 'owner' ? '<div class="cap">OWNER ONLY</div>' + OWN.map(([v, t]) => a(v, t)).join('') : '') +
     `<div class="cap">${esc(ME.name)} · ${ME.role}</div>`;
@@ -922,14 +922,24 @@ function wireMonthBar(onPick) { document.querySelectorAll('[data-mv]').forEach((
 const stepDots = (d) => d.closed ? '<span class="chip">✓ Completed</span>'
   : `<div class="steps">${Array.from({length: d.steps}, (_, j) => `<i class="${j < d.step ? 'on' : ''}"></i>`).join('')}</div><div class="sub">${esc(d.stage)}</div>`;
 // partner page: written for people outside the company — plain words, one list, money first
-const PSTAGE = {'Documents & contract': 'Preparing documents', 'Booking': 'Booking the inspection', 'Inspection': 'Inspection',
-  'Report sent': 'Report sent to client', 'Defect rectification': 'Developer is fixing defects', 'Re-inspection': 'Re-inspection', 'Handover prep': 'Preparing handover'};
-const PPAY = {pending: ['wait', '⏳ Waiting for client to pay', 'Becomes yours when the client pays Snaggit'],
-  due: ['ready', '💰 Ready — we will pay you', 'The client has paid. Snaggit will transfer it to you'],
-  paid: ['done', '✓ Paid to you', 'Transferred']};
+// partner page language: English or Russian, chosen by the partner (kept in this browser)
+let PLANG = (() => { try { const v = localStorage.getItem('crmLang'); if (v === 'ru' || v === 'en') return v; } catch (e) {} return (navigator.language || '').toLowerCase().startsWith('ru') ? 'ru' : 'en'; })();
+const T = (en, ru) => PLANG === 'ru' ? ru : en;
+const ruPl = (n, one, few, many) => { const a = Math.abs(n) % 100, b = a % 10; return a > 10 && a < 20 ? many : b === 1 ? one : b >= 2 && b <= 4 ? few : many; };
+const nClients = (n) => T(`${n} client${n === 1 ? '' : 's'}`, `${n} ${ruPl(n, 'клиент', 'клиента', 'клиентов')}`);
+const nDeals = (n) => T(`${n} paid deal${n === 1 ? '' : 's'}`, `${n} ${ruPl(n, 'выплаченная сделка', 'выплаченные сделки', 'выплаченных сделок')}`);
+const pDate = (d) => PLANG === 'ru' ? new Date(d + 'T00:00:00').toLocaleDateString('ru-RU', {day: 'numeric', month: 'short'}).replace('.', '') : dfmt(d);
+const pMonth = (m) => PLANG === 'ru' ? (() => { const s = new Date(m + '-01T00:00:00').toLocaleDateString('ru-RU', {month: 'long', year: 'numeric'}).replace(' г.', ''); return s[0].toUpperCase() + s.slice(1); })() : mfmt(m);
+const PSTAGE = () => ({'Documents & contract': T('Preparing documents', 'Готовим документы'), 'Booking': T('Booking the inspection', 'Назначаем инспекцию'), 'Inspection': T('Inspection', 'Инспекция'),
+  'Report sent': T('Report sent to client', 'Отчёт отправлен клиенту'), 'Defect rectification': T('Developer is fixing defects', 'Застройщик устраняет дефекты'),
+  'Re-inspection': T('Re-inspection', 'Повторная инспекция'), 'Handover prep': T('Preparing handover', 'Готовим приёмку')});
+const PPAY = () => ({pending: ['wait', T('⏳ Waiting for client to pay', '⏳ Ждём оплату от клиента'), T('Becomes yours when the client pays Snaggit', 'Станет вашим, когда клиент оплатит Snaggit')],
+  due: ['ready', T('💰 Ready — we will pay you', '💰 Готово — выплатим вам'), T('The client has paid. Snaggit will transfer it to you', 'Клиент оплатил. Snaggit переведёт вам')],
+  paid: ['done', T('✓ Paid to you', '✓ Выплачено вам'), T('Transferred', 'Переведено')]});
 async function partnerView(id) {
   const s = await api('/api/crm/partner/summary' + (id ? '?partner=' + id : ''));
-  const N = (v) => v == null ? '—' : Number(v).toLocaleString('en-US', {maximumFractionDigits: 0});
+  const N = (v) => v == null ? '—' : Number(v).toLocaleString(PLANG === 'ru' ? 'ru-RU' : 'en-US', {maximumFractionDigits: 0});
+  const ST = PSTAGE(), PY = PPAY();
   if (state.pm === undefined) state.pm = '';
   const tab = (s.hasOwn && s.hasClub) ? (state.ptab || 'all') : 'all';
   const sel = state.pm, first = s.deals.length ? s.deals[s.deals.length - 1].month : s.current;
@@ -939,38 +949,50 @@ async function partnerView(id) {
   const list = all.filter((d) => (!sel || d.month === sel) && (tab === 'all' || (tab === 'own' ? d.level === 1 : d.level === 2)))
     .map((d, i) => [d, i]).sort((a, b) => (ORD[a[0].status] ?? 3) - (ORD[b[0].status] ?? 3) || a[1] - b[1]).map((x) => x[0]);
   const open = list.filter((d) => d.status !== 'paid'), paidL = list.filter((d) => d.status === 'paid');
-  const how = [s.hasOwn ? `<b>${s.selfClub && s.clubPct ? s.pct + s.clubPct : s.pct}%</b> of every client you bring` : '',
-    s.hasClub ? `<b>${s.clubPct}%</b> of every client brought by brokers you introduced` : ''].filter(Boolean).join(' · ');
+  const how = [s.hasOwn ? T(`<b>${s.selfClub && s.clubPct ? s.pct + s.clubPct : s.pct}%</b> of every client you bring`, `<b>${s.selfClub && s.clubPct ? s.pct + s.clubPct : s.pct}%</b> с каждого клиента, которого приводите вы`) : '',
+    s.hasClub ? T(`<b>${s.clubPct}%</b> of every client brought by brokers you introduced`, `<b>${s.clubPct}%</b> с каждого клиента ваших брокеров`) : ''].filter(Boolean).join(' · ');
   const money = (cls, title, v, note) => `<div class="pm ${cls}"><div class="t">${title}</div><div class="v">${N(v)} <small>AED</small></div><div class="n">${note}</div></div>`;
-  const job = (d) => d.extra ? `<div class="pj">Earlier client</div><div class="sub">from ${esc(d.extra)}</div>` : d.closed ? '<span class="pj done">✓ Job done</span>'
-    : `<div class="pbar">${Array.from({length: d.steps - 1}, (_, j) => `<i class="${j < d.step ? 'on' : ''}"></i>`).join('')}</div><div class="pj">${esc(PSTAGE[d.stage] || d.stage)}</div>`;
-  const row = (d) => { const [c, lbl, tip] = PPAY[d.status] || PPAY.pending;
+  const job = (d) => d.extra ? `<div class="pj">${T('Earlier client', 'Клиент из прошлых')}</div><div class="sub">${T('from', 'из')} ${esc(d.extra === 'Velorix table' ? T('Velorix table', 'таблицы Velorix') : d.extra)}</div>`
+    : d.closed ? `<span class="pj done">${T('✓ Job done', '✓ Работа завершена')}</span>`
+    : `<div class="pbar">${Array.from({length: d.steps - 1}, (_, j) => `<i class="${j < d.step ? 'on' : ''}"></i>`).join('')}</div><div class="pj">${esc(ST[d.stage] || d.stage)}</div>`;
+  const row = (d) => { const [c, lbl, tip] = PY[d.status] || PY.pending;
+    const who = d.level === 2 ? ` · ${T('brought by', 'привёл(а)')} <b>${esc(d.broker || '—')}</b>` : s.hasClub ? T(' · your client', ' · ваш клиент') : '';
+    const base = d.extra ? (d.estimate ? `${T('estimate', 'смета')} ${N(d.estimate)}` : '')
+      : (d.custom ? T('agreed amount', 'договорная сумма') : d.pct + '%' + (d.club ? ` + ${d.club}% ${T('club', 'клуб')}` : '')) + (d.estimate ? ` ${T('of', 'от')} ${N(d.estimate)}` : '');
     return `<div class="prow ${d.id && !id ? 'click' : ''}" ${d.id && !id ? `onclick="go('object','${d.id}')"` : ''}>
-      <div><b>${esc(d.client)}</b><div class="sub">${esc([d.type, d.object].filter(Boolean).join(' · '))}</div><div class="sub">${d.date ? 'Added ' + dfmt(d.date) : 'Earlier'}${d.level === 2 ? ` · brought by <b>${esc(d.broker || '—')}</b>` : s.hasClub ? ' · your client' : ''}</div></div>
+      <div><b>${esc(d.client)}</b><div class="sub">${esc([d.type, d.object].filter(Boolean).join(' · '))}</div><div class="sub">${d.date ? T('Added ', 'Добавлен ') + pDate(d.date) : T('Earlier', 'Ранее')}${who}</div></div>
       <div>${job(d)}</div>
-      <div class="pmy"><div class="amt">${N(d.amount)} AED</div><div class="sub">${d.extra ? (d.estimate ? `estimate ${N(d.estimate)}` : '') : (d.custom ? 'agreed amount' : d.pct + '%' + (d.club ? ` + ${d.club}% club` : '')) + (d.estimate ? ` of ${N(d.estimate)}` : '')}</div><span class="pst ${c}" title="${tip}">${lbl}</span></div></div>`; };
+      <div class="pmy"><div class="amt">${N(d.amount)} AED</div><div class="sub">${base}</div><span class="pst ${c}" title="${tip}">${lbl}</span></div></div>`; };
   const brokers = () => { const m = {}; all.filter((d) => d.level === 2).forEach((d) => { const b = d.broker || '—'; m[b] = m[b] || {n: 0, a: 0}; m[b].n++; m[b].a += d.amount; });
     const names = s.brokers.concat(Object.keys(m).filter((b) => !s.brokers.includes(b)));
-    return names.map((b) => { const x = m[b] || {n: 0, a: 0}; return `<div class="pbk"><b>${esc(b)}</b><span>${x.n} client${x.n === 1 ? '' : 's'}</span><span class="num"><b>${N(x.a)}</b> AED to you</span></div>`; }).join('') || '<div class="sub">No brokers yet.</div>'; };
+    return names.map((b) => { const x = m[b] || {n: 0, a: 0}; return `<div class="pbk"><b>${esc(b)}</b><span>${nClients(x.n)}</span><span class="num"><b>${N(x.a)}</b> AED ${T('to you', 'вам')}</span></div>`; }).join('') || `<div class="sub">${T('No brokers yet.', 'Брокеров пока нет.')}</div>`; };
+  const lang = `<div class="seg plang">${[['en', 'EN'], ['ru', 'RU']].map(([v, n]) => `<button data-lang="${v}" class="keep ${PLANG === v ? 'on' : ''}">${n}</button>`).join('')}</div>`;
   $('#main').innerHTML = `${id ? '<a href="#commissions">← Partners</a><div class="ban" style="background:var(--gl);color:var(--gd);margin:8px 0">Preview: this is exactly what the partner sees.</div>' : ''}
-  <div class="phead"><div class="sub">Snaggit · your partner page</div><h1>Hello, ${esc(s.name)}</h1>${how ? `<div class="phow">You earn ${how}. Counted on the price without VAT.</div>` : ''}</div>
-  <section><h2 class="ph2">Your money <span class="sub">· all time</span></h2>
-    <div class="pmoney">${money('done" id="pmpaid" style="cursor:pointer', '✓ Paid to you', sum(all, 'paid'), 'Already transferred to you · tap to see the deals')}${money('ready', '💰 Ready to be paid', sum(all, 'due'), 'Your clients have paid. Snaggit will transfer this to you')}${money('wait', '⏳ Coming later', sum(all, 'pending'), 'Becomes yours as soon as the client pays Snaggit')}</div>
-    <div class="pflow"><span>1. Client pays Snaggit</span><i>→</i><span>2. Your commission is “Ready”</span><i>→</i><span>3. Snaggit pays you</span><div class="sp"></div><span class="sub">Total earned: <b>${N(sum(all))} AED</b> from ${all.length} client${all.length === 1 ? '' : 's'}</span></div></section>
-  <section><div class="row" style="flex-wrap:wrap;gap:10px;margin-bottom:10px"><h2 class="ph2" style="margin:0">Your clients</h2>
-    ${s.hasOwn && s.hasClub ? `<div class="seg">${[['all', 'All'], ['own', 'Yours'], ['club', 'Your brokers’']].map(([v, n]) => `<button data-pt="${v}" class="keep ${tab === v ? 'on' : ''}">${n}</button>`).join('')}</div>` : ''}
+  <div class="phead"><div class="row"><div class="sub">${T('Snaggit · your partner page', 'Snaggit · ваша партнёрская страница')}</div><div class="sp"></div>${lang}</div>
+    <h1>${T('Hello', 'Здравствуйте')}, ${esc(s.name)}</h1>${how ? `<div class="phow">${T('You earn', 'Вы получаете')} ${how}. ${T('Counted on the price without VAT.', 'Считается от цены без НДС.')}</div>` : ''}</div>
+  <section><h2 class="ph2">${T('Your money', 'Ваши деньги')} <span class="sub">· ${T('all time', 'за всё время')}</span></h2>
+    <div class="pmoney">${money('done" id="pmpaid" style="cursor:pointer', T('✓ Paid to you', '✓ Выплачено вам'), sum(all, 'paid'), T('Already transferred to you · tap to see the deals', 'Уже переведено вам · нажмите, чтобы увидеть сделки'))}${money('ready', T('💰 Ready to be paid', '💰 Готово к выплате'), sum(all, 'due'), T('Your clients have paid. Snaggit will transfer this to you', 'Ваши клиенты оплатили. Snaggit переведёт это вам'))}${money('wait', T('⏳ Coming later', '⏳ Будет позже'), sum(all, 'pending'), T('Becomes yours as soon as the client pays Snaggit', 'Станет вашим, как только клиент оплатит Snaggit'))}</div>
+    <div class="pflow"><span>${T('1. Client pays Snaggit', '1. Клиент платит Snaggit')}</span><i>→</i><span>${T('2. Your commission is “Ready”', '2. Ваша комиссия «Готово»')}</span><i>→</i><span>${T('3. Snaggit pays you', '3. Snaggit платит вам')}</span><div class="sp"></div><span class="sub">${T('Total earned', 'Всего заработано')}: <b>${N(sum(all))} AED</b> ${T('from', '—')} ${nClients(all.length)}</span></div></section>
+  <section><div class="row" style="flex-wrap:wrap;gap:10px;margin-bottom:10px"><h2 class="ph2" style="margin:0">${T('Your clients', 'Ваши клиенты')}</h2>
+    ${s.hasOwn && s.hasClub ? `<div class="seg">${[['all', T('All', 'Все')], ['own', T('Yours', 'Ваши')], ['club', T('Your brokers’', 'Ваших брокеров')]].map(([v, n]) => `<button data-pt="${v}" class="keep ${tab === v ? 'on' : ''}">${n}</button>`).join('')}</div>` : ''}
     <div class="sp"></div>${monthBar(sel, s.current, first, 'p')}</div>
-    ${paidL.length ? `<a href="#" id="ppaid2" class="sub" style="display:inline-block;margin-bottom:8px">✓ ${paidL.length} paid deals (${N(sum(paidL))} AED) — show them ↓</a>` : ''}
-    <div class="card" style="padding:0"><div class="prow ph"><span>Client and property</span><span>How the job is going</span><span class="num">Your money</span></div>
-    ${open.map(row).join('') || `<div class="empty" style="padding:22px">${paidL.length ? 'Nothing waiting — everything is paid to you.' : 'No clients ' + (sel ? 'added in ' + mfmt(sel) : 'yet') + '.'}</div>`}
-    ${open.length ? `<div class="prow tot"><span>${open.length} client${open.length === 1 ? '' : 's'} not paid out yet</span><span></span><span class="num">${N(sum(open))} AED</span></div>` : ''}</div>
-    ${paidL.length ? `<div id="paidbox" style="margin-top:14px"><button class="btn keep ${state.pshowPaid ? '' : 'pri'}" id="ppaid" style="width:100%;justify-content:center;padding:12px">${state.pshowPaid ? '▲ Hide paid deals' : `✓ See paid deals (${paidL.length} · ${N(sum(paidL))} AED)`}</button>
-      ${state.pshowPaid ? `<div class="card" style="padding:0;margin-top:10px"><div class="prow ph"><span>Paid to you</span><span></span><span class="num"></span></div>${paidL.map(row).join('')}<div class="prow tot"><span>${paidL.length} paid deal${paidL.length === 1 ? '' : 's'}</span><span></span><span class="num">${N(sum(paidL))} AED</span></div></div>` : ''}</div>` : ''}
+    ${paidL.length ? `<a href="#" id="ppaid2" class="sub" style="display:inline-block;margin-bottom:8px">✓ ${nDeals(paidL.length)} (${N(sum(paidL))} AED) — ${T('show them', 'показать')} ↓</a>` : ''}
+    <div class="card" style="padding:0"><div class="prow ph"><span>${T('Client and property', 'Клиент и объект')}</span><span>${T('How the job is going', 'Как идёт работа')}</span><span class="num">${T('Your money', 'Ваши деньги')}</span></div>
+    ${open.map(row).join('') || `<div class="empty" style="padding:22px">${paidL.length ? T('Nothing waiting — everything is paid to you.', 'Ничего не ждёт — всё выплачено.') : T('No clients ', 'Нет клиентов ') + (sel ? T('added in ', 'за ') + pMonth(sel) : T('yet', 'пока')) + '.'}</div>`}
+    ${open.length ? `<div class="prow tot"><span>${nClients(open.length)} ${T('not paid out yet', 'ещё не выплачено')}</span><span></span><span class="num">${N(sum(open))} AED</span></div>` : ''}</div>
+    ${paidL.length ? `<div id="paidbox" style="margin-top:14px"><button class="btn keep ${state.pshowPaid ? '' : 'pri'}" id="ppaid" style="width:100%;justify-content:center;padding:12px">${state.pshowPaid ? T('▲ Hide paid deals', '▲ Скрыть выплаченные') : `${T('✓ See paid deals', '✓ Выплаченные сделки')} (${paidL.length} · ${N(sum(paidL))} AED)`}</button>
+      ${state.pshowPaid ? `<div class="card" style="padding:0;margin-top:10px"><div class="prow ph"><span>${T('Paid to you', 'Выплачено вам')}</span><span></span><span class="num"></span></div>${paidL.map(row).join('')}<div class="prow tot"><span>${nDeals(paidL.length)}</span><span></span><span class="num">${N(sum(paidL))} AED</span></div></div>` : ''}</div>` : ''}
 </section>
-  ${s.hasClub ? `<section><h2 class="ph2">Brokers you introduced <span class="sub">· you get ${s.clubPct}% of their clients</span></h2><div class="card">${brokers()}</div></section>` : ''}
-  <div class="sub" style="margin:4px 0 20px">Questions about a client or a payment? Message Snaggit. <span style="opacity:.5">· v21.12-4</span></div>`;
+  ${s.hasClub ? `<section><h2 class="ph2">${T('Brokers you introduced', 'Ваши брокеры')} <span class="sub">· ${T(`you get ${s.clubPct}% of their clients`, `вы получаете ${s.clubPct}% с их клиентов`)}</span></h2><div class="card">${brokers()}</div></section>` : ''}
+  <div class="sub" style="margin:4px 0 20px">${T('Questions about a client or a payment? Message Snaggit.', 'Вопросы по клиенту или выплате? Напишите в Snaggit.')} <span style="opacity:.5">· v21.12-5</span></div>`;
+  if (PLANG === 'ru') {  // month switch in Russian
+    const mb = $('#main').querySelector('[data-mb="p"]');
+    if (mb) { mb.querySelectorAll('button[data-mv=""]').forEach((b) => { if (/All time/.test(b.textContent)) b.textContent = 'Всё время'; });
+      mb.querySelectorAll('b').forEach((b) => { if (sel) b.textContent = pMonth(sel); else if (/All time/.test(b.textContent)) b.textContent = 'Всё время'; }); }
+  }
   wireMonthBar((v) => { state.pm = v; partnerView(id); });
   $('#main').querySelectorAll('[data-pt]').forEach((b) => b.onclick = () => { state.ptab = b.dataset.pt; partnerView(id); });
+  $('#main').querySelectorAll('[data-lang]').forEach((b) => b.onclick = () => { PLANG = b.dataset.lang; try { localStorage.setItem('crmLang', PLANG); } catch (e) {} drawNav(); if ($('#pexit')) $('#pexit').textContent = T('Exit partner page', 'Выйти'); partnerView(id); });
   const showPaid = async (v) => { state.pshowPaid = v; await partnerView(id); if (v && $('#paidbox')) $('#paidbox').scrollIntoView({block: 'start'}); };
   const pp = $('#ppaid'); if (pp) pp.onclick = () => showPaid(!state.pshowPaid);
   const pc = $('#pmpaid'); if (pc) pc.onclick = () => showPaid(true);
@@ -1113,7 +1135,7 @@ async function boot() {
     try { ME = await api('/api/crm/me'); } catch (e) { return; }
     $('#av').textContent = ME.name.split(/\s+/).map((x) => x[0]).join('').slice(0, 2).toUpperCase();
     document.body.classList.add('ro'); $('#q').style.display = 'none';
-    const ex = document.createElement('button'); ex.className = 'btn sm'; ex.textContent = 'Exit partner page'; ex.style.cssText = 'margin-right:10px;background:#fff;color:#0B5F3F;border:0;font-weight:600;white-space:nowrap'; ex.onclick = () => exitPartner();
+    const ex = document.createElement('button'); ex.className = 'btn sm'; ex.id = 'pexit'; ex.textContent = T('Exit partner page', 'Выйти'); ex.style.cssText = 'margin-right:10px;background:#fff;color:#0B5F3F;border:0;font-weight:600;white-space:nowrap'; ex.onclick = () => exitPartner();
     $('#av').before(ex);  // in the top bar, so it is there on a phone too
     return route();
   }
