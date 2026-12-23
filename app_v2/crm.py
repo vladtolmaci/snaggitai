@@ -805,10 +805,40 @@ async def contract_data(oid) -> dict:
         "name": g("name", C.latin(o["client_name"] or "")), "phone": C.phone(o["client_phone"]), "email": C.email(o["client_email"]),
         "passport_no": g("passport_no"), "emirates_id": g("emirates_id"), "address": g("address"),
         "building": o["building"] or "", "unit": o["unit"] or "", "ptype": o["ptype"] or "",
-        "community": g("community"), "tower": g("tower"), "emirate": g("emirate", "Dubai"),
+        "community": g("community"), "tower": g("tower"),
+        "emirate": _emirate(g("emirate"), " ".join(x or "" for x in (o["building"], g("community"), g("tower"), o["developer"], g("developer_legal")))),
         "developer": o["developer"] or "", "developer_legal": g("developer_legal"), "title_deed": g("title_deed"),
         "handover_date": _month_ahead(), "signatory": g("signatory"), "date": C.today(),
     }
+
+
+# where the property is, when nothing says it outright: areas and developers outside Dubai
+EMIRATE_HINTS = [
+    ("Abu Dhabi", ["abu dhabi", "zayed city", "casares", "bloom living", "aldar", "reeman", "saadiyat", "yas island", "al reem", "reem island",
+                   "al raha", "masdar", "al reef", "hudayriyat", "jubail", "al ghadeer", "mamsha", "al shamkha", "al maryah", "ramhan",
+                   "fahid", "al jurf", "khalifa city", "mbz city", "al bateen", "imkan", "modon"]),
+    ("Sharjah", ["sharjah", "maryam island", "mesk residences", "aljada", "tilal city", "arada", "al zahia", "muwaileh", "hayyan", "al mamsha", "masaar"]),
+    ("Ras Al Khaimah", ["ras al khaimah", "rak", "al marjan", "mina al arab"]),
+    ("Ajman", ["ajman"]),
+    ("Umm Al Quwain", ["umm al quwain", "uaq"]),
+    ("Fujairah", ["fujairah"]),
+]
+
+
+def _emirate(saved: str, text: str) -> str:
+    """The emirate in the agreement: what was read from the documents, else guessed from the building / area / developer, else Dubai."""
+    s = (saved or "").strip()
+    if s:
+        low = s.lower()
+        for name, _ in EMIRATE_HINTS + [("Dubai", [])]:
+            if name.lower() in low or low in name.lower():
+                return name
+        return s.title()
+    low = f" {text.lower()} "
+    for name, keys in EMIRATE_HINTS:
+        if any(re.search(r"(?<![a-z])" + re.escape(k) + r"(?![a-z])", low) for k in keys):
+            return name
+    return "Dubai"
 
 
 def _month_ahead() -> str:
@@ -823,7 +853,8 @@ def contract_json(c: dict) -> dict:
     """The package's input (schema.json) from contract_data()."""
     from . import contract_pdf as C
     kind = "Townhouse" if c["ptype"] == "Townhouse" else "Villa" if "villa" in c["ptype"].lower() else "Unit"
-    line = ", ".join(x for x in [f"{kind} {c['unit']}" if c["unit"] else "", c["building"], c["community"], c["emirate"]] if x)
+    bld = re.sub(r"\s*\(\s*" + re.escape(c["emirate"]) + r"\s*\)", "", c["building"], flags=re.I).strip(" ,")  # "… (Abu Dhabi)" + ", Abu Dhabi"
+    line = ", ".join(x for x in [f"{kind} {c['unit']}" if c["unit"] else "", bld, c["community"], c["emirate"]] if x)
     price = c["price"]
     return {"package": c["package"], "fee": round(price / 1.05, 2) if price else None, "total": price or None, "date": c["date"],
             "signatory": c["signatory"],
