@@ -300,7 +300,7 @@ function wirePartnerPicker(root, names) {
 // ───────── objects: board (default) or list
 async function objects() {
   const mode = state.objMode || 'board';
-  const pipe = state.pipe || 'handover';
+  const pipe = state.pipe || 'all';  // opens on all deals of all packages
   const [act, cls] = await Promise.all([api('/api/crm/objects?status=active'), mode === 'board' ? api('/api/crm/objects?status=closed') : Promise.resolve({objects: []})]);
   const q = (state.q || '').toLowerCase();
   const match = (o) => !q || [o.building, o.unit, o.client.name, o.client.phone, o.partner, o.developer].join(' ').toLowerCase().includes(q);
