@@ -2129,17 +2129,11 @@ async def partners_stats(req: Request):
     cm = await S.pool.fetch("""select m.partner_id, m.amount, m.paid_out_at, o.paid, coalesce(o.paid_at, o.created_at) created_at from app.crm_commissions m
                                join app.crm_objects o on o.id=m.object_id where o.status<>'cancelled'""")
     ex = await S.pool.fetch("select partner_id, amount, paid_out_at from app.crm_partner_extras")
-    hist = {r["partner_id"]: r for r in await S.pool.fetch("select * from app.crm_partner_history")}
     mk = lambda d: d.astimezone(DUBAI).strftime("%Y-%m")
     out = []
     for p in ps:
         mine = [d for d in ds if d["partner_id"] == p["id"]]
         last = max((d["created_at"] for d in mine), default=None)
-        h = hist.get(p["id"])  # clients from before the CRM (the sheet)
-        if h and h["last_client"]:
-            hl = datetime.combine(h["last_client"], datetime.min.time(), tzinfo=DUBAI)
-            if not last or hl > last:
-                last = hl
         days = (now - last.astimezone(DUBAI)).days if last else None
         seg = "none" if days is None else "active" if days <= 30 else "slowing" if days <= 60 else "sleeping" if days <= 120 else "lost"
         by_m = {m: 0 for m in months}
@@ -2162,9 +2156,8 @@ async def partners_stats(req: Request):
                 x["due"] += float(r["amount"])
         out.append({"id": p["id"].hex, "name": p["name"], "pct": float(p["pct"]), "clubPct": float(p["club_pct"]),
                     "brokers": sum(1 for x in ps if x["parent_id"] == p["id"]),
-                    "deals": len(mine) + (h["closed"] if h else 0), "deals90": sum(1 for d in mine if (now - d["created_at"].astimezone(DUBAI)).days <= 90),
-                    "gross": round(sum(float(d["package_price"] or 0) for d in mine) + (float(h["gross"]) if h else 0), 2),
-                    "sheet": {"deals": h["closed"], "gross": float(h["gross"]), "leads": h["leads"], "last": iso(h["last_client"])} if h else None,
+                    "deals": len(mine), "deals90": sum(1 for d in mine if (now - d["created_at"].astimezone(DUBAI)).days <= 90),
+                    "gross": round(sum(float(d["package_price"] or 0) for d in mine), 2),
                     "earned": round(sum(float(r["amount"]) for r in mc + mx), 2), "money": _money(list(mc) + mx),
                     "last": iso(last.astimezone(DUBAI).date()) if last else None, "days": days, "segment": seg,
                     "months": [by_m[m] for m in months], "link": p["has_link"], "byMonth": bym,

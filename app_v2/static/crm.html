@@ -1033,7 +1033,7 @@ async function commissions() {
     ${ps.map((p) => `<div class="pl-r ${pm && !p.v.deals && !p.v.earned ? 'dim' : ''}" data-p="${p.id}">
       <span><b>${esc(p.name)}</b><div class="sub">${p.pct}%${p.clubPct ? ` · club ${p.clubPct}%${p.brokers ? `, ${p.brokers} broker${p.brokers === 1 ? '' : 's'}` : ''}` : ''}</div></span>
       <span><span class="dot" style="background:${SEG[p.segment][2]}"></span>${ago(p.days)}${p.last ? `<div class="sub">${dfmt(p.last)}</div>` : ''}</span>
-      <span class="gb"><i><b style="width:${p.v.gross / mxG * 100}%"></b></i><span>${N(p.v.gross)}${!pm && p.sheet ? `<div class="sub" title="Before the CRM: ${p.sheet.deals} deals, ${N(p.sheet.gross)} AED, last client ${dfmt(p.sheet.last)}">incl. ${N(p.sheet.gross)} from the sheet</div>` : ''}</span></span>
+      <span class="gb"><i><b style="width:${p.v.gross / mxG * 100}%"></b></i><span>${N(p.v.gross)}</span></span>
       <span class="spk">${pm ? '' : p.months.map((v, j) => `<i title="${mfmt(st.months[j])}: ${v}" style="height:${v ? 4 + v / mxM * 26 : 2}px;${v ? '' : 'background:var(--line)'}"></i>`).join('')}<b>${p.v.deals}</b><span class="sub">${pm ? 'deals' : 'total'}</span></span>
       <span class="num">${N(p.v.earned)}</span><span class="num ${p.v.due ? 'amb' : 'mu'}"><b>${N(p.v.due)}</b></span></div>`).join('') || '<div class="empty" style="padding:20px">Nobody here.</div>'}
     <div class="sub" style="padding:10px 18px 14px">Click a partner to see their page as they see it.</div>
