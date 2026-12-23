@@ -2323,7 +2323,7 @@ async def prefill(oid: uuid.UUID, req: Request, k: str = "snag"):
 
 @router.get("/api/crm/visits")
 async def visits_for_app(req: Request):
-    """Inspection app, "New inspection": CRM visits around today (yesterday … next 7 days) to start one with the project's details.
+    """Inspection app, "New inspection": today's CRM visits, to start one with the project's details.
     Visits that already have an inspection running in the app are marked."""
     u = await who(req)
     if u["crm"] == "partner":
@@ -2333,8 +2333,8 @@ async def visits_for_app(req: Request):
         select o.id, o.client_name, o.building, o.unit, o.ptype, o.package, v.k, v.d, v.t
         from app.crm_objects o,
              lateral (values ('snag', o.inspection_date, o.inspection_time), ('desnag', o.reinspection_date, o.reinspection_time)) v(k, d, t)
-        where o.status='active' and v.d between $1 and $2
-        order by v.d, v.t nulls last, o.building""", d0 - timedelta(days=1), d0 + timedelta(days=7))
+        where o.status='active' and v.d = $1
+        order by v.t nulls last, o.building""", d0)
     out = []
     for r in rows:
         hexid = r["id"].hex

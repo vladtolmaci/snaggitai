@@ -113,7 +113,7 @@ setInterval(()=>{if(document.hidden)return;
  updatePill();if(repOpen)fillRepSheet()},1000);
 
 // ================= new inspection: start from a CRM visit =================
-// "New inspection" first offers the CRM visits around today (yesterday … next week): one tap fills client, project, unit,
+// "New inspection" first offers today's CRM visits: one tap fills client, project, unit,
 // type and the zone template. "Start empty" keeps the old way.
 async function crmStartSheet(){
  sheet(`<h3>New inspection</h3><p class="mut sm">Loading visits from the CRM…</p>`);
@@ -122,7 +122,7 @@ async function crmStartSheet(){
  const td=new Date().toISOString().slice(0,10),lbl=d=>d===td?'Today':fD(d);
  const groups={};v.forEach((x,k)=>{(groups[x.date]=groups[x.date]||[]).push([x,k])});
  sheet(`<h3>New inspection</h3><p class="mut">Pick the visit from the CRM: client, project, unit and type are filled in for you.</p>
-  ${Object.entries(groups).map(([d,xs])=>`<h4>${esc(lbl(d))}</h4><div class="ilist" style="margin:6px 0 12px">${xs.map(([x,k])=>`<button class="it" data-v="${k}"><span class="code">${esc(x.time||'—')}</span><span><span class="t">${esc(x.title||'—')}</span><br><span class="s">${esc([x.client,x.ptype,x.package].filter(Boolean).join(' · '))}</span></span><span class="pill ${x.running?'p-gr':x.kind==='desnag'?'p-lv':''}">${x.running?'Continue':x.done?(x.kind==='desnag'?'Re-insp. again':'Again'):x.kind==='desnag'?'Re-inspection':'Inspection'}</span></button>`).join('')}</div>`).join('')}
+  ${Object.entries(groups).map(([d,xs])=>`<h4>Today's visits</h4><div class="ilist" style="margin:6px 0 12px">${xs.map(([x,k])=>`<button class="it" data-v="${k}"><span class="code">${esc(x.time||'—')}</span><span><span class="t">${esc(x.title||'—')}</span><br><span class="s">${esc([x.client,x.ptype,x.package].filter(Boolean).join(' · '))}</span></span><span class="pill ${x.running?'p-gr':x.kind==='desnag'?'p-lv':''}">${x.running?'Continue':x.done?(x.kind==='desnag'?'Re-insp. again':'Again'):x.kind==='desnag'?'Re-inspection':'Inspection'}</span></button>`).join('')}</div>`).join('')}
   <div class="row"><button class="btn3" id="ne">Start without CRM</button><button class="btn3" id="nx">Cancel</button></div>`);
  $('#nx').onclick=close;$('#ne').onclick=()=>metaSheet();
  $('#shb').querySelectorAll('[data-v]').forEach(b=>b.onclick=async()=>{const x=v[+b.dataset.v];
