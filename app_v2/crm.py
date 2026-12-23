@@ -2294,7 +2294,9 @@ TPL_OF = {"Studio": ("Studio", "Studio", "Studio"), "1BR": ("1BR", "Apartment", 
 @router.get("/api/crm/prefill/{oid}")
 async def prefill(oid: uuid.UUID, req: Request, k: str = "snag"):
     """Everything the inspection app needs to start an inspection for a CRM project without typing."""
-    u = await who(req); await can_see(u, oid)
+    u = await who(req)
+    if u["crm"] == "partner":  # inspectors start inspections for any project (the visit list shows them all)
+        await can_see(u, oid)
     o = await S.pool.fetchrow("select * from app.crm_objects where id=$1", oid)
     if not o:
         raise HTTPException(404, "project not found")
@@ -2317,6 +2319,32 @@ async def prefill(oid: uuid.UUID, req: Request, k: str = "snag"):
             out["parent"] = p["code"]
             out["zones"] = [r["name"] for r in await S.pool.fetch("select name from app.zones where inspection_id=$1 order by position", p["id"])]
     return out
+
+
+@router.get("/api/crm/visits")
+async def visits_for_app(req: Request):
+    """Inspection app, "New inspection": CRM visits around today (yesterday … next 7 days) to start one with the project's details.
+    Visits that already have an inspection running in the app are marked."""
+    u = await who(req)
+    if u["crm"] == "partner":
+        raise HTTPException(403, "staff only")
+    d0 = today()
+    rows = await S.pool.fetch("""
+        select o.id, o.client_name, o.building, o.unit, o.ptype, o.package, v.k, v.d, v.t
+        from app.crm_objects o,
+             lateral (values ('snag', o.inspection_date, o.inspection_time), ('desnag', o.reinspection_date, o.reinspection_time)) v(k, d, t)
+        where o.status='active' and v.d between $1 and $2
+        order by v.d, v.t nulls last, o.building""", d0 - timedelta(days=1), d0 + timedelta(days=7))
+    out = []
+    for r in rows:
+        hexid = r["id"].hex
+        running = await S.pool.fetchval("""select id from app.inspections where meta->>'crm'=$1 and kind=$2 and status='active'
+                                           order by created_at desc limit 1""", hexid, r["k"])
+        done = await S.pool.fetchval("""select 1 from app.inspections where meta->>'crm'=$1 and kind=$2 and status<>'active' limit 1""", hexid, r["k"])
+        out.append({"id": hexid, "kind": r["k"], "date": iso(r["d"]), "time": r["t"] or "", "client": r["client_name"] or "",
+                    "title": " · ".join(x for x in [r["building"], r["unit"]] if x), "ptype": r["ptype"] or "", "package": r["package"] or "",
+                    "running": running.hex if running else None, "done": bool(done)})
+    return {"today": iso(d0), "visits": out}
 
 
 def start_link(oid, k="snag"):
