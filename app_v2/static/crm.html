@@ -49,7 +49,9 @@ tbody tr.click{cursor:pointer}tbody tr.click:hover{background:#FAFBFA}
 .chip{display:inline-block;padding:3px 10px;border-radius:999px;background:var(--gl);color:var(--gd);font-size:12px;white-space:nowrap}
 .chip.red{background:var(--redbg);color:#A11E23}.chip.amb{background:var(--ambbg);color:var(--amb)}.chip.gray{background:var(--bg);color:var(--mu)}
 .prog{display:grid;gap:6px;font-size:12px}.prog i{display:block;height:6px;border-radius:3px;background:var(--line)}
+.prog-now{display:none;margin-top:8px;font-size:14px}
 .prog .d i{background:var(--g)}.prog .c i{background:var(--amb2)}.prog .c span{font-weight:600;color:var(--tx)}.prog span{display:block;margin-top:6px;color:var(--mu)}
+@media (max-width:760px){.prog span{display:none!important}.prog-now{display:block}}
 .btn.wv{background:transparent;color:var(--mu);border:1px dashed #C9CEC9;font-weight:500}.btn.wv:hover{color:var(--tx);border-color:var(--mu)}
 .fin td,.fin th{padding:8px 10px;white-space:nowrap}.fin th:first-child,.fin td:first-child{position:sticky;left:0;background:#fff;z-index:1;min-width:190px}
 .fin thead th:first-child{background:#FAFBFA;z-index:2}.fin tr.grp td{background:#FAFBFA;font-weight:600;font-size:12px;color:var(--mu);letter-spacing:.3px}
@@ -451,6 +453,7 @@ async function objectView(id) {
     <div class="row" style="gap:8px;margin-top:8px"><span class="chip">Source: ${esc(o.channel)}</span>${o.partner ? `<span class="chip">Partner: ${esc(o.partner)}</span>` : ''}<span class="chip gray">Owner: ${esc(o.owner || '—')}</span></div></div>
     ${boss ? `${o.stage > 1 ? '<button class="btn" onclick="stage(-1)">← Back a stage</button>' : ''}${o.stage < stages.length ? `<button class="btn pri" onclick="stage(1)">Move to “${esc(stages[o.stage])}”</button>` : ''}` : ''}</div>
   <section class="card"><div class="prog" style="grid-template-columns:repeat(${stages.length},minmax(0,1fr))">${stages.map((n, i) => `<div class="${i + 1 < o.stage || o.status === 'closed' ? 'd' : i + 1 === o.stage ? 'c' : ''}"><i></i><span>${esc(n)}${i + 1 === o.stage && o.status !== 'closed' ? ' · now' : ''}</span></div>`).join('')}</div>
+    <div class="prog-now">${o.status === 'closed' ? '✓ Closed' : `Step ${o.stage} of ${stages.length} · <b>${esc(stages[o.stage - 1] || '')}</b>${stages[o.stage] ? ` <span class="sub">→ next: ${esc(stages[o.stage])}</span>` : ''}`}</div>
     ${miss.length ? `<div class="ban">To move on: ${miss.map(esc).join(', ')}.</div>` : ''}
     <div class="sub" style="margin-top:8px">The project moves on by itself once a step is complete: documents uploaded, inspection booked, report attached, re-inspection booked.</div></section>
   <section class="card" id="booking"><div class="row" style="margin-bottom:12px"><h2>Booking</h2><div class="sp"></div><span class="sub">Goes to the team Google Calendar and to the inspector in Telegram</span></div>
