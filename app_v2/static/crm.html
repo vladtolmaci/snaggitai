@@ -125,6 +125,24 @@ input.pl:hover,.er input:hover{border-color:var(--line)}input.pl:focus,.er input
 .fcats{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:8px;margin:8px 0 6px}.fcats>div{background:var(--bg);border-radius:10px;padding:8px 10px;display:flex;flex-direction:column;gap:2px}
 @media (max-width:760px){.fcats{grid-template-columns:repeat(2,1fr)}}
 .kits{display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:12px;margin-top:12px}.kits .card{box-shadow:none;border:1px solid var(--line)}
+.qa{display:flex;gap:8px;align-items:center;padding:8px 10px;margin:12px 0 0}.qa input{flex:1;border:0;outline:0;font-size:15px;background:transparent;min-width:0}
+.mic{width:40px;height:40px;border-radius:50%;border:1px solid var(--line);background:#fff;font-size:18px;cursor:pointer;flex:none}.mic.on{background:#FDECEC;border-color:#E5484D;animation:pulse 1s infinite}
+@keyframes pulse{50%{box-shadow:0 0 0 6px rgba(229,72,77,.15)}}
+.qplan>div{padding:3px 0}
+.tsum{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;margin:8px 0 12px}.tsum>div{background:#fff;border:1px solid var(--line);border-radius:12px;padding:10px 12px;display:flex;flex-direction:column}
+.tsum b{font-size:22px}.tsum span{font-size:12px;color:var(--mu)}
+.tgrp{margin-bottom:12px}.tdo{display:grid;grid-template-columns:28px minmax(0,1fr) auto;gap:10px;align-items:center;padding:10px 0;border-top:1px solid var(--line)}
+.tgrp .row+.tdo{border-top:0}.tdo .ti{font-size:18px;text-align:center}.tdo .tt{font-weight:600}.tdo.late .tt{color:#C62A2F}
+.tdo .ta{display:flex;gap:6px;align-items:center}.pass{border:1px solid var(--line);border-radius:8px;padding:5px;background:#fff}
+.chips{display:flex;flex-wrap:wrap;gap:6px}.chips .chip{cursor:pointer;border:0}
+@media (max-width:760px){.tdo{grid-template-columns:24px minmax(0,1fr)}.tdo .ta{grid-column:2;flex-wrap:wrap}.tsum b{font-size:18px}}
+.dm .dbig{font-size:34px;font-weight:700;margin:4px 0}.dm .dbig small{font-size:14px;color:var(--mu);font-weight:500}
+.pbar2{position:relative;height:10px;border-radius:5px;background:var(--line);margin:6px 0}.pbar2 i{display:block;height:100%;border-radius:5px}.pbar2 i.g{background:var(--g)}.pbar2 i.a{background:#F59E00}
+.pbar2 em{position:absolute;top:-3px;width:2px;height:16px;background:var(--tx)}
+.dtoday{display:flex;gap:12px;align-items:center;padding:14px 18px;margin:12px 0;text-decoration:none;color:inherit}
+.fl{display:grid;grid-template-columns:minmax(120px,1.2fr) minmax(0,2fr) 90px 150px;gap:12px;align-items:center;padding:7px 0;border-top:1px solid var(--line)}
+.fl .fb{display:flex;align-items:center;gap:8px}.fl .fb i{display:block;height:10px;border-radius:5px;background:var(--g);min-width:2px}.fl .fd{font-size:13px;color:var(--mu);text-align:right}
+@media (max-width:760px){.kpis{grid-template-columns:1fr 1fr!important}.kpis .kpi .v{font-size:22px}.fl{grid-template-columns:1fr 1fr;row-gap:2px}.fl .fd{text-align:left}.dm .dbig{font-size:28px}}
 .grid2{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px 16px}
 .f{display:flex;flex-direction:column;gap:6px;font-size:13px}
 .f input,.f select,.f textarea{height:44px;border:1px solid #CFD8D3;border-radius:10px;padding:0 12px;font-size:14px;background:#fff;width:100%}
@@ -206,7 +224,7 @@ function showLogin(msg) {
 }
 window.onTgAuth = (user) => { LOGIN = JSON.stringify(user); localStorage.setItem('crmLogin', LOGIN); boot(); };
 
-const NAV = [['dashboard', 'Dashboard'], ['objects', 'Projects'], ['calendar', 'Calendar'], ['tasks', 'Tasks']];
+const NAV = [['dashboard', 'Dashboard'], ['tasks', 'Today'], ['objects', 'Projects'], ['calendar', 'Calendar']];
 const OWN = [['finance', 'Finance'], ['team', 'Team'], ['metrics', 'Metrics'], ['commissions', 'Partners'], ['users', 'Users & roles']];
 const isBoss = () => ME && (ME.role === 'owner' || ME.role === 'admin');
 const PNAV = () => ME.partner && ME.partner.own ? [['partner', T('My clients & money', 'Мои клиенты и деньги')], ['objects', T('Deal details', 'Детали сделок')], ['tasks', T('Tasks', 'Задачи')]] : [['partner', T('My clients & money', 'Мои клиенты и деньги')]];
@@ -233,34 +251,58 @@ $('#q').addEventListener('keydown', (e) => { if (e.key === 'Enter') { state.q = 
 
 // ───────── dashboard
 async function dashboard() {
-  const d = await api('/api/crm/dashboard');
+  const own = ME.role === 'owner';
+  const [d, f, tk] = await Promise.all([api('/api/crm/dashboard'), own ? api('/api/crm/finance') : null, api('/api/crm/tasks?mine=1')]);
   state.badge = d.counts.missing + d.counts.overdue || 0; drawNav(state.badge);
-  const st = CFG.stages.handover, hp = d.pipeline.handover, ip = d.pipeline.inspection;
+  const N = (v) => v == null ? '—' : Number(v).toLocaleString('en-US', {maximumFractionDigits: 0});
+  const T = todayISO(), myLate = tk.tasks.filter((x) => x.due < T).length, myToday = tk.tasks.filter((x) => x.due === T).length;
+  let money = '';
+  if (own && f) {
+    const m = f.months.find((x) => x.month === f.current) || {}, prev = f.months.find((x) => x.month === shiftM(f.current, -1)) || {};
+    const pg = m.plan && m.plan.gross, g = m.gross || 0, pct = pg ? Math.round(g / pg * 100) : null;
+    const dd = new Date(), dim = new Date(dd.getFullYear(), dd.getMonth() + 1, 0).getDate(), pace = pg ? Math.round(pg * dd.getDate() / dim) : null;
+    const vat = vatOwed(f);
+    const kp = (k, v, sub, c, href) => `<div class="card kpi ${href ? 'click' : ''}" ${href ? `onclick="go('${href}')"` : ''}><div class="k">${k}</div><div class="v ${c || ''}">${v}</div><div class="d">${sub}</div></div>`;
+    money = `<section class="card dm"><div class="row"><div><div class="sub">${mfmt(f.current)} · money in, as paid</div>
+        <div class="dbig">${N(g)} <small>AED gross</small></div>
+        <div class="sub">net ${N(m.net)} AED${prev.gross ? ` · last month ${N(prev.gross)} by the end` : ''}</div></div><div class="sp"></div>
+        ${pg ? `<div style="min-width:240px;flex:1;max-width:420px"><div class="row sub"><span>Plan ${N(pg)}</span><div class="sp"></div><b class="${g >= pace ? 'grn' : 'amb'}">${pct}%</b></div>
+          <div class="pbar2"><i style="width:${Math.min(100, pct)}%" class="${g >= pace ? 'g' : 'a'}"></i><em style="left:${Math.min(100, Math.round(pace / pg * 100))}%" title="Where you should be today"></em></div>
+          <div class="sub">${g >= pace ? 'ahead of pace' : `${N(pace - g)} AED behind today's pace`}</div></div>` : '<div class="sub">No plan for this month — set it in Finance</div>'}</div></section>
+      <div class="kpis">${kp('To collect', N(d.collect && d.collect.amount), `${d.collect ? d.collect.count : 0} projects not paid`, d.collect && d.collect.count ? 'amb' : '', 'objects')}
+        ${kp('Pay partners', N(d.payoutsDue), 'AED · their clients paid', d.payoutsDue ? 'amb' : '', 'commissions')}
+        ${kp('Keep for VAT', N(vat), 'AED · not paid to the FTA yet', '', 'finance')}
+        ${kp('Projects in work', d.counts.active, `${d.counts.handover} Care+ · ${d.counts.care || 0} Care · ${d.counts.inspection} Economy`, '', 'objects')}</div>`;
+  }
+  const mx = Math.max(1, ...d.flow.map((x) => x.count));
   $('#main').innerHTML = `
-  <div class="row"><div><div class="sub">${new Date().toLocaleDateString('en-GB', {weekday: 'long', day: 'numeric', month: 'long'})}</div><h1>Operations overview</h1></div><div class="sp"></div>
+  <div class="row"><div><div class="sub">${new Date().toLocaleDateString('en-GB', {weekday: 'long', day: 'numeric', month: 'long'})}</div><h1>${own ? 'Overview' : 'Operations'}</h1></div><div class="sp"></div>
     ${isBoss() ? `<button class="btn pri" onclick="go('new')">+ New project</button>` : ''}</div>
-  <div class="kpis">
-    <div class="card kpi"><div class="k">Projects in work</div><div class="v">${d.counts.active}</div><div class="d">${d.counts.handover} Care+ · ${d.counts.care || 0} Care · ${d.counts.inspection} Economy</div></div>
-    <div class="card kpi"><div class="k">Missing documents</div><div class="v ${d.counts.missing ? 'red' : ''}">${d.counts.missing}</div><div class="d">projects blocked at a stage</div></div>
-    <div class="card kpi"><div class="k">Follow-ups overdue</div><div class="v ${d.counts.overdue ? 'amb' : ''}">${d.counts.overdue}</div><div class="d">developer not chased in ${CFG.followupDays}+ days</div></div>
-    <div class="card kpi"><div class="k">Closed this month</div><div class="v grn">${d.counts.closedMonth}</div><div class="d">projects</div></div>
-  </div>
-  <section class="card"><div class="row" style="margin-bottom:12px"><h2>Handover pipeline · Care+</h2><div class="sp"></div><a href="#objects">Open board</a></div>
-    <div class="pipe" style="grid-template-columns:repeat(${st.length},minmax(0,1fr))">${st.map((n, i) => `<div class="${i === 3 && hp[i] ? 'hot' : ''}" onclick="state.pipe='handover';state.objMode='board';go('objects')"><span class="mu">${i + 1} · ${esc(n)}</span><b>${hp[i]}</b></div>`).join('')}</div>
-    <div class="row" style="margin:14px 0 8px"><h2 style="font-size:14px">Care pipeline · inspection + re-inspection</h2></div>
-    <div class="pipe" style="grid-template-columns:repeat(${CFG.stages.care.length},minmax(0,1fr))">${CFG.stages.care.map((n, i) => `<div class="${i === 2 && (d.pipeline.care || [])[i] ? 'hot' : ''}" onclick="state.pipe='care';state.objMode='board';go('objects')"><span class="mu">${i + 1} · ${esc(n)}</span><b>${(d.pipeline.care || [])[i] || 0}</b></div>`).join('')}</div>
-    <div class="row" style="margin:14px 0 8px"><h2 style="font-size:14px">Economy pipeline · one inspection</h2></div>
-    <div class="pipe" style="grid-template-columns:repeat(${CFG.stages.inspection.length},minmax(0,1fr))">${CFG.stages.inspection.map((n, i) => `<div onclick="state.pipe='inspection';state.objMode='board';go('objects')"><span class="mu">${i + 1} · ${esc(n)}</span><b>${ip[i]}</b></div>`).join('')}</div>
-  </section>
+  <a class="card dtoday click" href="#tasks"><b>Today</b><span>${myLate ? `<b class="red">${myLate} overdue</b> · ` : ''}${myToday} to do today</span><span class="sp"></span><span class="sub">Open →</span></a>
+  ${money}
+  <section class="card"><div class="row" style="margin-bottom:8px"><h2>Where projects are</h2><span class="sub">· days on the step now (average / longest)</span><div class="sp"></div><a href="#objects">Board</a></div>
+    ${d.flow.map((x) => `<div class="fl click" onclick="go('objects')"><span class="fn">${esc(x.name)}</span><span class="fb"><i style="width:${x.count / mx * 100}%"></i><b>${x.count}</b></span>
+      <span class="fd">${x.count ? `${x.avg} / ${x.max} d` : '—'}</span><span class="fs">${x.stuck ? `<span class="chip red">${x.stuck} stuck &gt; ${x.limit} d</span>` : ''}</span></div>`).join('')}</section>
   <div class="cols">
-    <section style="flex:2 1 560px"><div class="row" style="margin-bottom:10px"><h2>Needs attention</h2></div>
-      <div class="tw"><table><thead><tr><th>Project</th><th>Stage</th><th>Problem</th><th>Owner</th></tr></thead><tbody>
-      ${d.attention.length ? d.attention.map((a) => `<tr class="click" onclick="go('object','${a.id}')"><td><b style="font-weight:500">${esc(a.obj)}</b></td><td>${esc(a.stage)}</td><td class="${a.level === 3 ? 'red' : a.level === 2 ? 'amb' : ''}">${esc(a.problem)}</td><td>${esc(a.owner || '—')}</td></tr>`).join('') : '<tr><td colspan="4" class="empty">Nothing needs attention. 👌</td></tr>'}
-      </tbody></table></div></section>
-    <section class="card" style="flex:1 1 300px"><h2 style="margin-bottom:10px">Next 7 days</h2>
-      ${d.week.length ? d.week.map((e) => `<div class="li"><span><span class="mu">${dfmt(e.date)}</span> · ${esc(e.title)}</span>${e.objectId ? `<a href="#object/${e.objectId}">Open</a>` : ''}</div>`).join('') : '<div class="sub">Nothing scheduled.</div>'}
-    </section>
+    <section class="card" style="flex:2 1 520px"><div class="row" style="margin-bottom:6px"><h2>Stuck</h2><span class="sub">${d.stuckTotal} projects longer than usual on their step</span></div>
+      ${d.stuck.length ? d.stuck.map((x) => `<div class="li click" onclick="go('object','${x.id}')"><span><b>${esc(x.obj)}</b> <span class="sub">· ${esc(x.stage)}${x.why ? ' · missing ' + esc(x.why) : ''}</span></span>
+        <span><b class="${x.over > 7 ? 'red' : 'amb'}">${x.days} d</b> <span class="sub">${esc(x.owner || 'no owner')}</span></span></div>`).join('') : '<div class="sub">Nothing stuck. 👍</div>'}</section>
+    <section class="card" style="flex:1 1 300px"><h2 style="margin-bottom:6px">Team</h2>
+      <div class="li sub"><span>Who</span><span>open · <span class="red">late</span> · done 7 d</span></div>
+      ${d.team.filter((x) => x.open || x.done7 || x.late).map((x) => `<div class="li"><span>${esc(x.name)}</span><span>${x.open} · <b class="${x.late ? 'red' : 'mu'}">${x.late}</b> · <span class="grn">${x.done7}</span></span></div>`).join('') || '<div class="sub">No tasks yet.</div>'}
+      <h2 style="margin:14px 0 6px">Next 7 days</h2>
+      ${d.week.length ? d.week.slice(0, 12).map((e) => `<div class="li"><span><span class="mu">${dfmt(e.date)}</span> · ${esc(e.title)}</span>${e.objectId ? `<a href="#object/${e.objectId}">Open</a>` : ''}</div>`).join('') : '<div class="sub">Nothing booked.</div>'}</section>
   </div>`;
+}
+// VAT not yet paid to the FTA (all quarters from the first shown, the running one included)
+function vatOwed(f) {
+  const qStart = (m) => { let x = m; while (+x.slice(5) % 3 !== 2) x = shiftM(x, -1); return x; };
+  let owed = 0;
+  for (let q = f.vat.from; q <= qStart(f.current); q = shiftM(q, 3)) {
+    if (f.vat.paid[q]) continue;
+    [q, shiftM(q, 1), shiftM(q, 2)].forEach((m) => { const r = f.months.find((x) => x.month === m); if (r && !r.future) owed += r.expenses.Tax || 0; });
+  }
+  return owed;
 }
 
 // ───────── partner picker: type a few letters, pick from the partners you have; a new name adds a new partner
@@ -573,16 +615,19 @@ window.tickDoc = async (id, k, v) => { try { await api(`/api/crm/objects/${id}/d
 window.doneTask = async (tid, v) => { try { await api('/api/crm/tasks/' + tid, {method: 'PATCH', json: {done: v}}); route(); } catch (e) { toast(e.message); } };
 const addDays = (n) => { const d = new Date(Date.now() + 4 * 3600e3); d.setUTCDate(d.getUTCDate() + n); return d.toISOString().slice(0, 10); };
 // done with a result; a follow-up (or any task) can be carried over to a next date
-window.finishTask = (tid, title, kind) => {
+window.finishTask = (tid, title, kind, auto) => {
   const fu = kind === 'followup';
   modal(`<h2 style="margin-bottom:4px">${fu ? 'Developer follow-up' : 'Done'}</h2><div class="sub" style="margin-bottom:12px">${esc(title)}</div>
   <form id="ff" style="display:flex;flex-direction:column;gap:10px">
     ${fu ? `<label class="f">How<select name="channel"><option>Call</option><option>Email</option><option>WhatsApp</option><option>Visit</option></select></label>` : ''}
     <label class="f">Result ${fu ? '— what did the developer say?' : '(optional)'}<textarea name="result" style="min-height:80px;border:1px solid #CFD8D3;border-radius:10px;padding:10px" ${fu ? 'required' : ''}></textarea></label>
+    <div class="chips">${(fu ? ['No answer', 'Promised a date', 'Works started', 'Fixed — ready for re-inspection'] : ['Done', 'Asked the client', 'Waiting for the client', 'No answer']).map((c) => `<button type="button" class="chip" data-chip="${esc(c)}">${esc(c)}</button>`).join('')}</div>
+    ${auto && !fu ? '<div class="sub">The CRM closes this by itself once it is true in the project (file uploaded, date set…). Ticking it now hides it for 2 days.</div>' : ''}
     <label class="f">Next ${fu ? 'follow-up' : 'time (carry the task over)'}<input type="date" name="next" value="${fu ? addDays(CFG.followupDays) : ''}"></label>
     <div class="sub">${fu ? 'Leave the date to plan the next chase; clear it if nothing more is needed.' : 'Set a date to do this again then; leave empty if it is finished.'}</div>
     <div class="row"><div class="sp"></div><button type="button" class="btn" onclick="closeModal()">Cancel</button><button class="btn pri">Done</button></div></form>`,
-  () => { $('#ff').onsubmit = async (e) => { e.preventDefault(); const f = Object.fromEntries(new FormData(e.target));
+  () => { $('#ff').querySelectorAll('[data-chip]').forEach((b) => b.onclick = () => { const ta = $('#ff [name=result]'); ta.value = (ta.value ? ta.value + '. ' : '') + b.dataset.chip; });
+    $('#ff').onsubmit = async (e) => { e.preventDefault(); const f = Object.fromEntries(new FormData(e.target));
     try { const r = await api('/api/crm/tasks/' + tid, {method: 'PATCH', json: {done: true, result: f.result, channel: f.channel, next: f.next || null}}); closeModal(); toast(r.next ? 'Done · next on ' + dfmt(r.next) : 'Done'); route(); } catch (err) { toast(err.message); } }; });
 };
 window.moveTask = async (tid, cur) => { const v = prompt('Move to date (YYYY-MM-DD)', cur); if (!v) return; try { await api('/api/crm/tasks/' + tid, {method: 'PATCH', json: {due: v}}); route(); } catch (e) { toast(e.message); } };
@@ -603,15 +648,79 @@ window.taskForm = async (objectId) => {
   () => { $('#tf').onsubmit = async (e) => { e.preventDefault(); const f = Object.fromEntries(new FormData(e.target)); try { await api('/api/crm/tasks', {method: 'POST', json: {...f, objectId}}); closeModal(); route(); } catch (err) { toast(err.message); } }; });
 };
 
-// ───────── tasks
+// ───────── today: what to do now, set by the CRM from each project's state; done, snooze or pass on in one tap
+const AUTO_ICON = {docs: '📄', book: '📅', report1: '📝', report2: '📝', dev1: '🏗', dev2: '🏗', handover: '🔑', pay: '💳', close: '✅', followup: '📞'};
 async function tasks() {
-  const mine = state.mineOnly ?? ME.role === 'inspector';
-  const d = await api('/api/crm/tasks?mine=' + (mine ? 1 : 0));
-  const t = todayISO();
-  $('#main').innerHTML = `<div class="row"><h1>Tasks</h1>${isBoss() ? `<div class="seg"><button class="${mine ? 'on' : ''}" onclick="state.mineOnly=true;route()">Mine</button><button class="${!mine ? 'on' : ''}" onclick="state.mineOnly=false;route()">Everyone</button></div>` : ''}<div class="sp"></div><button class="btn pri" onclick="taskForm(null)">+ New task</button></div>
-  <div class="sub" style="margin-bottom:8px">Tasks and developer follow-ups. Tick one to write down the result; a follow-up plans the next chase by itself. You can also say it in a Telegram voice note to the bot.</div>
-  ${[['Overdue', (x) => x.due < t], ['Today', (x) => x.due === t], ['Next 7 days', (x) => x.due > t && x.due <= addDays(7)], ['Later', (x) => x.due > addDays(7)]].map(([h, f]) => { const xs = d.tasks.filter(f);
-    return xs.length ? `<section class="card" style="margin-bottom:12px"><div class="row" style="margin-bottom:6px"><h2 class="${h === 'Overdue' ? 'red' : ''}">${h}</h2><span class="sub">${xs.length}</span></div>${xs.map((x) => taskRow(x, true)).join('')}</section>` : ''; }).join('') || '<div class="card empty">No open tasks.</div>'}`;
+  const boss = isBoss();
+  const who = state.taskWho ?? (boss ? 'me' : 'me');  // me | all | <user id>
+  const d = await api('/api/crm/tasks?mine=' + (who === 'me' ? 1 : 0));
+  const T = todayISO(), wk = addDays(7);
+  const PRI = {pay: 0, book: 1, report1: 2, report2: 2, dev1: 3, dev2: 3, followup: 4, docs: 5, handover: 5, close: 6};
+  const list = (who === 'me' || who === 'all' ? d.tasks : d.tasks.filter((x) => x.assigneeId === who)).slice()
+    .sort((a, b) => (a.due < b.due ? -1 : a.due > b.due ? 1 : 0) || ((PRI[a.auto] ?? 2) - (PRI[b.auto] ?? 2)));
+  const groups = [['Overdue', (x) => x.due < T, 'red'], ['Today', (x) => x.due === T, ''], ['This week', (x) => x.due > T && x.due <= wk, ''], ['Later', (x) => x.due > wk, 'mu']];
+  const cnt = (f) => list.filter(f).length;
+  const people = boss ? d.team.filter((u) => u.role !== 'partner') : [];
+  const card = (x) => `<div class="tdo ${x.due < T ? 'late' : ''}" data-t="${x.id}">
+    <span class="ti">${AUTO_ICON[x.auto] || (x.kind === 'followup' ? '📞' : '•')}</span>
+    <div class="tb"><div class="tt">${esc(x.title)}</div>
+      <div class="sub">${x.note ? esc(x.note) + ' · ' : ''}${x.objectId ? `<a href="#object/${x.objectId}">${esc(x.object || 'project')}</a>${x.stageName ? ' · ' + esc(x.stageName) : ''}` : 'no project'}
+        ${who !== 'me' ? ` · <b>${esc(x.assignee || 'nobody')}</b>` : ''} · <span class="${x.due < T ? 'red' : ''}">${x.due < T ? Math.round((Date.parse(T) - Date.parse(x.due)) / 864e5) + ' d late' : x.due === T ? 'today' : dfmt(x.due)}</span>${x.auto ? ' · <span title="Set by the CRM; closes by itself once it is done in the project">auto</span>' : ''}</div></div>
+    <div class="ta"><button class="btn sm pri" data-done="${x.id}">✓ Done</button><button class="btn sm" data-snz="${x.id}" data-d="1" title="Tomorrow">Tomorrow</button><button class="btn sm" data-snz="${x.id}" data-d="3">+3 d</button>
+      ${boss ? `<select class="pass" data-pass="${x.id}" title="Pass on"><option value="">👤</option>${people.map((u) => `<option value="${u.id}" ${u.id === x.assigneeId ? 'disabled' : ''}>${esc(u.name)}</option>`).join('')}</select>` : ''}</div></div>`;
+  $('#main').innerHTML = `<div class="row" style="flex-wrap:wrap;gap:10px"><div><div class="sub">${new Date().toLocaleDateString('en-GB', {weekday: 'long', day: 'numeric', month: 'long'})}</div><h1>Today</h1></div><div class="sp"></div>
+    ${boss ? `<div class="seg"><button class="${who === 'me' ? 'on' : ''}" data-who="me">Mine</button><button class="${who === 'all' ? 'on' : ''}" data-who="all">Everyone</button></div>
+      <select id="whosel" class="sm"><option value="">Person…</option>${people.map((u) => `<option value="${u.id}" ${who === u.id ? 'selected' : ''}>${esc(u.name)}</option>`).join('')}</select>` : ''}
+    <button class="btn" onclick="taskForm()">+ Task</button></div>
+  <div class="qa card"><button class="mic" id="qmic" title="Hold to talk, or tap to start / stop">🎤</button>
+    <input id="qtext" placeholder="Say or type what happened: “called Emaar about Luxor 105, fix by 10 Jan, chase on the 12th”">
+    <button class="btn pri" id="qgo">Go</button></div>
+  <div id="qres" style="margin-bottom:8px"></div>
+  <div class="tsum">${[['Overdue', cnt(groups[0][1]), 'red'], ['Today', cnt(groups[1][1]), ''], ['This week', cnt(groups[2][1]), ''], ['Done in 24 h', d.doneToday.length, 'grn']].map(([n, v, c]) => `<div><b class="${v && c ? c : ''}">${v}</b><span>${n}</span></div>`).join('')}</div>
+  ${groups.map(([h, f, c]) => { const xs = list.filter(f), lim = state['tmore' + h] ? 999 : 12;
+    return xs.length ? `<section class="card tgrp"><div class="row" style="margin-bottom:4px"><h2 class="${c}">${h}</h2><span class="sub">${xs.length}</span></div>${xs.slice(0, lim).map(card).join('')}
+      ${xs.length > lim ? `<button class="btn sm" data-more="${h}" style="margin-top:8px">Show ${xs.length - lim} more</button>` : ''}</section>` : ''; }).join('') || '<div class="card empty">Nothing to do. 🎉</div>'}
+  ${d.doneToday.length ? `<section class="card tgrp"><h2 class="grn" style="margin-bottom:6px">Done in the last 24 hours</h2>${d.doneToday.map((x) => `<div class="li"><span>✓ ${esc(x.title)}${x.result ? ` <span class="sub">— ${esc(x.result)}</span>` : ''}</span><span class="sub">${esc(x.doneBy || 'CRM')}</span></div>`).join('')}</section>` : ''}`;
+  const M = $('#main'), byId = (id) => d.tasks.find((x) => x.id === id);
+  M.querySelectorAll('[data-who]').forEach((b) => b.onclick = () => { state.taskWho = b.dataset.who; route(); });
+  M.querySelectorAll('[data-more]').forEach((b) => b.onclick = () => { state['tmore' + b.dataset.more] = 1; route(); });
+  const ws = $('#whosel'); if (ws) ws.onchange = () => { state.taskWho = ws.value || 'all'; route(); };
+  M.querySelectorAll('[data-done]').forEach((b) => b.onclick = () => { const x = byId(b.dataset.done); finishTask(x.id, x.title, x.kind, x.auto); });
+  M.querySelectorAll('[data-snz]').forEach((b) => b.onclick = async () => { try { await api('/api/crm/tasks/' + b.dataset.snz, {method: 'PATCH', json: {due: addDays(+b.dataset.d)}}); b.closest('.tdo').remove(); toast('Moved to ' + dfmt(addDays(+b.dataset.d))); } catch (e) { toast(e.message); } });
+  M.querySelectorAll('[data-pass]').forEach((s) => s.onchange = async () => { if (!s.value) return; try { await api('/api/crm/tasks/' + s.dataset.pass, {method: 'PATCH', json: {assigneeId: s.value}}); toast('Passed to ' + s.options[s.selectedIndex].text); route(); } catch (e) { toast(e.message); } });
+  wireQuick();
+}
+// quick bar: typed or spoken, the assistant turns it into changes; nothing happens until you confirm
+function wireQuick() {
+  const box = $('#qres'), inp = $('#qtext'), mic = $('#qmic');
+  const show = (r) => {
+    if (!r.lines.length) { box.innerHTML = `<div class="card sub">${r.heard ? `🗣 “${esc(r.heard)}” — ` : ''}nothing to change in the CRM.${r.skipped.length ? ' Not clear: ' + esc(r.skipped.join(', ')) : ''}</div>`; return; }
+    box.innerHTML = `<div class="card qplan">${r.heard ? `<div class="sub">🗣 “${esc(r.heard)}”</div>` : ''}${r.lines.map((l) => `<div>${esc(l)}</div>`).join('')}${r.skipped.length ? `<div class="sub">Not clear, skipped: ${esc(r.skipped.join(', '))}</div>` : ''}
+      <div class="row" style="margin-top:8px"><div class="sp"></div><button class="btn" id="qno">Cancel</button><button class="btn pri" id="qyes">✓ Do it</button></div></div>`;
+    $('#qno').onclick = () => { box.innerHTML = ''; };
+    $('#qyes').onclick = async () => { try { const a = await api('/api/crm/assist/' + r.pid, {method: 'POST', json: {}}); toast(`Done: ${a.done}` + (a.failed.length ? ' · failed: ' + a.failed.join(', ') : '')); box.innerHTML = ''; inp.value = ''; route(); } catch (e) { toast(e.message); } };
+  };
+  const send = async () => { const v = inp.value.trim(); if (!v) return; box.innerHTML = '<div class="card sub">⏳ Thinking…</div>';
+    try { show(await api('/api/crm/assist', {method: 'POST', json: {text: v}})); } catch (e) { box.innerHTML = ''; toast(e.message); } };
+  $('#qgo').onclick = send; inp.onkeydown = (e) => { if (e.key === 'Enter') send(); };
+  let rec = null, chunks = [];
+  const stop = () => rec && rec.state === 'recording' && rec.stop();
+  mic.onclick = async () => {
+    if (rec && rec.state === 'recording') return stop();
+    if (!navigator.mediaDevices || !window.MediaRecorder) return toast('Voice is not available in this browser — use the Telegram bot');
+    try {
+      const st = await navigator.mediaDevices.getUserMedia({audio: true});
+      rec = new MediaRecorder(st); chunks = [];
+      rec.ondataavailable = (e) => chunks.push(e.data);
+      rec.onstop = async () => { st.getTracks().forEach((x) => x.stop()); mic.classList.remove('on');
+        const blob = new Blob(chunks, {type: rec.mimeType || 'audio/webm'}), fd = new FormData();
+        fd.append('audio', blob, (rec.mimeType || '').includes('mp4') ? 'voice.mp4' : 'voice.webm');
+        box.innerHTML = '<div class="card sub">🎧 Listening…</div>';
+        try { show(await api('/api/crm/assist', {method: 'POST', body: fd})); } catch (e) { box.innerHTML = ''; toast(e.message); } };
+      rec.start(); mic.classList.add('on'); toast('Recording… tap 🎤 again to stop');
+      setTimeout(stop, 120000);
+    } catch (e) { toast('Microphone: ' + e.message); }
+  };
 }
 
 // ───────── calendar

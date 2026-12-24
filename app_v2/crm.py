@@ -306,8 +306,8 @@ def ser(o, u) -> dict:
 
 
 @router.get("/api/crm/objects")
-async def list_objects(req: Request, status: str = "active"):
-    u = await who(req)
+async def list_objects(req: Request, status: str = "active", _u: dict = None):
+    u = _u or await who(req)
     where, args = ["o.status = $1"], [status if status in ("active", "closed", "cancelled") else "active"]
     if u["crm"] == "inspector":
         args.append(u["id"])
@@ -543,9 +543,7 @@ async def set_stage(c, o: dict, to: int, uid, note: str = ""):
     ds = DEFECT_STAGE.get(o["kind"])
     await c.execute("""update app.crm_objects set stage=$1::int, status=$2, closed_at=$3, updated_at=now() where id=$4""",
                     to, "closed" if to == last else "active", datetime.now(timezone.utc) if to == last else None, o["id"])
-    if ds and to == ds and o["stage"] < ds:  # defects with the developer: chase every FOLLOWUP_DAYS days
-        await new_followup(c, o["id"], today() + timedelta(days=FOLLOWUP_DAYS))
-    elif ds and to != ds:  # left that stage: open follow-ups are no longer needed
+    if ds and to != ds:  # left that stage: open follow-ups are no longer needed (the rules open them in that stage)
         await c.execute("delete from app.crm_tasks where object_id=$1 and kind='followup' and done_at is null", o["id"])
     await sync_followup(c, o["id"])
     await log_event(c, o["id"], "stage", f"{STAGES[o['kind']][o['stage'] - 1]} → {STAGES[o['kind']][to - 1]}" + note, uid)
@@ -555,9 +553,9 @@ async def new_followup(c, oid, due, assignee=None):
     """One open developer follow-up per project: move it if there is one, else add it."""
     n = await c.execute("update app.crm_tasks set due=$2 where object_id=$1 and kind='followup' and done_at is null", oid, due)
     if n.endswith(" 0"):
-        await c.execute("""insert into app.crm_tasks (object_id, title, due, assignee_id, kind)
-                           values ($1, 'Developer follow-up', $2, coalesce($3, (select owner_id from app.crm_objects where id=$1)), 'followup')""",
-                        oid, due, assignee)
+        await c.execute("""insert into app.crm_tasks (object_id, title, due, assignee_id, kind, auto_key)
+                           values ($1, 'Chase the developer on the defects', $2, coalesce($3, (select owner_id from app.crm_objects where id=$1)), 'followup', 'followup')
+                           on conflict do nothing""", oid, due, assignee)
 
 
 async def sync_followup(c, oid):
@@ -594,6 +592,125 @@ async def advance(oid, uid=None):
                 await set_stage(c, o, o["stage"] + 1, uid, " · automatically")
     except Exception as e:
         S.log.warning(f"crm advance {oid}: {e!r}")
+    finally:
+        await auto_tasks(oid)
+
+
+# ─────────────────────────────── tasks the system sets itself ───────────────────────────────
+# Each rule looks at a project and says what has to be done next, by whom and why. The task is opened once,
+# kept while the condition holds (with its due date and any reassignment), and closed by itself once it is met.
+CLIENT_DOCS = ["passport", "eid", "oqood", "contact", "contract", "details"]
+HANDOVER_DOCS = ["dewa", "chiller", "service_charge", "poa", "handover"]
+
+
+async def setting(key, default=None):
+    v = await S.pool.fetchval("select value from app.crm_settings where key=$1", key)
+    return (json.loads(v) if isinstance(v, str) else v) if v is not None else default
+
+
+async def default_manager():
+    """Who gets a project's tasks when nobody owns it: the manager chosen in settings, else the only active admin."""
+    m = await setting("default_manager")
+    if m:
+        return uuid.UUID(m)
+    return await S.pool.fetchval("""select id from app.inspectors where approved and role='manager' and telegram_id <> all($1::bigint[])
+                                    order by created_at limit 1""", list(S.MANAGERS) or [0])
+
+
+def wanted_tasks(o: dict) -> dict:
+    """auto_key -> (title, note, assignee: 'owner' | 'inspector', due) for what this project needs now."""
+    if o["status"] != "active":
+        return {}
+    kind, st = o["kind"], o["stage"]
+    obj = " · ".join(x for x in [o["building"], o["unit"]] if x) or (o["client_name"] or "project")
+    miss = set(missing(o)) - set(waived_of(o))
+    docs = docs_of(o)
+    w = {}
+    cl = [k for k in CLIENT_DOCS if k in miss]
+    if cl:
+        names = ", ".join(DOCS[k] if k != "details" else ("type / area" if "contact" in cl else "phone / e-mail / type / area") for k in cl)
+        now_gate = set(GATES[kind].get(st, [])) | ({"details"} if st == 1 else set())
+        urgent = any(k in now_gate for k in cl)  # holds the project at this step; else missing from a step it already passed
+        w["docs"] = (f"Get from the client: {names}",
+                     f"{o['client_name'] or 'Client'} · " + ("needed to move on" if urgent else "missing from an earlier step, file it when you can"),
+                     "owner", today() if urgent else today() + timedelta(days=7))
+    book_stage = {"handover": 2, "care": 1, "inspection": 1}[kind]
+    if st == book_stage and not o["inspection_date"]:
+        w["book"] = (f"Book the inspection", "Agree a date with the client and the inspector", "owner", today())
+    if o["inspection_date"] and visit_over(o, "snag") and not docs.get("report_primary"):
+        w["report1"] = (f"Attach the inspection report", f"Inspection was on {o['inspection_date']:%-d %b}", "inspector",
+                        o["inspection_date"] + timedelta(days=1))
+    if docs.get("report_primary") and not docs.get("dev_primary"):
+        w["dev1"] = (f"Log the defects in {o['developer'] or 'the developer'}'s system", "The report is in; the developer needs the snag list", "owner", today())
+    ds = DEFECT_STAGE.get(kind)
+    if o["reinspection_date"] and visit_over(o, "desnag") and not docs.get("report_desnag"):
+        w["report2"] = (f"Attach the re-inspection report", f"Re-inspection was on {o['reinspection_date']:%-d %b}", "inspector",
+                        o["reinspection_date"] + timedelta(days=1))
+    if docs.get("report_desnag") and not docs.get("dev_desnag") and kind in ("handover", "care"):
+        w["dev2"] = (f"Log the re-inspection in {o['developer'] or 'the developer'}'s system", "Re-inspection report is in", "owner", today())
+    if kind == "handover" and st == 6:
+        hd = [k for k in HANDOVER_DOCS if k in miss]
+        if hd:
+            w["handover"] = (f"Handover prep: {', '.join(DOCS[k] for k in hd)}", "Needed before the keys", "owner", today())
+        else:
+            w["close"] = ("Everything is ready — close the project", "All handover documents are in", "owner", today())
+    if kind == "inspection" and st == 3:
+        w["close"] = ("Report sent — close the project", "Nothing else to do on this project", "owner", today())
+    if not o["paid"] and (st > book_stage or o["inspection_date"]):
+        w["pay"] = (f"Collect the payment", f"{o['client_name'] or 'Client'} has not paid yet", "owner", today())
+    if ds and st == ds:
+        dev = o["developer"] or "the developer"
+        w["followup"] = (f"Chase {dev} on the defects", f"Every {FOLLOWUP_DAYS} days until the re-inspection is booked", "owner", None)
+    return w
+
+
+async def auto_tasks(oid):
+    """Bring the project's system tasks in line with its state. Never raises."""
+    try:
+        r = await S.pool.fetchrow(OBJ_SQL + " where o.id=$1", oid)
+        if not r:
+            return
+        o = dict(r)
+        want = wanted_tasks(o)
+        mgr = None
+        async with S.pool.acquire() as c, c.transaction():
+            open_ = {t["auto_key"]: t for t in await c.fetch(
+                "select * from app.crm_tasks where object_id=$1 and auto_key is not null and done_at is null for update", oid)}
+            # stale generic follow-ups (made before the rules) on projects that left the defect stage
+            if "followup" not in want:
+                await c.execute("delete from app.crm_tasks where object_id=$1 and kind='followup' and done_at is null", oid)
+                open_.pop("followup", None)
+            for k, t in open_.items():
+                if k not in want:  # the condition is met: done by itself
+                    await c.execute("update app.crm_tasks set done_at=now(), result=coalesce(result, 'Done · checked by the CRM') where id=$1", t["id"])
+            for k, (title, note, who_, due) in want.items():
+                if k in open_:
+                    if not open_[k]["assignee_id"]:
+                        mgr = mgr or await default_manager()
+                    await c.execute("update app.crm_tasks set title=$2, note=$3, assignee_id=coalesce(assignee_id, $4) where id=$1",
+                                    open_[k]["id"], title, note, o["owner_id"] or mgr)
+                    continue
+                last = await c.fetchrow("""select done_at, done_by from app.crm_tasks where object_id=$1 and auto_key=$2 and done_at is not null
+                                           order by done_at desc limit 1""", oid, k)
+                if k == "followup":  # next chase FOLLOWUP_DAYS after the last one
+                    due = last["done_at"].astimezone(DUBAI).date() + timedelta(days=FOLLOWUP_DAYS) if last else today()
+                elif last and last["done_by"]:  # a person ticked it off but it is still not true: ask again in 2 days
+                    due = max(due, last["done_at"].astimezone(DUBAI).date() + timedelta(days=2))
+                aid = o["inspector_id"] if who_ == "inspector" and o["inspector_id"] else o["owner_id"]
+                if not aid:
+                    mgr = mgr or await default_manager()
+                    aid = mgr
+                await c.execute("""insert into app.crm_tasks (object_id, title, note, due, assignee_id, kind, auto_key)
+                                   values ($1,$2,$3,$4,$5,$6,$7) on conflict do nothing""",
+                                oid, title, note, due, aid, "followup" if k == "followup" else "task", k)
+            await sync_followup(c, oid)
+    except Exception as e:
+        S.log.warning(f"auto tasks {oid}: {e!r}")
+
+
+async def auto_tasks_all():
+    for r in await S.pool.fetch("select id from app.crm_objects where status in ('active','closed') and updated_at > now() - interval '120 days'"):
+        await auto_tasks(r["id"])
 
 
 async def advance_all():
@@ -1041,7 +1158,8 @@ async def event_file(oid: uuid.UUID, eid: uuid.UUID, i: int, req: Request):
 # ─────────────────────────────── tasks + calendar ───────────────────────────────
 def task_ser(t):
     return {"id": t["id"].hex, "objectId": t["object_id"].hex if t["object_id"] else None, "title": t["title"], "due": iso(t["due"]),
-            "kind": t["kind"], "result": t["result"], "channel": t["channel"],
+            "kind": t["kind"], "result": t["result"], "channel": t["channel"], "note": t.get("note") if hasattr(t, "get") else t["note"],
+            "auto": t["auto_key"], "created": iso(t["created_at"].astimezone(DUBAI).date()) if t["created_at"] else None,
             "doneAt": iso(t["done_at"].astimezone(DUBAI).date()) if t["done_at"] else None,
             "assignee": t["name"], "assigneeId": t["assignee_id"].hex if t["assignee_id"] else None, "done": bool(t["done_at"])}
 
@@ -1052,14 +1170,50 @@ async def tasks(req: Request, mine: int = 0):
     if u["crm"] == "partner":
         rows = await S.pool.fetch("""select t.*, x.name, o.building, o.unit from app.crm_tasks t
                                      left join app.inspectors x on x.id=t.assignee_id join app.crm_objects o on o.id=t.object_id
-                                     where t.done_at is null and o.partner_id=$1 order by t.due limit 500""", u["partner_id"])
+                                     where t.done_at is null and o.partner_id=$1 and t.auto_key is distinct from 'pay' order by t.due limit 500""", u["partner_id"])
         return {"tasks": [{**task_ser(t), "object": f"{t['building']} · {t['unit']}"} for t in rows]}
     only_me = mine or u["crm"] == "inspector"
-    rows = await S.pool.fetch(f"""select t.*, x.name, o.building, o.unit from app.crm_tasks t
+    rows = await S.pool.fetch(f"""select t.*, x.name, o.building, o.unit, o.client_name, o.stage, o.kind okind from app.crm_tasks t
                                  left join app.inspectors x on x.id=t.assignee_id left join app.crm_objects o on o.id=t.object_id
-                                 where t.done_at is null {"and t.assignee_id=$1" if only_me else ""} order by t.due limit 500""",
+                                 where t.done_at is null {"and t.assignee_id=$1" if only_me else ""} order by t.due, t.created_at limit 800""",
                               *([u["id"]] if only_me else []))
-    return {"tasks": [{**task_ser(t), "object": f"{t['building']} · {t['unit']}" if t["building"] else None} for t in rows]}
+    done = await S.pool.fetch(f"""select t.*, x.name, o.building, o.unit from app.crm_tasks t
+                                  left join app.inspectors x on x.id=t.done_by left join app.crm_objects o on o.id=t.object_id
+                                  where t.done_at > now() - interval '24 hours' {"and t.done_by=$1" if only_me else ""}
+                                  order by t.done_at desc limit 50""", *([u["id"]] if only_me else []))
+    team = [] if u["crm"] == "inspector" else [{"id": r["id"].hex, "name": r["name"], "role": r["role"]} for r in await S.pool.fetch(
+        "select id, name, role from app.inspectors where approved order by role, name")]
+    obj = lambda t: f"{t['building']} · {t['unit']}" if t["building"] else None
+    return {"tasks": [{**task_ser(t), "object": obj(t), "client": t["client_name"],
+                       "stageName": STAGES[t["okind"]][t["stage"] - 1] if t["okind"] else None} for t in rows],
+            "doneToday": [{**task_ser(t), "object": obj(t), "doneBy": t["name"]} for t in done], "team": team}
+
+
+@router.post("/api/crm/assist")
+async def assist(req: Request):
+    """Quick bar: 'called Emaar, fix by 10 Jan, chase on the 12th' → the changes to confirm. Text in JSON, or a voice recording."""
+    u = await who(req); need(u, "owner", "admin", "inspector")
+    from . import inbox
+    try:
+        if (req.headers.get("content-type") or "").startswith("multipart/"):
+            f = (await req.form()).get("audio")
+            raw = await f.read() if f else b""
+            if len(raw) > 20 * 1024 * 1024:
+                raise HTTPException(413, "recording is over 20 MB")
+            return await inbox.web_plan("", u, raw, getattr(f, "filename", None) or "voice.webm")
+        return await inbox.web_plan((await req.json()).get("text", ""), u)
+    except RuntimeError as e:
+        raise HTTPException(503, str(e))
+
+
+@router.post("/api/crm/assist/{pid}")
+async def assist_apply(pid: str, req: Request):
+    u = await who(req); need(u, "owner", "admin", "inspector")
+    from . import inbox
+    try:
+        return await inbox.web_apply(pid, u)
+    except KeyError:
+        raise HTTPException(410, "This suggestion expired — say it again")
 
 
 @router.post("/api/crm/tasks")
@@ -1116,18 +1270,25 @@ async def do_patch_task(tid: uuid.UUID, b: dict, u: dict):
                 if not nxt and t["kind"] == "followup" and o and o["status"] == "active" and o["stage"] == DEFECT_STAGE.get(o["kind"]):
                     nxt = today() + timedelta(days=FOLLOWUP_DAYS)  # still waiting on the developer: next chase
                 if nxt:
-                    await c.execute("""insert into app.crm_tasks (object_id, title, due, assignee_id, kind, created_by)
-                                       values ($1,$2,$3,$4,$5,$6)""", t["object_id"], t["title"], nxt, t["assignee_id"], t["kind"], u["id"])
+                    await c.execute("""insert into app.crm_tasks (object_id, title, note, due, assignee_id, kind, created_by, auto_key)
+                                       values ($1,$2,$3,$4,$5,$6,$7,$8) on conflict do nothing""",
+                                    t["object_id"], t["title"], t["note"], nxt, t["assignee_id"], t["kind"], u["id"], t["auto_key"])
         if "due" in b:
             await c.execute("update app.crm_tasks set due=$1 where id=$2", date.fromisoformat(b["due"]), tid)
+        if b.get("assigneeId") and u["crm"] in ("owner", "admin"):
+            await c.execute("update app.crm_tasks set assignee_id=$1 where id=$2", uuid.UUID(b["assigneeId"]), tid)
         if t["object_id"]:
             await sync_followup(c, t["object_id"])
+    if b.get("assigneeId") and u["crm"] in ("owner", "admin") and uuid.UUID(b["assigneeId"]) != u["id"]:
+        asyncio.create_task(notify_task(tid))
+    if t["object_id"]:
+        await auto_tasks(t["object_id"])
     return {"ok": True, "next": iso(nxt) if nxt else None}
 
 
 @router.get("/api/crm/calendar")
-async def calendar(req: Request, start: str, end: str):
-    u = await who(req)
+async def calendar(req: Request, start: str, end: str, _u: dict = None):
+    u = _u or await who(req)
     a, z = date.fromisoformat(start), date.fromisoformat(end)
     insp = u["crm"] == "inspector"
     vis = "and (o.owner_id=$3 or o.inspector_id=$3 or exists (select 1 from app.crm_tasks t where t.object_id=o.id and t.assignee_id=$3))" if insp else ""
@@ -1335,9 +1496,9 @@ async def gcal_disconnect(req: Request):
 
 # ─────────────────────────────── dashboard ───────────────────────────────
 @router.get("/api/crm/dashboard")
-async def dashboard(req: Request):
-    u = await who(req)
-    objs = (await list_objects(req, "active"))["objects"]
+async def dashboard(req: Request, _u: dict = None):
+    u = _u or await who(req)
+    objs = (await list_objects(req, "active", u))["objects"]
     t = today()
     attention = []
     for o in objs:
@@ -1356,12 +1517,54 @@ async def dashboard(req: Request):
         pipe[o["kind"]][o["stage"] - 1] += 1
     closed_month = await S.pool.fetchval("""select count(*) from app.crm_objects where status='closed'
                                             and date_trunc('month', closed_at at time zone 'Asia/Dubai') = date_trunc('month', now() at time zone 'Asia/Dubai')""")
-    week = await calendar(req, t.isoformat(), (t + timedelta(days=7)).isoformat())
-    return {"counts": {"active": len(objs), "handover": sum(o["kind"] == "handover" for o in objs),
-                       "inspection": sum(o["kind"] == "inspection" for o in objs), "care": sum(o["kind"] == "care" for o in objs),
-                       "missing": len({a["id"] for a in attention if a["level"] == 3}),
-                       "overdue": len({a["id"] for a in attention if a["level"] == 2}), "closedMonth": closed_month},
-            "pipeline": pipe, "attention": attention[:50], "week": week["events"][:30]}
+    week = await calendar(req, t.isoformat(), (t + timedelta(days=7)).isoformat(), u)
+    # how long each project has been on its step (last stage change, else when it was made)
+    since = {r["object_id"]: r["at"] for r in await S.pool.fetch(
+        "select object_id, max(created_at) at from app.crm_events where kind='stage' group by 1")}
+    phase_of = {"handover": [0, 1, 2, 3, 4, 5], "care": [1, 2, 3, 4], "inspection": [1, 2, 5]}  # stage -> phase index
+    PHASES = ["Documents & contract", "Booking", "Inspection", "Defect rectification", "Re-inspection", "Handover prep · report sent"]
+    LIMIT = [7, 7, 3, 45, 7, 14]  # days on a step before it counts as stuck
+    raw = {r["id"]: r for r in await S.pool.fetch("select id, created_at, paid, package_price, client_name from app.crm_objects where status='active'")}
+    flow = [{"name": n, "count": 0, "days": [], "stuck": 0, "limit": LIMIT[i]} for i, n in enumerate(PHASES)]
+    stuck = []
+    for o in objs:
+        ph = phase_of[o["kind"]][o["stage"] - 1] if o["stage"] - 1 < len(phase_of[o["kind"]]) else None
+        if ph is None:
+            continue
+        oid = uuid.UUID(o["id"])
+        st = since.get(oid) or raw[oid]["created_at"]
+        days = (datetime.now(DUBAI) - st.astimezone(DUBAI)).days
+        f = flow[ph]; f["count"] += 1; f["days"].append(days)
+        if days > LIMIT[ph]:
+            f["stuck"] += 1
+            stuck.append({"id": o["id"], "obj": f"{o['building']} · {o['unit']}", "stage": o["stageName"], "days": days,
+                          "over": days - LIMIT[ph], "owner": o["owner"], "why": ", ".join("Inspection date" if k == "date" else DOCS.get(k, k) for k in [m for m in o["missing"] if m != "details"][:3])})
+    for f in flow:
+        f["avg"] = round(sum(f["days"]) / len(f["days"])) if f["days"] else 0
+        f["max"] = max(f["days"]) if f["days"] else 0
+        del f["days"]
+    stuck.sort(key=lambda x: -x["over"])
+    tk = await S.pool.fetch("""select x.id, x.name, x.role,
+                                 count(t.id) filter (where t.done_at is null) open,
+                                 count(t.id) filter (where t.done_at is null and t.due < (now() at time zone 'Asia/Dubai')::date) late,
+                                 (select count(*) from app.crm_tasks d where d.done_by=x.id and d.done_at > now() - interval '7 days') done7
+                               from app.inspectors x left join app.crm_tasks t on t.assignee_id=x.id
+                               where x.approved group by x.id order by late desc, open desc""")
+    out = {"counts": {"active": len(objs), "handover": sum(o["kind"] == "handover" for o in objs),
+                      "inspection": sum(o["kind"] == "inspection" for o in objs), "care": sum(o["kind"] == "care" for o in objs),
+                      "missing": len({a["id"] for a in attention if a["level"] == 3}),
+                      "overdue": len({a["id"] for a in attention if a["level"] == 2}), "closedMonth": closed_month},
+           "pipeline": pipe, "attention": attention[:50], "week": week["events"][:30],
+           "flow": flow, "stuck": stuck[:12], "stuckTotal": len(stuck),
+           "team": [{"name": r["name"], "role": r["role"], "open": r["open"], "late": r["late"], "done7": r["done7"]} for r in tk]}
+    if u["crm"] in ("owner", "admin"):
+        unpaid = [r for r in raw.values() if not r["paid"]]
+        out["collect"] = {"count": len(unpaid), "amount": round(sum(float(r["package_price"] or 0) for r in unpaid), 2) if u["crm"] == "owner" else None}
+    if u["crm"] == "owner":
+        out["payoutsDue"] = float(await S.pool.fetchval("""select coalesce(sum(m.amount), 0) from app.crm_commissions m join app.crm_objects o on o.id=m.object_id
+                                                           where o.paid and o.status<>'cancelled' and m.paid_out_at is null""")) + \
+            float(await S.pool.fetchval("select coalesce(sum(amount), 0) from app.crm_partner_extras where paid_out_at is null"))
+    return out
 
 
 # ─────────────────────────────── metrics + export (owner only) ───────────────────────────────
@@ -2594,6 +2797,11 @@ async def report_loop():
             await fill_from_inspections()
         except Exception as e:
             S.log.warning(f"crm report sync: {e!r}")
+        try:  # visits that ended, payments, stale follow-ups: the system tasks follow
+            for r in await S.pool.fetch("select id from app.crm_objects where status='active'"):
+                await auto_tasks(r["id"])
+        except Exception as e:
+            S.log.warning(f"crm auto tasks: {e!r}")
         await asyncio.sleep(900)
 
 
@@ -2675,36 +2883,97 @@ async def notify_task(tid):
         await send(t["telegram_id"], f"📌 <b>New task</b> from {esc(t['creator'] or '')}\n{esc(t['title'])}{obj}\nDue {t['due'].strftime('%d %b')}\n{crm_link()}")
 
 
+async def _brief_ai(kind, facts):
+    """Haiku turns the facts into a short, human morning message. Falls back to None (plain list is sent)."""
+    from . import inbox
+    if not inbox.enabled():
+        return None
+    import httpx
+    if inbox._ai is None:
+        inbox._ai = httpx.AsyncClient(timeout=httpx.Timeout(90, connect=10))
+    who = ("the owner of Snaggit, a Dubai snagging company. Summarise the whole team's day: money waiting, the 3 biggest risks "
+           "(stuck projects, overdue tasks, who is overloaded) and what he should push today") if kind == "team" else \
+          "a member of the Snaggit team. Tell them what to do today, most important first, grouped by project when it helps"
+    prompt = (f"Write a Telegram morning brief in English for {who}. Facts (JSON):\n{json.dumps(facts, default=str, ensure_ascii=False)}\n\n"
+              "Rules: max 12 short lines; start with one line that says the main point of the day; use '• ' bullets; "
+              "Telegram HTML only (<b>, <i>), no markdown, no links, no greetings or sign-off; never invent facts; "
+              "keep building · unit names exactly as given.")
+    try:
+        r = await inbox._ai.post("https://api.anthropic.com/v1/messages", json={
+            "model": inbox.MODEL, "max_tokens": 700, "messages": [{"role": "user", "content": prompt}]},
+            headers={"x-api-key": os.environ["ANTHROPIC_API_KEY"], "anthropic-version": "2023-06-01"})
+        if r.status_code >= 300:
+            raise RuntimeError(f"HTTP {r.status_code}")
+        txt = "".join(b.get("text", "") for b in r.json().get("content", [])).strip()
+        txt = re.sub(r"</?(?!b>|/b>|i>|/i>)[^>]*>", "", txt)  # only tags Telegram takes
+        return txt or None
+    except Exception as ex:
+        S.log.warning(f"crm brief AI: {ex!r}")
+        return None
+
+
+async def _person_facts(pid, t):
+    rows = await S.pool.fetch("""select t.title, t.note, t.due, t.auto_key, o.building, o.unit from app.crm_tasks t
+                                 left join app.crm_objects o on o.id=t.object_id
+                                 where t.done_at is null and t.assignee_id=$1 and t.due <= $2 order by t.due""", pid, t)
+    visits = await S.pool.fetch("""select building, unit, inspection_date=$2 snag from app.crm_objects
+                                   where status='active' and inspector_id=$1 and (inspection_date=$2 or reinspection_date=$2)""", pid, t)
+    return {"today": str(t),
+            "visits_today": [f"{'Inspection' if v['snag'] else 'Re-inspection'} · {v['building']} · {v['unit']}" for v in visits],
+            "tasks": [{"task": r["title"], "project": f"{r['building']} · {r['unit']}" if r["building"] else None,
+                       "note": r["note"], "days_late": (t - r["due"]).days} for r in rows[:40]],
+            "more_tasks": max(0, len(rows) - 40)}
+
+
+def _plain(f):
+    lines = [f"• {S._html.escape(v)}" for v in f["visits_today"]]
+    lines += [f"• {S._html.escape(x['task'].split(' — ')[0])}" + (f" — {S._html.escape(x['project'])}" if x["project"] else "") +
+              (f" <i>(late {x['days_late']}d)</i>" if x["days_late"] > 0 else "") for x in f["tasks"][:25]]
+    return "\n".join(lines)
+
+
 async def digest_once():
-    """09:00 Dubai: each person gets their open tasks due today or overdue; admins/owner also get overdue follow-ups."""
+    """09:00 Dubai: everyone gets their day, the owner also gets a summary of the whole team. Written by Haiku."""
     t = today()
-    people = await S.pool.fetch("select id, telegram_id, role from app.inspectors where approved and telegram_id is not null")
-    esc = S._html.escape
-    fol = await S.pool.fetch("""select building, unit, next_followup from app.crm_objects
-                                where status='active' and next_followup <= $1 order by next_followup""", t)
+    people = await S.pool.fetch("select id, name, telegram_id, role from app.inspectors where approved and telegram_id is not null and role <> 'partner'")
+    team = []
     for p in people:
-        tk = await S.pool.fetch("""select t.title, t.due, o.building, o.unit from app.crm_tasks t left join app.crm_objects o on o.id=t.object_id
-                                   where t.done_at is null and t.kind='task' and t.assignee_id=$1 and t.due <= $2 order by t.due""", p["id"], t)
-        lines = [f"• {esc(r['title'])}" + (f" — {esc(r['building'])} {esc(r['unit'])}" if r["building"] else "") +
-                 (f" <i>(overdue {(t - r['due']).days}d)</i>" if r["due"] < t else "") for r in tk]
-        boss = p["role"] == "manager" or int(p["telegram_id"]) in OWNERS
-        if boss and fol:
-            lines += [f"• Developer follow-up — {esc(r['building'])} {esc(r['unit'])}" +
-                      (f" <i>(late {(t - r['next_followup']).days}d)</i>" if r["next_followup"] < t else "") for r in fol]
-        if lines:
-            await send(p["telegram_id"], "☀️ <b>Today in Snaggit CRM</b>\n" + "\n".join(lines[:40]) + f"\n{crm_link()}")
+        f = await _person_facts(p["id"], t)
+        team.append({"name": p["name"], "visits": len(f["visits_today"]), "due_today": sum(x["days_late"] == 0 for x in f["tasks"]),
+                     "overdue": sum(x["days_late"] > 0 for x in f["tasks"])})
+        if not f["visits_today"] and not f["tasks"]:
+            continue
+        body = await _brief_ai("person", f) or _plain(f)
+        await send(p["telegram_id"], f"☀️ <b>Your day · {t.strftime('%a %d %b')}</b>\n{body}", ("Open Today", crm_link() + "#tasks"))
+    owners = [p for p in people if int(p["telegram_id"]) in OWNERS]
+    if owners:
+        u = {"crm": "owner", "id": owners[0]["id"]}
+        d = await dashboard(None, u)
+        mon = datetime.now(DUBAI).strftime("%Y-%m")
+        paid = await S.pool.fetchrow("""select count(*) n, coalesce(sum(package_price), 0) s from app.crm_objects
+                                        where paid and to_char(paid_at at time zone 'Asia/Dubai', 'YYYY-MM')=$1""", mon)
+        facts = {"today": str(t), "paid_this_month": {"deals": paid["n"], "aed": float(paid["s"])},
+                 "to_collect": d.get("collect"), "partner_payouts_due_aed": d.get("payoutsDue"),
+                 "pipeline": [{"step": x["name"], "projects": x["count"], "avg_days": x["avg"], "stuck": x["stuck"]} for x in d["flow"]],
+                 "most_stuck": [{"project": x["obj"], "step": x["stage"], "days": x["days"], "missing": x["why"]} for x in d["stuck"][:6]],
+                 "team_today": team}
+        body = await _brief_ai("team", facts)
+        if not body:
+            body = "\n".join(f"• {S._html.escape(x['name'])}: {x['visits']} visits, {x['due_today']} due, {x['overdue']} late" for x in team)
+        for o in owners:
+            await send(o["telegram_id"], f"📊 <b>Team · {t.strftime('%a %d %b')}</b>\n{body}", ("Open dashboard", crm_link()))
     for v in await S.pool.fetch("""select id, inspection_date = $1 snag, reinspection_date = $1 desnag from app.crm_objects
                                    where status='active' and inspector_id is not null and (inspection_date=$1 or reinspection_date=$1)""", t):
         await notify_visit(v["id"], "desnag" if v["desnag"] else "snag")
 
 
 async def digest_loop():
-    sent_for = None
     while True:
         try:
             now = datetime.now(DUBAI)
-            if now.hour == 9 and sent_for != now.date():
-                sent_for = now.date()
+            if now.hour == 9 and await setting("brief_sent") != str(now.date()):
+                await S.pool.execute("""insert into app.crm_settings (key, value) values ('brief_sent', $1::jsonb)
+                                        on conflict (key) do update set value=excluded.value, updated_at=now()""", json.dumps(str(now.date())))
                 await digest_once()
         except Exception as e:
             S.log.warning(f"crm digest: {e!r}")

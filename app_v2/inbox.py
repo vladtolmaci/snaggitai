@@ -683,6 +683,54 @@ async def on_plan(update, ctx):
         await q.message.reply_document(document=raw, filename=name)
 
 
+# ─────────────────────────────── the same assistant from the CRM (typed or spoken on the phone) ───────────────────────────────
+import re as _re
+
+
+async def web_plan(text: str, u: dict, audio: bytes = None, fname: str = "voice.webm") -> dict:
+    """CRM quick bar: what to change, for the person to confirm (same rules as the Telegram assistant)."""
+    if not enabled():
+        raise RuntimeError("the assistant is off: ANTHROPIC_API_KEY is not set")
+    heard = None
+    if audio:
+        if not voice_enabled():
+            raise RuntimeError("voice is off: OPENAI_API_KEY is not set")
+        text = heard = await _transcribe(audio, fname)
+    text = (text or "").strip()
+    if not text:
+        return {"heard": heard, "lines": [], "skipped": [], "pid": None}
+    projects, tasks, team, now = await _context()
+    res = await _plan(text, projects, tasks, team, now)
+    ok, bad = _resolve(res.get("actions") or [], projects, tasks, team)
+    S.log.info(f"assistant (web): {len(ok)} actions, skipped {bad}, ai=${res['_cost']:.4f}")
+    pid = None
+    if ok:
+        pid = uuid.uuid4().hex[:12]
+        _plans[pid] = {"ok": ok, "u": u, "web": str(u["id"])}
+    strip = lambda s: html.unescape(_re.sub(r"<[^>]+>", "", s))
+    return {"heard": heard, "lines": [strip(_line(x)) for x in ok], "skipped": bad, "pid": pid}
+
+
+async def web_apply(pid: str, u: dict) -> dict:
+    plan = _plans.get(pid)
+    if not plan or plan.get("web") != str(u["id"]):
+        raise KeyError("expired")
+    _plans.pop(pid, None)
+    done, fail, made = 0, [], None
+    for x in plan["ok"]:
+        try:
+            r = await _apply(x, plan["u"], made)
+            if isinstance(r, dict):
+                made = r["made"]
+            done += 1
+        except NeedMore as e:
+            fail.append("agreement — still needed: " + ", ".join(e.args[0]))
+        except Exception as e:
+            S.log.warning(f"assistant (web) {x['type']}: {e!r}")
+            fail.append(x["type"])
+    return {"done": done, "failed": fail, "made": made["id"].hex if made else None}
+
+
 def register_voice(tg):
     from telegram.ext import MessageHandler, CallbackQueryHandler, filters
     tg.add_handler(MessageHandler(filters.VOICE | filters.AUDIO | (filters.TEXT & ~filters.COMMAND & filters.ChatType.PRIVATE), on_voice))
