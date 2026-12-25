@@ -116,10 +116,12 @@ def _body(o, k):
         fin = datetime.fromisoformat(f"{d.isoformat()}T{fe}:00") if fe else None
         if not fin or fin <= st:
             fin = st + timedelta(hours=VISIT_HOURS)
-        start = {"dateTime": st.isoformat(), "timeZone": "Asia/Dubai"}
-        end = {"dateTime": fin.isoformat(), "timeZone": "Asia/Dubai"}
+        # PATCH merges fields: clear "date" so an all-day event can become a timed one (else Google says "Invalid start time")
+        start = {"dateTime": st.isoformat(), "timeZone": "Asia/Dubai", "date": None}
+        end = {"dateTime": fin.isoformat(), "timeZone": "Asia/Dubai", "date": None}
     else:
-        start, end = {"date": d.isoformat()}, {"date": (d + timedelta(days=1)).isoformat()}
+        start = {"date": d.isoformat(), "dateTime": None, "timeZone": None}
+        end = {"date": (d + timedelta(days=1)).isoformat(), "dateTime": None, "timeZone": None}
     from . import crm
     what = "Re-inspection" if k == "desnag" else "Inspection"
     area = f"{float(o['area']):,.0f} {'m²' if o['area_unit'] == 'm2' else 'sq ft'}" if o["area"] is not None else "area ?"
@@ -153,8 +155,10 @@ async def sync_object(oid):
                         r = await _call("PATCH", f"/events/{link['event_id']}", json=body)
                         if r.status_code in (404, 410) or (r.status_code < 300 and r.json().get("status") == "cancelled"):
                             r = None
-                    if r is None:
-                        r = await _call("POST", "/events", json=body)
+                    if r is None:  # a new event: no null fields
+                        clean = dict(body, start={k: v for k, v in body["start"].items() if v is not None},
+                                     end={k: v for k, v in body["end"].items() if v is not None})
+                        r = await _call("POST", "/events", json=clean)
                     if r.status_code >= 300:
                         S.log.warning(f"gcal push {oid} {k}: HTTP {r.status_code} {r.text[:200]}"); continue
                     ev = r.json()
