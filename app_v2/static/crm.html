@@ -160,6 +160,35 @@ input.pl:hover,.er input:hover{border-color:var(--line)}input.pl:focus,.er input
 .fi-stage+.ft{color:var(--tx)}@media (max-width:760px){.fr{margin-left:0}}
 .al{display:flex;gap:10px;padding:10px 12px;border-radius:12px;margin-bottom:8px;background:#F7F8F7;border-left:4px solid #CFD8D3}.al:hover{filter:brightness(.98)}
 .al.l3{background:#FDF1F0;border-left-color:#C62828}.al.l2{background:#FFF8E6;border-left-color:#F59E00}.al .ai{font-size:18px;line-height:22px}.al .ab{min-width:0;font-size:14px}.al .ad{font-size:13px;color:var(--gd);margin-top:3px;font-weight:500}
+.fhero{display:flex;align-items:center;gap:14px;padding:18px 20px;border-radius:18px;margin:10px 0 14px;color:#fff;background:linear-gradient(135deg,#0B7A4B,#0E9F6E 55%,#22C55E)}
+.fh1{font-size:22px;font-weight:800}.fh2{opacity:.9;font-size:14px;margin-top:2px}.fhero>div{flex:1}
+.fgo{border:0;border-radius:999px;padding:14px 22px;font:inherit;font-weight:800;font-size:16px;background:#fff;color:#0B7A4B;cursor:pointer;box-shadow:0 6px 18px rgba(0,0,0,.18)}.fgo.ghost{background:transparent;color:#fff;border:1px solid rgba(255,255,255,.4);box-shadow:none;margin-left:8px}
+.fz{position:fixed;inset:0;z-index:200;background:radial-gradient(120% 80% at 50% 0%,#1e293b,#0b1220);color:#fff;display:flex;flex-direction:column;align-items:center;overflow:hidden;touch-action:none;user-select:none}
+.fzl{margin:auto;text-align:center;opacity:.8}
+.fzt{width:100%;max-width:560px;display:flex;align-items:center;gap:10px;padding:14px 16px}.fzc{background:rgba(255,255,255,.1);border:0;color:#fff;width:36px;height:36px;border-radius:50%;font-size:16px;cursor:pointer}
+.fzp{flex:1;height:6px;background:rgba(255,255,255,.15);border-radius:3px;overflow:hidden}.fzp i{display:block;height:100%;background:linear-gradient(90deg,#22C55E,#A3E635);transition:width .4s}
+.fzs{font-weight:700;font-size:15px;background:rgba(255,255,255,.08);padding:5px 10px;border-radius:999px}
+.fcard{position:relative;width:calc(100% - 32px);max-width:520px;flex:1;max-height:600px;margin:6px 0;border-radius:26px;padding:22px;background:#fff;color:#0f172a;display:flex;flex-direction:column;gap:8px;
+  box-shadow:0 20px 50px rgba(0,0,0,.45);border-top:8px solid var(--c);transition:transform .25s cubic-bezier(.2,.8,.2,1),opacity .25s;overflow:auto;cursor:grab}
+.fcard[data-hint=done]{box-shadow:0 0 0 4px #22C55E,0 20px 50px rgba(0,0,0,.45)}.fcard[data-hint=move]{box-shadow:0 0 0 4px #F59E00,0 20px 50px rgba(0,0,0,.45)}.fcard[data-hint=later]{box-shadow:0 0 0 4px #60A5FA,0 20px 50px rgba(0,0,0,.45)}
+.fcard.out-right{transform:translateX(120%) rotate(18deg);opacity:0}.fcard.out-left{transform:translateX(-120%) rotate(-18deg);opacity:0}.fcard.out-up{transform:translateY(-120%);opacity:0}
+.fcard.in-up{animation:fin .3s cubic-bezier(.2,.8,.2,1)}@keyframes fin{from{transform:translateY(40%) scale(.96);opacity:0}}
+.fcount{font-size:13px;color:#64748b}.flate{color:#DC2626}.fic{font-size:54px;line-height:1;margin-top:6px}.ftt{font-size:26px;font-weight:800;line-height:1.15}
+.fobj{font-size:17px;font-weight:600;color:var(--c)}.fwhy{font-size:16px;color:#334155}.fnote{font-size:14px;color:#64748b}
+.ftip{background:#FFF8E6;border-radius:14px;padding:12px 14px;font-size:15px;line-height:1.35}
+.fctl{display:flex;gap:8px;flex-wrap:wrap;margin-top:auto;padding-top:8px}.fcb{border:1px solid #CBD5E1;background:#fff;border-radius:999px;padding:10px 14px;font:inherit;font-size:14px;font-weight:600;color:#0f172a;text-decoration:none;cursor:pointer}
+.fcb.pri{background:#0B7A4B;border-color:#0B7A4B;color:#fff}
+.fsheet{border-top:1px solid #E2E8F0;padding-top:10px;margin-top:6px}.fsh{font-weight:700;margin:6px 0}.fchips{display:flex;flex-wrap:wrap;gap:6px}
+.fchip{border:1px solid #CBD5E1;background:#F8FAFC;border-radius:999px;padding:9px 12px;font:inherit;font-size:14px;cursor:pointer}.fchip.on{background:#0B7A4B;color:#fff;border-color:#0B7A4B}
+.fsheet input{width:100%;margin-top:8px;border:1px solid #CBD5E1;border-radius:12px;padding:11px 12px;font:inherit;font-size:15px}
+.fbar{display:flex;gap:22px;padding:12px 0 6px}.fb{width:70px;height:70px;border-radius:50%;border:0;font-size:26px;color:#fff;cursor:pointer;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;box-shadow:0 8px 20px rgba(0,0,0,.35);transition:transform .12s}
+.fb:active{transform:scale(.9)}.fb span{font-size:11px;font-weight:700}.fb.dn{background:#16A34A;width:82px;height:82px;font-size:32px}.fb.mv{background:#F59E00}.fb.sk{background:#3B82F6}
+.fhint{font-size:12px;opacity:.5;padding-bottom:calc(10px + env(safe-area-inset-bottom))}
+.cf{position:absolute;bottom:30%;width:9px;height:14px;border-radius:2px;animation:cf 1.1s ease-out forwards;pointer-events:none}@keyframes cf{to{transform:translate(var(--dx),var(--dy)) rotate(var(--r));opacity:0}}
+.fpop{position:absolute;top:38%;left:50%;transform:translateX(-50%);font-size:40px;font-weight:900;color:#A3E635;text-shadow:0 4px 18px rgba(0,0,0,.5);animation:fp .9s ease-out forwards;pointer-events:none}@keyframes fp{from{opacity:0;transform:translate(-50%,20px) scale(.7)}30%{opacity:1;transform:translate(-50%,0) scale(1.1)}to{opacity:0;transform:translate(-50%,-60px)}}
+.fend{margin:auto;text-align:center;padding:20px}.fbig{font-size:72px}.fend h1{color:#fff;margin:8px 0 16px}.fstats{display:grid;grid-template-columns:repeat(4,1fr);gap:10px;margin-bottom:12px}.fstats div{background:rgba(255,255,255,.08);border-radius:14px;padding:12px 8px}
+.fstats b{display:block;font-size:26px}.fstats span{font-size:12px;opacity:.7}
+@media (max-width:760px){.ftt{font-size:22px}.fcard{padding:18px}.fbar{gap:16px}}
 .grid2{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px 16px}
 .f{display:flex;flex-direction:column;gap:6px;font-size:13px}
 .f input,.f select,.f textarea{height:44px;border:1px solid #CFD8D3;border-radius:10px;padding:0 12px;font-size:14px;background:#fff;width:100%}
@@ -740,7 +769,8 @@ async function tasks() {
   ${boss ? `<div class="pills"><button class="${who === 'me' ? 'on' : ''}" data-who="me">Mine <i>${allT.filter((x) => x.assigneeId === ME.id).length}</i></button><button class="${who === 'all' ? 'on' : ''}" data-who="all">Everyone <i>${allT.length}</i></button>
     ${people.map((u) => { const xs = allT.filter((x) => x.assigneeId === u.id), late = xs.filter((x) => x.due < T).length;
       return xs.length ? `<button class="${who === u.id ? 'on' : ''}" data-who="${u.id}">${esc(u.name)} <i>${xs.length}</i>${late ? `<i class="r">${late} late</i>` : ''}</button>` : ''; }).join('')}</div>` : ''}
-  ${who === 'all' ? '' : '<section class="card dayplan" id="dayplan"><div class="sub">Planning the day…</div></section>'}
+  ${who === 'all' ? '' : `<section class="fhero" id="fhero"><div><div class="fh1">⚡ Focus</div><div class="fh2" id="fhsub">One task at a time — swipe through them</div></div>
+    <button class="fgo" id="fgo">▶ Start</button></section>`}
   <div class="qa card"><button class="mic" id="qmic" title="Hold to talk, or tap to start / stop">🎤</button>
     <input id="qtext" placeholder="Say or type what happened: “called Emaar about Luxor 105, fix by 10 Jan, chase on the 12th”">
     <button class="btn pri" id="qgo">Go</button></div>
@@ -758,48 +788,96 @@ async function tasks() {
   M.querySelectorAll('[data-snz]').forEach((b) => b.onclick = () => { const x = byId(b.dataset.snz); moveSheet([x.id], 1, '', x.title); });
   M.querySelectorAll('[data-pass]').forEach((s) => s.onchange = async () => { if (!s.value) return; try { await api('/api/crm/tasks/' + s.dataset.pass, {method: 'PATCH', json: {assigneeId: s.value}}); toast('Passed to ' + s.options[s.selectedIndex].text); route(); } catch (e) { toast(e.message); } });
   wireQuick();
-  if (who !== 'all') dayPlan(who);
+  if (who !== 'all') { const g = $('#fgo'); g.onclick = () => focusMode(who);
+    const mine = (who === 'me' ? list : list).filter((x) => x.due <= T), mins = mine.reduce((s, x) => s + ({pay: 10, book: 15, report1: 20, report2: 20, dev1: 25, dev2: 25, followup: 10, docs: 10, handover: 30, close: 10}[x.auto] || 15), 0);
+    $('#fhsub').textContent = mine.length ? `${mine.length} task${mine.length > 1 ? 's' : ''} for today · about ${mins >= 60 ? Math.floor(mins / 60) + ' h ' : ''}${mins % 60} min · swipe through them` : 'Nothing due today 🎉'; }
 }
-// day plan: what to do when, in the gaps between visits; the AI says why now and how
-async function dayPlan(who) {
-  const box = $('#dayplan'); if (!box) return;
-  const day = state.planDay === 'tomorrow' ? addDays(1) : todayISO();
-  state.later = state.later || {}; const later = state.later[day] = state.later[day] || [];
-  let p; try { p = await api(`/api/crm/plan?p=${who === 'me' ? 'me' : who}&day=${day}&later=${later.join(',')}`); } catch (e) { box.innerHTML = `<div class="sub">${esc(e.message)}</div>`; return; }
-  if (!$('#dayplan')) return;
-  const hm = (m) => `${Math.floor(m / 60)} h${m % 60 ? ' ' + String(m % 60).padStart(2, '0') : ''}`;
-  const tasks = p.timeline.filter((x) => x.type === 'task'), now = tasks.find((x) => x.id === p.now);
-  const icon = (x) => AUTO_ICON[x.auto] || (x.kind === 'followup' ? '📞' : '•');
-  const acts = (x, big) => `<button class="btn sm pri" data-pd="${x.id}">✓ Done</button>${day === todayISO() ? `<button class="btn sm" data-pl="${x.id}" title="Do it later today">⏭ Later</button>` : ''}<button class="btn sm" data-pm="${x.id}">↪ Move</button>`;
-  const row = (x) => x.type === 'task' ? `<div class="pr ${x.id === p.now ? 'now' : ''}"><span class="pt">${x.from}</span><div class="pb"><div><span class="ti">${icon(x)}</span> <b>${esc(x.title)}</b>${x.object ? ` · <a href="#object/${x.objectId}">${esc(x.object)}</a>` : ''} <span class="sub">${x.mins} min${x.late > 0 ? ` · <span class="red">${x.late} d late</span>` : ''}${x.moved ? ` · <span class="amb">moved ${x.moved}×</span>` : ''}</span></div>
-      <div class="sub">${esc(x.why || '')}</div></div><div class="pa">${acts(x)}</div></div>`
-    : x.type === 'visit' ? `<div class="pr visit"><span class="pt">${x.from}</span><div class="pb"><div>🚗 <b>${esc(x.title)}</b> <span class="sub">${x.from}–${x.to} · leave by ${String(Math.floor((x.a - 45) / 60)).padStart(2, '0')}:${String((x.a - 45) % 60).padStart(2, '0')}</span></div>${x.note ? `<div class="sub amb">${esc(x.note)}</div>` : ''}</div><div class="pa"><a class="btn sm" href="#object/${x.objectId}">Open</a></div></div>`
-    : x.type === 'busy' ? `<div class="pr visit"><span class="pt">${x.from}</span><div class="pb">📅 <b>${esc(x.title)}</b> <span class="sub">${x.from}–${x.to} · calendar</span></div></div>`
-    : `<div class="pr free"><span class="pt">${x.from}</span><div class="pb sub">Free ${x.from}–${x.to} · ${hm(x.b - x.a)}</div></div>`;
-  box.innerHTML = `<div class="row" style="flex-wrap:wrap;gap:8px"><h2>Day plan${who !== 'me' ? ' · ' + esc(p.person.name) : ''}</h2>
-      <div class="seg"><button class="${day === todayISO() ? 'on' : ''}" data-day="today">Today</button><button class="${day !== todayISO() ? 'on' : ''}" data-day="tomorrow">Tomorrow</button></div><div class="sp"></div>
-      <button class="btn sm" id="replan" title="Plan again">🔄 Replan</button></div>
-    <div class="sub" style="margin:6px 0 10px">${p.visitMinutes ? `🚗 ${hm(p.visitMinutes)} of visits · ` : ''}📋 ${tasks.length} tasks, ${hm(p.taskMinutes)} · ${p.freeLeft ? `free ${hm(p.freeLeft)}` : 'no free time left'} · ${p.workFrom}–${p.workTo}</div>
-    ${p.summary ? `<div class="psum">✨ ${esc(p.summary)}</div>` : ''}
-    ${now ? `<div class="pnow"><div class="sub"><b class="grn">${day === todayISO() ? 'NOW' : 'FIRST'}</b> · ${now.from}–${now.to} · ${now.mins} min</div>
-      <div class="pnt">${icon(now)} ${esc(now.title)}${now.object ? ` · <a href="#object/${now.objectId}">${esc(now.object)}</a>` : ''}</div>
-      <div class="sub">${esc(now.why || '')}${now.note ? ' · ' + esc(now.note) : ''}</div>
-      ${now.tip ? `<div class="ptip">💡 ${esc(now.tip)}</div>` : ''}
-      ${now.phone ? `<div style="margin-top:6px"><a class="btn sm" href="tel:${esc(now.phone)}">📞 Call ${esc(now.client || 'client')}</a> <a class="btn sm" target="_blank" href="https://wa.me/${esc(now.phone.replace(/\D/g, ''))}">WhatsApp</a></div>` : ''}
-      <div class="row" style="margin-top:10px;gap:6px">${acts(now, 1)}</div></div>` : (tasks.length ? '' : `<div class="sub">${day === todayISO() ? 'Nothing left for today. 🎉' : 'Nothing due yet.'}</div>`)}
-    <div class="ptl">${p.timeline.filter((x) => x.id !== p.now || x.type !== 'task').map(row).join('')}</div>
-    ${p.overflow.length ? `<div class="pover"><div class="row"><b class="amb">Doesn't fit ${day === todayISO() ? 'today' : 'that day'} · ${p.overflow.length}</b><div class="sp"></div><button class="btn sm" id="movall">↪ Move all to the next day</button></div>
-      <div class="sub" style="margin:4px 0">${esc(p.overflowReason || '')}</div>
-      ${p.overflow.slice(0, state.overAll ? 999 : 6).map((x) => `<div class="li"><span>${icon(x)} ${esc(x.title)}${x.object ? ` · <a href="#object/${x.objectId}">${esc(x.object)}</a>` : ''}${x.late > 0 ? ` <span class="red sub">${x.late} d late</span>` : ''}</span><span><button class="btn sm" data-pm="${x.id}">↪ Move</button></span></div>`).join('')}
-      ${p.overflow.length > 6 && !state.overAll ? `<button class="btn sm" id="overall" style="margin-top:6px">Show all ${p.overflow.length}</button>` : ''}</div>` : ''}`;
-  const all = tasks.concat(p.overflow), find = (id) => all.find((x) => x.id === id);
-  box.querySelectorAll('[data-day]').forEach((b) => b.onclick = () => { state.planDay = b.dataset.day; dayPlan(who); });
-  $('#replan').onclick = () => { state.later[day] = []; dayPlan(who); };
-  box.querySelectorAll('[data-pd]').forEach((b) => b.onclick = () => { const x = find(b.dataset.pd); finishTask(x.id, x.title, x.kind, x.auto); });
-  box.querySelectorAll('[data-pl]').forEach((b) => b.onclick = () => { later.push(b.dataset.pl); dayPlan(who); });
-  box.querySelectorAll('[data-pm]').forEach((b) => b.onclick = () => { const x = find(b.dataset.pm); moveSheet([x.id], 1, '', x.title); });
-  const ov = $('#overall'); if (ov) ov.onclick = () => { state.overAll = 1; dayPlan(who); };
-  const ma = $('#movall'); if (ma) ma.onclick = () => moveSheet(p.overflow.map((x) => x.id), day === todayISO() ? 1 : 2, p.overflowReason, p.overflow.length + ' tasks that do not fit');
+// focus mode: one task card at a time, TikTok style — swipe right = done, left = move (with a reason), up = skip
+async function focusMode(who) {
+  const ov = document.createElement('div'); ov.className = 'fz'; ov.innerHTML = '<div class="fzl">Loading your tasks…</div>'; document.body.append(ov);
+  document.body.style.overflow = 'hidden';
+  const close = () => { ov.remove(); document.body.style.overflow = ''; route(); };
+  let p; try { p = await api(`/api/crm/plan?p=${who === 'me' ? 'me' : who}`); } catch (e) { ov.innerHTML = `<div class="fzl">${esc(e.message)}<br><button class="btn" id="fzx">Close</button></div>`; $('#fzx').onclick = close; return; }
+  const q = p.timeline.filter((x) => x.type === 'task').concat(p.overflow);
+  const S0 = {done: 0, moved: 0, skipped: 0, pts: 0, streak: 0, best: 0, t0: Date.now()}, total = q.length;
+  let st = S0;
+  try { const s = JSON.parse(localStorage.getItem('focus:' + todayISO()) || 'null'); if (s) st = Object.assign({}, S0, s, {t0: Date.now(), streak: 0}); } catch (e) {}
+  const save = () => { try { localStorage.setItem('focus:' + todayISO(), JSON.stringify({done: st.done, moved: st.moved, pts: st.pts, best: st.best})); } catch (e) {} };
+  const icon = (x) => AUTO_ICON[x.auto] || (x.kind === 'followup' ? '📞' : '📌');
+  const COL = {pay: '#0B7A4B', book: '#2563EB', report1: '#7C3AED', report2: '#7C3AED', dev1: '#B45309', dev2: '#B45309', followup: '#0E7490', docs: '#475569', handover: '#BE185D', close: '#15803D'};
+  const confetti = () => { for (let i = 0; i < 26; i++) { const c = document.createElement('i'); c.className = 'cf'; c.style.left = (40 + Math.random() * 20) + '%'; c.style.background = ['#0B7A4B', '#F59E00', '#2563EB', '#E11D48', '#22C55E'][i % 5];
+    c.style.setProperty('--dx', (Math.random() * 360 - 180) + 'px'); c.style.setProperty('--dy', (-200 - Math.random() * 260) + 'px'); c.style.setProperty('--r', (Math.random() * 720) + 'deg'); ov.append(c); setTimeout(() => c.remove(), 1100); } };
+  const pop = (txt) => { const b = document.createElement('div'); b.className = 'fpop'; b.textContent = txt; ov.append(b); setTimeout(() => b.remove(), 900); };
+  const head = () => `<div class="fzt"><button class="fzc" id="fzx">✕</button><div class="fzp"><i style="width:${total ? Math.round((total - q.length) / total * 100) : 100}%"></i></div>
+      <span class="fzs">🔥 ${st.streak}</span><span class="fzs">⭐ ${st.pts}</span></div>`;
+  const end = () => { const min = Math.max(1, Math.round((Date.now() - st.t0) / 60000));
+    ov.innerHTML = head() + `<div class="fend"><div class="fbig">${st.done ? '🏆' : '👋'}</div><h1>${q.length ? 'Break time' : 'All clear!'}</h1>
+      <div class="fstats"><div><b>${st.done}</b><span>done</span></div><div><b>${st.moved}</b><span>moved</span></div><div><b>${st.best}</b><span>best streak</span></div><div><b>${st.pts}</b><span>points today</span></div></div>
+      <div class="sub" style="color:#cbd5e1">${min} min in focus${q.length ? ` · ${q.length} left for later` : ''}</div>
+      <button class="fgo" id="fzback" style="margin-top:22px">Back to Today</button>${q.length ? '<button class="fgo ghost" id="fzmore">Keep going</button>' : ''}</div>`;
+    if (st.done && !q.length) confetti();
+    $('#fzx').onclick = close; $('#fzback').onclick = close; const m = $('#fzmore'); if (m) m.onclick = () => show(); };
+  const show = (dir) => {
+    const x = q[0]; if (!x) return end();
+    const c = COL[x.auto] || '#334155';
+    ov.innerHTML = head() + `<div class="fcard" id="fc" style="--c:${c}">
+        <div class="fcount">${total - q.length + 1} / ${total}${x.mins ? ` · ~${x.mins} min` : ''}${x.late > 0 ? ` · <b class="flate">${x.late} d late</b>` : ''}${x.moved ? ` · moved ${x.moved}×` : ''}</div>
+        <div class="fic">${icon(x)}</div>
+        <div class="ftt">${esc(x.title)}</div>
+        ${x.object ? `<div class="fobj">${esc(x.object)}${x.client ? ' · ' + esc(x.client) : ''}</div>` : ''}
+        <div class="fwhy">${esc(x.why || '')}</div>
+        ${x.note ? `<div class="fnote">${esc(x.note)}</div>` : ''}
+        ${x.tip ? `<div class="ftip">💡 ${esc(x.tip)}</div>` : ''}
+        ${x.moveReason ? `<div class="fnote">Last moved: ${esc(x.moveReason)}</div>` : ''}
+        <div class="fctl">${x.phone ? `<a class="fcb" href="tel:${esc(x.phone)}">📞 Call</a><a class="fcb" target="_blank" href="https://wa.me/${esc(x.phone.replace(/\D/g, ''))}">💬 WhatsApp</a>` : ''}${x.objectId ? `<a class="fcb" href="#object/${x.objectId}" id="fopen">Open project</a>` : ''}</div>
+        <div id="fact"></div>
+      </div>
+      <div class="fbar"><button class="fb mv" id="bmv" title="Move (swipe left)">↪<span>Move</span></button><button class="fb sk" id="bsk" title="Later (swipe up)">⏭<span>Later</span></button><button class="fb dn" id="bdn" title="Done (swipe right)">✓<span>Done</span></button></div>
+      <div class="fhint">swipe → done · ← move · ↑ later</div>`;
+    const card = $('#fc'); if (dir) { card.classList.add('in-' + dir); }
+    $('#fzx').onclick = close; const op = $('#fopen'); if (op) op.onclick = () => { ov.remove(); document.body.style.overflow = ''; };
+    $('#bdn').onclick = () => doneUI(x); $('#bmv').onclick = () => moveUI(x); $('#bsk').onclick = () => skip(x);
+    // swipe
+    let sx = 0, sy = 0, dx = 0, dy = 0, on = false;
+    card.onpointerdown = (e) => { if (e.target.closest('a,button,textarea,input') || $('#fact').innerHTML) return; on = true; sx = e.clientX; sy = e.clientY; card.setPointerCapture(e.pointerId); card.style.transition = 'none'; };
+    card.onpointermove = (e) => { if (!on) return; dx = e.clientX - sx; dy = e.clientY - sy; card.style.transform = `translate(${dx}px, ${Math.min(0, dy)}px) rotate(${dx / 18}deg)`;
+      card.dataset.hint = dx > 60 ? 'done' : dx < -60 ? 'move' : dy < -60 ? 'later' : ''; };
+    card.onpointerup = () => { if (!on) return; on = false; card.style.transition = ''; card.style.transform = '';
+      const h = card.dataset.hint; card.dataset.hint = ''; dx = dy = 0;
+      if (h === 'done') doneUI(x); else if (h === 'move') moveUI(x); else if (h === 'later') skip(x); };
+  };
+  const fly = (dir, then) => { const card = $('#fc'); if (!card) return then(); card.classList.add('out-' + dir); setTimeout(then, 260); };
+  const skip = (x) => { st.skipped++; st.streak = 0; q.push(q.shift()); fly('up', () => show('up')); };
+  const doneUI = (x) => {
+    const fu = x.kind === 'followup';
+    const chips = fu ? ['No answer', 'Promised a date', 'Works started', 'Fixed — ready for re-inspection'] : ['Done ✓', 'Asked the client', 'Waiting for the client', 'No answer'];
+    $('#fact').innerHTML = `<div class="fsheet"><div class="fsh">${fu ? 'What did the developer say?' : 'How did it go?'}</div>
+      <div class="fchips">${chips.map((c) => `<button class="fchip" data-r="${esc(c)}">${esc(c)}</button>`).join('')}</div>
+      <input id="fres" placeholder="or type a few words…"><div class="row" style="gap:8px;margin-top:8px"><button class="fcb" id="fcan">Back</button><div class="sp"></div><button class="fcb pri" id="fok">✓ Done</button></div></div>`;
+    const go = async (r) => { const res = (r || $('#fres').value).replace(' ✓', '').trim(); if (fu && !res) { toast('Say what the developer said'); return; }
+      try { await api('/api/crm/tasks/' + x.id, {method: 'PATCH', json: {done: true, result: res || null}}); } catch (e) { toast(e.message); return; }
+      st.done++; st.streak++; st.best = Math.max(st.best, st.streak); const add = 10 + (x.late > 0 ? 5 : 0) + (st.streak >= 3 ? 5 : 0); st.pts += add; save();
+      confetti(); pop(`+${add}${st.streak >= 3 ? ' 🔥' + st.streak : ''}`); if (navigator.vibrate) try { navigator.vibrate(30); } catch (e) {}
+      q.shift(); fly('right', () => show('up')); };
+    $('#fact').querySelectorAll('[data-r]').forEach((b) => b.onclick = () => go(b.dataset.r));
+    $('#fok').onclick = () => go(''); $('#fcan').onclick = () => { $('#fact').innerHTML = ''; };
+    $('#fres').onkeydown = (e) => { if (e.key === 'Enter') go(''); };
+  };
+  const moveUI = (x) => {
+    const days = [['Tomorrow', addDays(1)], ['+3 days', addDays(3)], ['Next week', addDays(7)]];
+    $('#fact').innerHTML = `<div class="fsheet"><div class="fsh">Move to</div><div class="fchips" id="fdays">${days.map(([n, v], i) => `<button class="fchip ${i ? '' : 'on'}" data-d="${v}">${n}</button>`).join('')}</div>
+      <div class="fsh">Why? <span style="opacity:.6">— required</span></div><div class="fchips">${MOVE_WHY.map((c) => `<button class="fchip" data-w="${esc(c)}">${esc(c)}</button>`).join('')}</div>
+      <input id="fwhy" placeholder="or type the reason…"><div class="row" style="gap:8px;margin-top:8px"><button class="fcb" id="fcan">Back</button><div class="sp"></div><button class="fcb pri" id="fok">↪ Move</button></div></div>`;
+    let due = addDays(1);
+    $('#fact').querySelectorAll('[data-d]').forEach((b) => b.onclick = () => { due = b.dataset.d; $('#fact').querySelectorAll('[data-d]').forEach((y) => y.classList.toggle('on', y === b)); });
+    const go = async (why) => { const r = (why || $('#fwhy').value).trim(); if (!r) { toast('Say why it moves'); $('#fwhy').focus(); return; }
+      try { await api('/api/crm/tasks/' + x.id, {method: 'PATCH', json: {due, reason: r}}); } catch (e) { toast(e.message); return; }
+      st.moved++; st.streak = 0; save(); pop('↪ ' + dfmt(due)); q.shift(); fly('left', () => show('up')); };
+    $('#fact').querySelectorAll('[data-w]').forEach((b) => b.onclick = () => go(b.dataset.w));
+    $('#fok').onclick = () => go(''); $('#fcan').onclick = () => { $('#fact').innerHTML = ''; };
+  };
+  if (!q.length) return end();
+  show();
 }
 // quick bar: typed or spoken, the assistant turns it into changes; nothing happens until you confirm
 function wireQuick() {

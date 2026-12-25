@@ -1317,31 +1317,6 @@ def _hm(m):
     return f"{m // 60:02d}:{m % 60:02d}"
 
 
-async def _gcal_busy(day):
-    """Events in the Snaggit Google calendar that the CRM did not put there (meetings etc.). Best effort."""
-    try:
-        if not gcal.enabled():
-            return []
-        a = datetime.combine(day, datetime.min.time(), DUBAI)
-        r = await asyncio.wait_for(gcal._call("GET", f"/calendars/{urllib.parse.quote(gcal.calendar_id())}/events",
-                                               params={"timeMin": a.isoformat(), "timeMax": (a + timedelta(days=1)).isoformat(),
-                                                       "singleEvents": "true", "orderBy": "startTime"}), 5)
-        if r.status_code >= 300:
-            return []
-        ours = {x["event_id"] for x in await S.pool.fetch("select event_id from app.crm_gcal")}
-        out = []
-        for ev in r.json().get("items", []):
-            s, e = ev.get("start", {}).get("dateTime"), ev.get("end", {}).get("dateTime")
-            if ev.get("id") in ours or not s or not e:
-                continue
-            s, e = datetime.fromisoformat(s).astimezone(DUBAI), datetime.fromisoformat(e).astimezone(DUBAI)
-            out.append({"start": s.hour * 60 + s.minute, "end": e.hour * 60 + e.minute, "title": ev.get("summary") or "Busy"})
-        return out
-    except Exception as ex:
-        S.log.info(f"plan gcal: {ex!r}")
-        return []
-
-
 async def _plan_explain(person, day, items, visits, overflow):
     """Haiku: one line on the shape of the day, and for each task why now + how to do it fast."""
     from . import inbox
@@ -1351,8 +1326,9 @@ async def _plan_explain(person, day, items, visits, overflow):
     hit = _plan_ai.get(key)
     if hit and time.time() - hit[0] < 1800:
         return hit[1]
+    items = (items + overflow)[:15]  # explain the first cards of the queue, fitting today or not
     facts = {"visits": [{"from": v["from"], "to": v["to"], "what": v["title"]} for v in visits],
-             "plan": [{"id": x["id"], "at": x["from"], "task": x["title"], "project": x.get("object"), "note": x.get("note"),
+             "plan": [{"id": x["id"], "at": x.get("from"), "task": x["title"], "project": x.get("object"), "note": x.get("note"),
                        "days_late": x["late"], "moved_before": x.get("moved") or 0} for x in items],
              "does_not_fit": [{"task": x["title"], "project": x.get("object")} for x in overflow]}
     tool = {"name": "day_plan", "description": "Explain the day plan", "input_schema": {"type": "object", "properties": {
@@ -1417,8 +1393,7 @@ async def day_plan(req: Request, p: str = "me", day: str = "", later: str = ""):
             b, note = b or a + (180 if r["k"] == "Inspection" else 120), None
         visits.append({"id": r["id"].hex, "from": _hm(a), "to": _hm(b), "a": a - 45, "b": b + 30, "title": f"{r['k']} · {r['building']} · {r['unit']}",
                        "ptype": r["ptype"], "note": note, "objectId": r["id"].hex, "type": "visit"})
-    other = [{"a": x["start"], "b": x["end"], "from": _hm(x["start"]), "to": _hm(x["end"]), "title": x["title"], "type": "busy"} for x in await _gcal_busy(d)]
-    busy = sorted(visits + other, key=lambda x: x["a"])
+    busy = sorted(visits, key=lambda x: x["a"])  # only CRM visits; Google Calendar is not read
     # free windows
     free, cur = [], start
     for x in busy:
@@ -1452,7 +1427,7 @@ async def day_plan(req: Request, p: str = "me", day: str = "", later: str = ""):
         w[0] += need
         items.append(x)
     ai = await _plan_explain(person["id"].hex, d, items, visits, overflow)
-    for x in items:
+    for x in items + overflow:
         e = (ai.get("items") or {}).get(x["id"]) or {}
         x["why"] = e.get("why") or WHY.get(x["auto"], "Due " + ("today" if x["late"] <= 0 else f"{x['late']} d ago"))
         x["tip"] = e.get("tip")
