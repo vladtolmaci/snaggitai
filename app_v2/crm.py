@@ -1571,7 +1571,9 @@ def _redirect_uri(req: Request):
 @router.get("/api/crm/gcal/status")
 async def gcal_status(req: Request):
     await who(req)
-    return {"ready": gcal.oauth_ready() or bool(gcal.SA), "connected": gcal.enabled(), "signedIn": bool(gcal.CFG["rt"]) or bool(gcal.SA),
+    return {"ready": gcal.oauth_ready() or bool(gcal.SA), "connected": gcal.enabled() and gcal.HEALTH["ok"],
+            "broken": gcal.enabled() and not gcal.HEALTH["ok"], "error": gcal.HEALTH["error"], "waiting": len(gcal.pending),
+            "signedIn": bool(gcal.CFG["rt"]) or bool(gcal.SA),
             "account": gcal.CFG["account"] or gcal.sa_email(), "calendar": gcal.CFG["name"] or gcal.calendar_id(),
             "redirect": _redirect_uri(req)}
 
@@ -1620,6 +1622,9 @@ async def gcal_callback(req: Request, state: str = "", code: str = "", error: st
                          j["refresh_token"], acct)
     gcal.CFG.update(rt=j["refresh_token"], account=acct)
     gcal._tok = ("", 0.0)
+    gcal.HEALTH.update(ok=True, error="")
+    if gcal.CFG["cal"]:
+        asyncio.create_task(gcal.resync_upcoming())  # same calendar: push everything that changed while it was cut off
     return page(f"Google Calendar connected ({acct}). Now pick the team calendar in the CRM.", True)
 
 
@@ -1726,6 +1731,11 @@ async def alerts():
                                    where t.done_at is null and t.due < $1 - 3 group by 1,2 having count(*) >= 3 order by n desc""", t):
         out.append({"lvl": 1, "icon": "👤", "person": r["id"].hex, "title": f"{r['name']} has {r['n']} tasks more than 3 days late",
                     "detail": f"oldest {r['worst']} d", "do": "Look at the day plan together"})
+    # Google Calendar cut off: visits stop reaching phones
+    if gcal.enabled() and not gcal.HEALTH["ok"]:
+        out.append({"lvl": 3, "icon": "📅", "cal": True,
+                    "title": "Google Calendar is disconnected — new and changed visits are not reaching the calendar" + (f" ({len(gcal.pending)} waiting)" if gcal.pending else ""),
+                    "do": "Owner: Calendar → Reconnect Google Calendar"})
     # projects nobody owns
     n = await S.pool.fetchval("select count(*) from app.crm_objects where status='active' and owner_id is null")
     if n:

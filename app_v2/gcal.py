@@ -28,6 +28,8 @@ DUBAI = timezone(timedelta(hours=4))
 VISIT_HOURS = 2
 _tok = ("", 0.0)
 _locks: dict = {}
+HEALTH = {"ok": True, "error": "", "since": 0.0}  # last Google answer; a revoked sign-in shows in the CRM as "Reconnect"
+pending: set = set()  # projects whose change did not reach Google; pushed again once it works
 
 
 def oauth_ready() -> bool:
@@ -67,9 +69,13 @@ async def _token() -> str:
             r = await c.post(TOKEN_URL, data={"client_id": CLIENT_ID, "client_secret": CLIENT_SECRET,
                                                "refresh_token": CFG["rt"], "grant_type": "refresh_token"})
         if r.status_code >= 300:
+            if HEALTH["ok"]:
+                HEALTH.update(since=time.time())
+            HEALTH.update(ok=False, error="revoked" if "invalid_grant" in r.text else f"token HTTP {r.status_code}")
             raise RuntimeError(f"token HTTP {r.status_code} {r.text[:200]}")
         j = r.json()
         _tok = (j["access_token"], time.time() + int(j.get("expires_in", 3600)))
+        HEALTH.update(ok=True, error="")
         return _tok[0]
     from google.oauth2 import service_account
     import google.auth.transport.requests as gr
@@ -160,6 +166,7 @@ async def sync_object(oid):
                     if r.status_code < 300 or r.status_code in (404, 410):
                         await S.pool.execute("delete from app.crm_gcal where object_id=$1 and kind=$2", oid, k)
         except Exception as e:
+            pending.add(oid)
             S.log.warning(f"gcal push {oid}: {e!r}")
 
 
@@ -199,7 +206,20 @@ async def cleanup_deleted():
 
 def push(oid):
     if enabled():
+        if not HEALTH["ok"]:
+            pending.add(oid)  # Google is not answering: keep it for later instead of failing quietly
+            return
         asyncio.create_task(sync_object(oid))
+
+
+async def resync_upcoming():
+    """After a reconnect: make every upcoming visit in Google match the CRM (updates, re-creates deleted ones)."""
+    pending.clear()
+    for r in await S.pool.fetch("""select id from app.crm_objects where status<>'cancelled'
+                                   and (inspection_date >= current_date - 1 or reinspection_date >= current_date - 1)"""):
+        await sync_object(r["id"])
+    await resync_all()
+    S.log.info("gcal: upcoming visits resynced")
 
 
 # ─────────────────────────────── pull ───────────────────────────────
@@ -386,9 +406,15 @@ async def loop():
     while True:
         if enabled():
             try:
+                was_ok = HEALTH["ok"]
                 await pull_once()
+                if pending and HEALTH["ok"]:
+                    for oid in list(pending):
+                        pending.discard(oid)
+                        await sync_object(oid)
             except Exception as e:
-                S.log.warning(f"gcal pull: {e!r}")
+                if HEALTH["ok"] or was_ok:
+                    S.log.warning(f"gcal pull: {e!r}")
         await asyncio.sleep(120)
 
 

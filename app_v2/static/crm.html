@@ -338,7 +338,7 @@ async function dashboard() {
         const a = d.pulse.now[k], b = d.pulse.prev[k], df = a - b;
         return `<div><b>${N(a)}</b><span>${n}</span><em class="${df > 0 ? 'grn' : df < 0 ? 'red' : 'mu'}">${df > 0 ? '▲ ' + N(df) : df < 0 ? '▼ ' + N(-df) : '='} <span class="mu">vs ${N(b)}</span></em></div>`; }).join('')}</div></section>
     <section class="card"><div class="row" style="margin-bottom:6px"><h2>Needs attention</h2><span class="sub">${d.alerts.length ? d.alerts.length + ' things will go wrong unless someone acts' : ''}</span></div>
-      ${d.alerts.length ? d.alerts.map((x) => `<div class="al l${x.lvl} click" onclick="${x.unpaid ? `document.getElementById('unpaid').scrollIntoView({behavior:'smooth'})` : x.person ? `state.taskWho='${x.person}';go('tasks')` : x.id ? `go('object','${x.id}')` : `go('objects')`}">
+      ${d.alerts.length ? d.alerts.map((x) => `<div class="al l${x.lvl} click" onclick="${x.cal ? `go('calendar')` : x.unpaid ? `document.getElementById('unpaid').scrollIntoView({behavior:'smooth'})` : x.person ? `state.taskWho='${x.person}';go('tasks')` : x.id ? `go('object','${x.id}')` : `go('objects')`}">
         <span class="ai">${x.icon}</span><div class="ab"><div>${x.obj ? `<b>${esc(x.obj)}</b> · ` : ''}${esc(x.title)}</div>${x.detail ? `<div class="sub">${esc(x.detail)}</div>` : ''}<div class="ad">→ ${esc(x.do)}</div></div></div>`).join('')
         : '<div class="sub">All clear — nothing is about to slip. 👍</div>'}</section>
     <section class="card" id="unpaid"><div class="row" style="margin-bottom:6px"><h2>Not paid yet</h2><span class="sub">${d.collectList.length} projects${own && d.collect ? ` · ${N(d.collect.amount)} AED` : ''}</span></div>
@@ -943,10 +943,11 @@ window.gcal = async (rotate) => {
 function drawGcal(gs) {
   const el = $('#gst'); if (!el) return;
   const own = ME.role === 'owner';
-  if (gs.connected) el.innerHTML = `<span class="chip">✓ Synced with Google Calendar · ${esc(gs.calendar)}</span>${own ? ' <a href="#" onclick="gcalPick();return false" class="sub">change</a>' : ''}`;
+  if (gs.broken) el.innerHTML = `<span class="chip red">⚠ Google Calendar disconnected — visits are not reaching it${gs.waiting ? ` · ${gs.waiting} waiting` : ''}</span> ${own ? '<button class="btn sm pri" onclick="gcalConnect()">Reconnect Google Calendar</button>' : '<span class="sub">ask the owner to reconnect</span>'}`;
+  else if (gs.connected) el.innerHTML = `<span class="chip">✓ Synced with Google Calendar · ${esc(gs.calendar)}</span>${own ? ' <a href="#" onclick="gcalPick();return false" class="sub">change</a>' : ''}`;
   else if (own) el.innerHTML = `<button class="btn sm pri" onclick="gcalConnect()">Connect Google Calendar</button>`;
   else el.innerHTML = `<button class="btn sm gh" onclick="gcal()">Add to my calendar</button>`;
-  if (own && gs.signedIn && !gs.connected && !state.pickShown) { state.pickShown = true; gcalPick(); }
+  if (own && gs.signedIn && !gs.connected && !gs.broken && !state.pickShown) { state.pickShown = true; gcalPick(); }
 }
 window.gcalConnect = async () => {
   const gs = await api('/api/crm/gcal/status');
