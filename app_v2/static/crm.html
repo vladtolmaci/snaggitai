@@ -140,7 +140,7 @@ input.pl:hover,.er input:hover{border-color:var(--line)}input.pl:focus,.er input
 .pbar2{position:relative;height:10px;border-radius:5px;background:var(--line);margin:6px 0}.pbar2 i{display:block;height:100%;border-radius:5px}.pbar2 i.g{background:var(--g)}.pbar2 i.a{background:#F59E00}
 .pbar2 em{position:absolute;top:-3px;width:2px;height:16px;background:var(--tx)}
 .dtoday{display:flex;gap:12px;align-items:center;padding:14px 18px;margin:12px 0;text-decoration:none;color:inherit}
-.fl{display:grid;grid-template-columns:minmax(120px,1.2fr) minmax(0,2fr) 90px 150px;gap:12px;align-items:center;padding:7px 0;border-top:1px solid var(--line)}
+.fl{display:grid;grid-template-columns:minmax(120px,1.2fr) minmax(0,2fr) 90px 0;gap:12px;align-items:center;padding:7px 0;border-top:1px solid var(--line)}
 .fl .fb{display:flex;align-items:center;gap:8px}.fl .fb i{display:block;height:10px;border-radius:5px;background:var(--g);min-width:2px}.fl .fd{font-size:13px;color:var(--mu);text-align:right}
 @media (max-width:760px){.kpis{grid-template-columns:1fr 1fr!important}.kpis .kpi .v{font-size:22px}.fl{grid-template-columns:1fr 1fr;row-gap:2px}.fl .fd{text-align:left}.dm .dbig{font-size:28px}}
 .grid2{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px 16px}
@@ -282,11 +282,19 @@ async function dashboard() {
   ${money}
   <section class="card"><div class="row" style="margin-bottom:8px"><h2>Where projects are</h2><span class="sub">· days on the step now (average / longest)</span><div class="sp"></div><a href="#objects">Board</a></div>
     ${d.flow.map((x) => `<div class="fl click" onclick="go('objects')"><span class="fn">${esc(x.name)}</span><span class="fb"><i style="width:${x.count / mx * 100}%"></i><b>${x.count}</b></span>
-      <span class="fd">${x.count ? `${x.avg} / ${x.max} d` : '—'}</span><span class="fs">${x.stuck ? `<span class="chip red">${x.stuck} stuck &gt; ${x.limit} d</span>` : ''}</span></div>`).join('')}</section>
+      <span class="fd">${x.count ? `${x.avg} / ${x.max} d` : '—'}</span><span class="fs"></span></div>`).join('')}</section>
   <div class="cols">
-    <section class="card" style="flex:2 1 520px"><div class="row" style="margin-bottom:6px"><h2>Stuck</h2><span class="sub">${d.stuckTotal} projects longer than usual on their step</span></div>
-      ${d.stuck.length ? d.stuck.map((x) => `<div class="li click" onclick="go('object','${x.id}')"><span><b>${esc(x.obj)}</b> <span class="sub">· ${esc(x.stage)}${x.why ? ' · missing ' + esc(x.why) : ''}</span></span>
-        <span><b class="${x.over > 7 ? 'red' : 'amb'}">${x.days} d</b> <span class="sub">${esc(x.owner || 'no owner')}</span></span></div>`).join('') : '<div class="sub">Nothing stuck. 👍</div>'}</section>
+    <div style="flex:2 1 520px;display:flex;flex-direction:column;gap:16px">
+    ${d.ready.length ? `<section class="card"><div class="row" style="margin-bottom:6px"><h2>Ready to close</h2><span class="sub">everything is in — close it in the card</span></div>
+      ${d.ready.map((x) => `<div class="li click" onclick="go('object','${x.id}')"><span><b>${esc(x.obj)}</b> <span class="sub">· ${esc(x.what)}</span></span><span class="grn">Open →</span></div>`).join('')}</section>` : ''}
+    <section class="card"><div class="row" style="margin-bottom:6px"><h2>Developers fixing defects</h2><span class="sub">who to push</span></div>
+      <div class="li sub"><span>Developer · units</span><span>last answer</span></div>
+      ${d.devs.length ? d.devs.map((x) => `<div class="li"><span><b>${esc(x.dev)}</b> <span class="sub">· ${x.units} unit${x.units > 1 ? 's' : ''}${x.late ? ` · <b class="red">${x.late} chase late</b>` : ''}${x.never ? ` · ${x.never} never chased` : ''}</span></span>
+        <span class="sub" style="text-align:right">${x.last == null ? '<b class="amb">no contact logged</b>' : `${x.last ? x.last + ' d ago' : 'today'}${x.lastRes ? ' · ' + esc(x.lastRes) : ''}`}</span></div>`).join('') : '<div class="sub">No projects with the developer now.</div>'}</section>
+    <section class="card"><div class="row" style="margin-bottom:6px"><h2>Not paid yet</h2><span class="sub">${d.collectList.length} projects${own && d.collect ? ` · ${N(d.collect.amount)} AED` : ''}</span></div>
+      ${d.collectList.length ? d.collectList.map((x) => `<div class="li click" onclick="go('object','${x.id}')"><span><b>${esc(x.obj)}</b> <span class="sub">· ${esc(x.client || '')}${x.client ? ' · ' : ''}${esc(x.stage)}</span></span>
+        <span>${x.aed != null ? (x.aed ? `<b>${N(x.aed)}</b> ` : '<b class="amb">no price</b> ') : ''}<span class="sub">${x.days} d</span></span></div>`).join('') : '<div class="sub">Everyone has paid. 👍</div>'}</section>
+    </div>
     <section class="card" style="flex:1 1 300px"><h2 style="margin-bottom:6px">Team</h2>
       <div class="li sub"><span>Who</span><span>open · <span class="red">late</span> · done 7 d</span></div>
       ${d.team.filter((x) => x.open || x.done7 || x.late).map((x) => `<div class="li"><span>${esc(x.name)}</span><span>${x.open} · <b class="${x.late ? 'red' : 'mu'}">${x.late}</b> · <span class="grn">${x.done7}</span></span></div>`).join('') || '<div class="sub">No tasks yet.</div>'}

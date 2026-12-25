@@ -1550,12 +1550,48 @@ async def dashboard(req: Request, _u: dict = None):
                                  (select count(*) from app.crm_tasks d where d.done_by=x.id and d.done_at > now() - interval '7 days') done7
                                from app.inspectors x left join app.crm_tasks t on t.assignee_id=x.id
                                where x.approved group by x.id order by late desc, open desc""")
+    # money still to come in, oldest first
+    collect_list = sorted(({"id": o["id"], "obj": f"{o['building']} · {o['unit']}", "client": (o.get("client") or {}).get("name"), "stage": o["stageName"],
+                            "aed": float(raw[uuid.UUID(o["id"])]["package_price"] or 0) if u["crm"] == "owner" else None,
+                            "days": (datetime.now(DUBAI) - raw[uuid.UUID(o["id"])]["created_at"].astimezone(DUBAI)).days}
+                           for o in objs if not raw[uuid.UUID(o["id"])]["paid"]), key=lambda x: -x["days"])
+    # projects the CRM says can move on right now
+    ready = [{"id": r["object_id"].hex, "obj": f"{r['building']} · {r['unit']}", "what": r["title"].split(" — ")[0]} for r in await S.pool.fetch(
+        """select t.object_id, t.title, o.building, o.unit from app.crm_tasks t join app.crm_objects o on o.id=t.object_id
+           where t.done_at is null and t.auto_key='close' and o.status='active' order by t.due""")]
+    # developers fixing defects: how many units each holds and when we last heard from them
+    devs = {}
+    for r in await S.pool.fetch("""select o.id, coalesce(nullif(o.developer, ''), 'Unknown') dev,
+                                     (select max(done_at) from app.crm_tasks d where d.object_id=o.id and d.auto_key='followup' and d.done_at is not null
+                                        and coalesce(d.result, '') not like 'Done · checked%') last_at,
+                                     (select result from app.crm_tasks d where d.object_id=o.id and d.auto_key='followup' and d.done_at is not null
+                                        and coalesce(d.result, '') not like 'Done · checked%' order by done_at desc limit 1) last_res,
+                                     (select due from app.crm_tasks d where d.object_id=o.id and d.auto_key='followup' and d.done_at is null) next_due,
+                                     (select max(created_at) from app.crm_events e where e.object_id=o.id and e.kind='stage') since
+                                   from app.crm_objects o where o.status='active' and (o.kind, o.stage) in (('handover', 4), ('care', 3))"""):
+        m = re.search(r"\(([^)]+)\)", r["dev"])  # "Invest Group Overseas (IGO)" -> IGO
+        name = re.sub(r"\s+(holding|properties|developers?|real estate)$", "", (m.group(1) if m else r["dev"]).strip(), flags=re.I)
+        name = name if name.upper() != name or len(name) <= 4 else name.title()
+        d = devs.setdefault(name.lower(), {"dev": name, "units": 0, "late": 0, "never": 0, "last": None, "lastRes": None, "longest": 0})
+        d["units"] += 1
+        if r["next_due"] and r["next_due"] < t:
+            d["late"] += 1
+        if not r["last_at"]:
+            d["never"] += 1
+        elif not d["last"] or r["last_at"] > d["last"]:
+            d["last"], d["lastRes"] = r["last_at"], r["last_res"]
+        if r["since"]:
+            d["longest"] = max(d["longest"], (datetime.now(DUBAI) - r["since"].astimezone(DUBAI)).days)
+    devlist = sorted(devs.values(), key=lambda d: (-d["late"], -d["units"]))
+    for d in devlist:
+        d["last"] = (datetime.now(DUBAI) - d["last"].astimezone(DUBAI)).days if d["last"] else None
     out = {"counts": {"active": len(objs), "handover": sum(o["kind"] == "handover" for o in objs),
                       "inspection": sum(o["kind"] == "inspection" for o in objs), "care": sum(o["kind"] == "care" for o in objs),
                       "missing": len({a["id"] for a in attention if a["level"] == 3}),
                       "overdue": len({a["id"] for a in attention if a["level"] == 2}), "closedMonth": closed_month},
            "pipeline": pipe, "attention": attention[:50], "week": week["events"][:30],
            "flow": flow, "stuck": stuck[:12], "stuckTotal": len(stuck),
+           "collectList": collect_list[:15], "ready": ready[:10], "devs": devlist[:12],
            "team": [{"name": r["name"], "role": r["role"], "open": r["open"], "late": r["late"], "done7": r["done7"]} for r in tk]}
     if u["crm"] in ("owner", "admin"):
         unpaid = [r for r in raw.values() if not r["paid"]]
