@@ -1706,6 +1706,59 @@ async def pulse(u):
             "prev": {k: float(v) if v is not None else None for k, v in prev.items()}}
 
 
+async def alerts():
+    """Things that will go wrong unless someone acts — each with who and what to do."""
+    t = today()
+    out = []
+    # visits in the next 2 days that are not ready
+    for r in await S.pool.fetch("""select o.id, o.building, o.unit, v.k, v.d, v.tm, o.inspector_id from app.crm_objects o,
+                                     lateral (values ('Inspection', o.inspection_date, o.inspection_time), ('Re-inspection', o.reinspection_date, o.reinspection_time)) v(k, d, tm)
+                                   where o.status='active' and v.d between $1 and $2 and (o.inspector_id is null or coalesce(v.tm, '') = '')
+                                   order by v.d""", t, t + timedelta(days=2)):
+        miss = " and ".join(x for x in ["no inspector" if not r["inspector_id"] else "", "no time" if not r["tm"] else ""] if x)
+        out.append({"lvl": 3, "icon": "🚗", "id": r["id"].hex, "obj": f"{r['building']} · {r['unit']}",
+                    "title": f"{r['k']} {'today' if r['d'] == t else 'tomorrow' if r['d'] == t + timedelta(days=1) else r['d'].strftime('%d %b')} — {miss}",
+                    "do": "Set it in the project"})
+    # tasks pushed again and again
+    for r in await S.pool.fetch("""select t.id, t.title, t.moved, t.move_reason, t.object_id, o.building, o.unit, x.name from app.crm_tasks t
+                                   left join app.crm_objects o on o.id=t.object_id left join app.inspectors x on x.id=t.assignee_id
+                                   where t.done_at is null and t.moved >= 2 order by t.moved desc limit 8"""):
+        out.append({"lvl": 2, "icon": "↪", "id": r["object_id"].hex if r["object_id"] else None,
+                    "obj": f"{r['building']} · {r['unit']}" if r["building"] else None,
+                    "title": f"{r['title'].split(' — ')[0]} — moved {r['moved']}× by {r['name'] or 'nobody'}",
+                    "detail": f"Last reason: {r['move_reason']}" if r["move_reason"] else None, "do": "Decide: do it, give it to someone else, or drop it"})
+    # developer not answering
+    for r in await S.pool.fetch("""select o.id, o.building, o.unit, o.developer, count(*) n from app.crm_objects o
+                                   join lateral (select result from app.crm_tasks d where d.object_id=o.id and d.auto_key='followup' and d.done_at is not null
+                                                 and coalesce(d.result, '') not like 'Done · checked%' order by d.done_at desc limit 3) l on true
+                                   where o.status='active' and l.result ilike '%no answer%' group by 1,2,3,4 having count(*) >= 2"""):
+        out.append({"lvl": 2, "icon": "📵", "id": r["id"].hex, "obj": f"{r['building']} · {r['unit']}",
+                    "title": f"{r['developer'] or 'Developer'} did not answer {r['n']} times in a row", "do": "Escalate: email the handover team or visit"})
+    # visit done but client has not paid
+    up = await S.pool.fetch("""select id, building, unit, client_name, inspection_date from app.crm_objects
+                               where status='active' and not paid and inspection_date < $1 order by inspection_date""", t)
+    if len(up) == 1:
+        r = up[0]
+        out.append({"lvl": 3, "icon": "💳", "id": r["id"].hex, "obj": f"{r['building']} · {r['unit']}",
+                    "title": f"Inspected {(t - r['inspection_date']).days} d ago, {r['client_name'] or 'client'} has not paid", "do": "Collect before sending more work"})
+    elif up:
+        r = up[0]
+        out.append({"lvl": 3, "icon": "💳", "unpaid": True, "title": f"{len(up)} clients inspected but not paid",
+                    "detail": f"oldest: {r['building']} · {r['unit']}, {(t - r['inspection_date']).days} d · " + ", ".join(f"{x['building']} {x['unit']}" for x in up[1:6]) + (" …" if len(up) > 6 else ""),
+                    "do": "Collect before sending more work — list below"})
+    # people falling behind
+    for r in await S.pool.fetch("""select x.id, x.name, count(*) n, max($1 - t.due) worst from app.crm_tasks t join app.inspectors x on x.id=t.assignee_id
+                                   where t.done_at is null and t.due < $1 - 3 group by 1,2 having count(*) >= 3 order by n desc""", t):
+        out.append({"lvl": 1, "icon": "👤", "person": r["id"].hex, "title": f"{r['name']} has {r['n']} tasks more than 3 days late",
+                    "detail": f"oldest {r['worst']} d", "do": "Look at the day plan together"})
+    # projects nobody owns
+    n = await S.pool.fetchval("select count(*) from app.crm_objects where status='active' and owner_id is null")
+    if n:
+        out.append({"lvl": 1, "icon": "❔", "title": f"{n} project{'s' if n > 1 else ''} without an owner", "do": "Give them an owner on the board", "board": True})
+    out.sort(key=lambda x: -x["lvl"])
+    return out
+
+
 async def feed():
     """What the team did in the last 24 hours: steps, calls, comments, tasks closed by people."""
     rows = await S.pool.fetch("""select e.object_id, e.kind, e.channel, e.body, e.created_at, x.name, o.building, o.unit
@@ -1825,7 +1878,7 @@ async def dashboard(req: Request, _u: dict = None):
            "flow": flow, "stuck": stuck[:12], "stuckTotal": len(stuck),
            "collectList": collect_list[:15], "ready": ready[:10], "devs": devlist[:12],
            "team": [{"id": r["id"].hex, "name": r["name"], "role": r["role"], "open": r["open"], "late": r["late"], "done7": r["done7"]} for r in tk],
-           "pulse": await pulse(u), "feed": await feed()}
+           "pulse": await pulse(u), "alerts": await alerts()}
     if u["crm"] in ("owner", "admin"):
         unpaid = [r for r in raw.values() if not r["paid"]]
         out["collect"] = {"count": len(unpaid), "amount": round(sum(float(r["package_price"] or 0) for r in unpaid), 2) if u["crm"] == "owner" else None}

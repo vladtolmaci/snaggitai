@@ -158,6 +158,8 @@ input.pl:hover,.er input:hover{border-color:var(--line)}input.pl:focus,.er input
 .fr{min-width:0;margin:0 0 6px 34px;padding:8px 10px;border-radius:10px;background:#F7F8F7}.fr:hover{background:#EEF3F0}.frh{display:flex;justify-content:space-between;gap:8px;font-size:14px}
 .fa{display:flex;gap:8px;align-items:baseline;font-size:13px;margin-top:3px}.fi{width:20px;text-align:center;flex:none}.ft{color:var(--mu);overflow:hidden;min-width:0;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical}
 .fi-stage+.ft{color:var(--tx)}@media (max-width:760px){.fr{margin-left:0}}
+.al{display:flex;gap:10px;padding:10px 12px;border-radius:12px;margin-bottom:8px;background:#F7F8F7;border-left:4px solid #CFD8D3}.al:hover{filter:brightness(.98)}
+.al.l3{background:#FDF1F0;border-left-color:#C62828}.al.l2{background:#FFF8E6;border-left-color:#F59E00}.al .ai{font-size:18px;line-height:22px}.al .ab{min-width:0;font-size:14px}.al .ad{font-size:13px;color:var(--gd);margin-top:3px;font-weight:500}
 .grid2{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px 16px}
 .f{display:flex;flex-direction:column;gap:6px;font-size:13px}
 .f input,.f select,.f textarea{height:44px;border:1px solid #CFD8D3;border-radius:10px;padding:0 12px;font-size:14px;background:#fff;width:100%}
@@ -306,9 +308,11 @@ async function dashboard() {
       <div class="pulse">${[['New deals', 'new'], ['Visits', 'visits'], ['Closed', 'closed'], ['Tasks done by people', 'tasks'], ...(own ? [['Paid, AED', 'paid']] : [])].map(([n, k]) => {
         const a = d.pulse.now[k], b = d.pulse.prev[k], df = a - b;
         return `<div><b>${N(a)}</b><span>${n}</span><em class="${df > 0 ? 'grn' : df < 0 ? 'red' : 'mu'}">${df > 0 ? '▲ ' + N(df) : df < 0 ? '▼ ' + N(-df) : '='} <span class="mu">vs ${N(b)}</span></em></div>`; }).join('')}</div></section>
-    <section class="card"><div class="row" style="margin-bottom:6px"><h2>Last 24 hours</h2><span class="sub">by person · by project</span></div>
-      ${feedHtml(d.feed)}</section>
-    <section class="card"><div class="row" style="margin-bottom:6px"><h2>Not paid yet</h2><span class="sub">${d.collectList.length} projects${own && d.collect ? ` · ${N(d.collect.amount)} AED` : ''}</span></div>
+    <section class="card"><div class="row" style="margin-bottom:6px"><h2>Needs attention</h2><span class="sub">${d.alerts.length ? d.alerts.length + ' things will go wrong unless someone acts' : ''}</span></div>
+      ${d.alerts.length ? d.alerts.map((x) => `<div class="al l${x.lvl} click" onclick="${x.unpaid ? `document.getElementById('unpaid').scrollIntoView({behavior:'smooth'})` : x.person ? `state.taskWho='${x.person}';go('tasks')` : x.id ? `go('object','${x.id}')` : `go('objects')`}">
+        <span class="ai">${x.icon}</span><div class="ab"><div>${x.obj ? `<b>${esc(x.obj)}</b> · ` : ''}${esc(x.title)}</div>${x.detail ? `<div class="sub">${esc(x.detail)}</div>` : ''}<div class="ad">→ ${esc(x.do)}</div></div></div>`).join('')
+        : '<div class="sub">All clear — nothing is about to slip. 👍</div>'}</section>
+    <section class="card" id="unpaid"><div class="row" style="margin-bottom:6px"><h2>Not paid yet</h2><span class="sub">${d.collectList.length} projects${own && d.collect ? ` · ${N(d.collect.amount)} AED` : ''}</span></div>
       ${d.collectList.length ? d.collectList.map((x) => `<div class="li click" onclick="go('object','${x.id}')"><span><b>${esc(x.obj)}</b> <span class="sub">· ${esc(x.client || '')}${x.client ? ' · ' : ''}${esc(x.stage)}</span></span>
         <span>${x.aed != null ? (x.aed ? `<b>${N(x.aed)}</b> ` : '<b class="amb">no price</b> ') : ''}<span class="sub">${x.days} d</span></span></div>`).join('') : '<div class="sub">Everyone has paid. 👍</div>'}</section>
     </div>
