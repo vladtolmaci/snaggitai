@@ -419,7 +419,7 @@ Action types:
 - task_done: an open task or developer follow-up is done (task number). Put what was learned (e.g. what the developer said) in text.
   If they say when to do it again or chase again ("перезвонить в понедельник", "follow up next week"), put that date in due.
   "I spoke to the developer about <project>" = the open "Developer follow-up" task of that project.
-- task_move: move an open task to another date (task number, due)
+- task_move: move an open task to another date (task number, due; put WHY it moves in text, e.g. "client away until Monday"; if no reason was said, text = "")
 - visit: set the inspection or re-inspection (de-snagging) date and time of a project (visit, date, time HH:MM if said)
 - paid: client paid / has not paid (paid true/false)
 - agreement: make the client agreement (договор) PDF for a project
@@ -498,7 +498,7 @@ def _resolve(acts, projects, tasks, team):
         elif t == "task_done" and tk:
             x["due"] = d("due"); ok.append(x)
         elif t == "task_move" and tk and d("due"):
-            x["due"] = d("due"); ok.append(x)
+            x["due"] = d("due"); x["text"] = (a.get("text") or "").strip(); ok.append(x)
         elif t == "visit" and p and d("date"):
             tm = (a.get("time") or "").strip()[:5]
             x.update(visit=a.get("visit") or "inspection", date=d("date"), time=tm if re.fullmatch(r"([01]\d|2[0-3]):[0-5]\d", tm) else "")
@@ -533,7 +533,7 @@ def _line(x):
         return (f"✅ Done: {html.escape(x['task']['title'])}{where}" + (f"\n     Result: {html.escape(x['text'])}" if x["text"] else "")
                 + (f"\n     Next: {x['due']}" if x.get("due") else ""))
     if t == "task_move":
-        return f"↪️ Move: {html.escape(x['task']['title'])} → {x['due']}"
+        return f"↪️ Move: {html.escape(x['task']['title'])} → {x['due']}" + (f"\n     Why: {html.escape(x['text'])}" if x.get("text") else "\n     Why: not said")
     if t == "visit":
         return f"🗓 {'Re-inspection' if x['visit'] == 'reinspection' else 'Inspection'} · {_pl(x['p'])}: {x['date']}" + (f" {x['time']}" if x["time"] else "")
     if t == "agreement":
@@ -573,7 +573,7 @@ async def _apply(x, u, made=None):
     elif t == "task_done":
         await crm.do_patch_task(x["task"]["id"], {"done": True, "result": x["text"], "next": x.get("due")}, u)
     elif t == "task_move":
-        await crm.do_patch_task(x["task"]["id"], {"due": x["due"]}, u)
+        await crm.do_patch_task(x["task"]["id"], {"due": x["due"], "reason": x.get("text") or "said in the assistant, no reason given"}, u)
     elif t == "visit":
         k = "reinspection" if x["visit"] == "reinspection" else "inspection"
         await crm.do_patch_object(x["p"]["id"], {f"{k}Date": x["date"], f"{k}Time": x["time"]}, u)

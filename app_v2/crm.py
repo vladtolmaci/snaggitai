@@ -1161,7 +1161,8 @@ def task_ser(t):
             "kind": t["kind"], "result": t["result"], "channel": t["channel"], "note": t.get("note") if hasattr(t, "get") else t["note"],
             "auto": t["auto_key"], "created": iso(t["created_at"].astimezone(DUBAI).date()) if t["created_at"] else None,
             "doneAt": iso(t["done_at"].astimezone(DUBAI).date()) if t["done_at"] else None,
-            "assignee": t["name"], "assigneeId": t["assignee_id"].hex if t["assignee_id"] else None, "done": bool(t["done_at"])}
+            "assignee": t["name"], "assigneeId": t["assignee_id"].hex if t["assignee_id"] else None, "done": bool(t["done_at"]),
+            "moved": t["moved"] if "moved" in t.keys() else 0, "moveReason": t["move_reason"] if "move_reason" in t.keys() else None}
 
 
 @router.get("/api/crm/tasks")
@@ -1274,7 +1275,17 @@ async def do_patch_task(tid: uuid.UUID, b: dict, u: dict):
                                        values ($1,$2,$3,$4,$5,$6,$7,$8) on conflict do nothing""",
                                     t["object_id"], t["title"], t["note"], nxt, t["assignee_id"], t["kind"], u["id"], t["auto_key"])
         if "due" in b:
-            await c.execute("update app.crm_tasks set due=$1 where id=$2", date.fromisoformat(b["due"]), tid)
+            nd = date.fromisoformat(b["due"])
+            later = nd > max(t["due"], today())
+            reason = clean(b.get("reason"), 300)
+            if later and not reason:
+                raise HTTPException(400, "Say why it moves")
+            if later:
+                await c.execute("update app.crm_tasks set due=$1, moved=moved+1, move_reason=$3 where id=$2", nd, tid, reason)
+                if t["object_id"]:
+                    await log_event(c, t["object_id"], "system", f"Moved «{t['title']}» to {nd.strftime('%d %b')} — {reason}", u["id"])
+            else:
+                await c.execute("update app.crm_tasks set due=$1 where id=$2", nd, tid)
         if b.get("assigneeId") and u["crm"] in ("owner", "admin"):
             await c.execute("update app.crm_tasks set assignee_id=$1 where id=$2", uuid.UUID(b["assigneeId"]), tid)
         if t["object_id"]:
@@ -1284,6 +1295,186 @@ async def do_patch_task(tid: uuid.UUID, b: dict, u: dict):
     if t["object_id"]:
         await auto_tasks(t["object_id"])
     return {"ok": True, "next": iso(nxt) if nxt else None}
+
+
+# ─────────────────────────────── day plan: what to do when, around the visits ───────────────────────────────
+WORK_FROM, WORK_TO = 9 * 60, 19 * 60
+TASK_MIN = {"pay": 10, "book": 15, "report1": 20, "report2": 20, "dev1": 25, "dev2": 25, "followup": 10, "docs": 10,
+            "handover": 30, "close": 10, None: 15}
+PLAN_PRI = {"pay": 0, "book": 1, "report1": 2, "report2": 2, "dev1": 3, "dev2": 3, "followup": 4, "docs": 5, "handover": 5, "close": 6}
+_plan_ai = {}  # (person, day, task ids) -> (time, ai text)
+
+
+def _mins(s):
+    try:
+        h, m = str(s).strip()[:5].split(":")
+        return int(h) * 60 + int(m)
+    except Exception:
+        return None
+
+
+def _hm(m):
+    return f"{m // 60:02d}:{m % 60:02d}"
+
+
+async def _gcal_busy(day):
+    """Events in the Snaggit Google calendar that the CRM did not put there (meetings etc.). Best effort."""
+    try:
+        if not gcal.enabled():
+            return []
+        a = datetime.combine(day, datetime.min.time(), DUBAI)
+        r = await asyncio.wait_for(gcal._call("GET", f"/calendars/{urllib.parse.quote(gcal.calendar_id())}/events",
+                                               params={"timeMin": a.isoformat(), "timeMax": (a + timedelta(days=1)).isoformat(),
+                                                       "singleEvents": "true", "orderBy": "startTime"}), 5)
+        if r.status_code >= 300:
+            return []
+        ours = {x["event_id"] for x in await S.pool.fetch("select event_id from app.crm_gcal")}
+        out = []
+        for ev in r.json().get("items", []):
+            s, e = ev.get("start", {}).get("dateTime"), ev.get("end", {}).get("dateTime")
+            if ev.get("id") in ours or not s or not e:
+                continue
+            s, e = datetime.fromisoformat(s).astimezone(DUBAI), datetime.fromisoformat(e).astimezone(DUBAI)
+            out.append({"start": s.hour * 60 + s.minute, "end": e.hour * 60 + e.minute, "title": ev.get("summary") or "Busy"})
+        return out
+    except Exception as ex:
+        S.log.info(f"plan gcal: {ex!r}")
+        return []
+
+
+async def _plan_explain(person, day, items, visits, overflow):
+    """Haiku: one line on the shape of the day, and for each task why now + how to do it fast."""
+    from . import inbox
+    if not inbox.enabled() or not items:
+        return {}
+    key = (person, day.isoformat(), tuple(x["id"] for x in items), tuple(x["id"] for x in overflow))
+    hit = _plan_ai.get(key)
+    if hit and time.time() - hit[0] < 1800:
+        return hit[1]
+    facts = {"visits": [{"from": v["from"], "to": v["to"], "what": v["title"]} for v in visits],
+             "plan": [{"id": x["id"], "at": x["from"], "task": x["title"], "project": x.get("object"), "note": x.get("note"),
+                       "days_late": x["late"], "moved_before": x.get("moved") or 0} for x in items],
+             "does_not_fit": [{"task": x["title"], "project": x.get("object")} for x in overflow]}
+    tool = {"name": "day_plan", "description": "Explain the day plan", "input_schema": {"type": "object", "properties": {
+        "summary": {"type": "string", "description": "1-2 short sentences: the shape of the day and the one thing that matters most"},
+        "items": {"type": "array", "items": {"type": "object", "properties": {
+            "id": {"type": "string"}, "why": {"type": "string", "description": "why now, max 80 chars"},
+            "tip": {"type": "string", "description": "how to get it done fast: who to call / what to send / what to say, max 120 chars"}},
+            "required": ["id", "why", "tip"]}}}, "required": ["summary", "items"]}}
+    import httpx
+    if inbox._ai is None:
+        inbox._ai = httpx.AsyncClient(timeout=httpx.Timeout(90, connect=10))
+    try:
+        r = await inbox._ai.post("https://api.anthropic.com/v1/messages", json={
+            "model": inbox.MODEL, "max_tokens": 1800, "tools": [tool], "tool_choice": {"type": "tool", "name": "day_plan"},
+            "messages": [{"role": "user", "content": "You plan the working day of someone at Snaggit, a Dubai property snagging company "
+                          "(inspections of new apartments before handover, chasing developers to fix defects, collecting client documents and payments). "
+                          "English, plain and short. Never invent facts beyond the JSON.\n" + json.dumps(facts, ensure_ascii=False, default=str)}]},
+            headers={"x-api-key": os.environ["ANTHROPIC_API_KEY"], "anthropic-version": "2023-06-01"})
+        if r.status_code >= 300:
+            raise RuntimeError(f"HTTP {r.status_code}")
+        out = next((b.get("input") or {} for b in r.json().get("content", []) if b.get("type") == "tool_use"), {})
+        res = {"summary": out.get("summary"), "items": {i.get("id"): i for i in out.get("items", []) if i.get("id")}}
+        _plan_ai[key] = (time.time(), res)
+        if len(_plan_ai) > 200:
+            _plan_ai.clear()
+        return res
+    except Exception as ex:
+        S.log.warning(f"plan AI: {ex!r}")
+        return {}
+
+
+WHY = {"pay": "Money first — the client has not paid yet", "book": "Nothing moves until the visit is booked",
+       "report1": "The visit is done; the client waits for the report", "report2": "The re-inspection is done; send the report",
+       "dev1": "Defects must be in the developer's system before they start", "dev2": "Log the re-inspection so the developer fixes the rest",
+       "followup": "Keep the developer moving on the defects", "docs": "Missing papers hold the project", "handover": "Handover is close — papers decide the date",
+       "close": "Everything is in — close it and free the pipeline"}
+
+
+@router.get("/api/crm/plan")
+async def day_plan(req: Request, p: str = "me", day: str = "", later: str = ""):
+    u = await who(req)
+    if u["crm"] not in ("owner", "admin", "inspector"):
+        raise HTTPException(403, "not allowed")
+    pid = u["id"] if p in ("", "me") or u["crm"] == "inspector" else uuid.UUID(p)
+    d = date.fromisoformat(day) if day else today()
+    person = await S.pool.fetchrow("select id, name from app.inspectors where id=$1", pid)
+    if not person:
+        raise HTTPException(404, "no such person")
+    now = datetime.now(DUBAI)
+    start = max(WORK_FROM, (now.hour * 60 + now.minute + 4) // 5 * 5) if d == now.date() else WORK_FROM
+    # busy: their visits (with the drive there and back) and other calendar events
+    visits = []
+    for r in await S.pool.fetch("""select o.id, o.building, o.unit, o.ptype, v.k, v.t, v.e from app.crm_objects o,
+                                     lateral (values ('Inspection', o.inspection_date, o.inspection_time, o.inspection_end),
+                                                     ('Re-inspection', o.reinspection_date, o.reinspection_time, o.reinspection_end)) v(k, dd, t, e)
+                                   where o.status='active' and o.inspector_id=$1 and v.dd=$2""", pid, d):
+        a = _mins(r["t"])
+        b = _mins(r["e"])
+        if a is None:
+            a, b, note = 10 * 60, 13 * 60, "time not set — keeping 10:00–13:00"
+        else:
+            b, note = b or a + (180 if r["k"] == "Inspection" else 120), None
+        visits.append({"id": r["id"].hex, "from": _hm(a), "to": _hm(b), "a": a - 45, "b": b + 30, "title": f"{r['k']} · {r['building']} · {r['unit']}",
+                       "ptype": r["ptype"], "note": note, "objectId": r["id"].hex, "type": "visit"})
+    other = [{"a": x["start"], "b": x["end"], "from": _hm(x["start"]), "to": _hm(x["end"]), "title": x["title"], "type": "busy"} for x in await _gcal_busy(d)]
+    busy = sorted(visits + other, key=lambda x: x["a"])
+    # free windows
+    free, cur = [], start
+    for x in busy:
+        if x["a"] > cur:
+            free.append([cur, min(x["a"], WORK_TO)])
+        cur = max(cur, x["b"])
+    if cur < WORK_TO:
+        free.append([cur, WORK_TO])
+    free = [w for w in free if w[1] - w[0] >= 10]
+    # what to do: their open tasks due by that day, most urgent first
+    rows = await S.pool.fetch("""select t.*, o.building, o.unit, o.client_name, o.client_phone, o.developer from app.crm_tasks t
+                                 left join app.crm_objects o on o.id=t.object_id
+                                 where t.done_at is null and t.assignee_id=$1 and t.due <= $2""", pid, d)
+    lat = set(x for x in later.split(",") if x)
+    rows = sorted(rows, key=lambda r: (r["id"].hex in lat, -min((d - r["due"]).days, 30) // 7, PLAN_PRI.get(r["auto_key"], 2), r["due"]))
+    items, overflow = [], []
+    wins = [list(w) for w in free]
+    for r in rows:
+        need = TASK_MIN.get(r["auto_key"], 15)
+        w = next((w for w in wins if w[1] - w[0] >= need), None)
+        x = {"id": r["id"].hex, "title": r["title"].split(" — ")[0], "note": r["note"], "auto": r["auto_key"], "kind": r["kind"],
+             "object": f"{r['building']} · {r['unit']}" if r["building"] else None, "objectId": r["object_id"].hex if r["object_id"] else None,
+             "late": (d - r["due"]).days, "mins": need, "moved": r["moved"] if "moved" in r.keys() else 0,
+             "moveReason": r["move_reason"] if "move_reason" in r.keys() else None,
+             "phone": r["client_phone"] if r["auto_key"] in ("pay", "docs", "book", "handover") else None, "client": r["client_name"]}
+        if not w:
+            overflow.append(x)
+            continue
+        x["a"], x["b"] = w[0], w[0] + need
+        x["from"], x["to"] = _hm(x["a"]), _hm(x["b"])
+        w[0] += need
+        items.append(x)
+    ai = await _plan_explain(person["id"].hex, d, items, visits, overflow)
+    for x in items:
+        e = (ai.get("items") or {}).get(x["id"]) or {}
+        x["why"] = e.get("why") or WHY.get(x["auto"], "Due " + ("today" if x["late"] <= 0 else f"{x['late']} d ago"))
+        x["tip"] = e.get("tip")
+    # timeline: visits, busy, tasks and the free time left
+    tl = [dict(v, a=_mins(v["from"]), b=_mins(v["to"])) for v in busy] + [dict(x, type="task") for x in items]
+    tl.sort(key=lambda x: x["a"])
+    left = sum(w[1] - w[0] for w in wins)
+    for w in wins:
+        if w[1] - w[0] >= 30:
+            tl.append({"type": "free", "a": w[0], "b": w[1], "from": _hm(w[0]), "to": _hm(w[1])})
+    tl.sort(key=lambda x: (x["a"], x["type"] != "visit"))
+    nowm = now.hour * 60 + now.minute if d == now.date() else -1
+    cur_task = next((x for x in items if x["b"] > nowm), None)
+    visit_min = sum(_mins(v["to"]) - _mins(v["from"]) for v in visits)
+    reason = None
+    if overflow:
+        reason = (f"No free time left on {d.strftime('%d %b')}: " + (f"{visit_min // 60} h {visit_min % 60:02d} of visits, " if visits else "")
+                  + f"{len(items)} more urgent tasks planned first")
+    return {"person": {"id": person["id"].hex, "name": person["name"]}, "day": d.isoformat(), "workFrom": _hm(WORK_FROM), "workTo": _hm(WORK_TO),
+            "summary": ai.get("summary"), "timeline": tl, "now": cur_task["id"] if cur_task else None,
+            "overflow": overflow, "overflowReason": reason, "visitMinutes": visit_min,
+            "taskMinutes": sum(x["mins"] for x in items), "freeLeft": left, "ai": bool(ai)}
 
 
 @router.get("/api/crm/calendar")
