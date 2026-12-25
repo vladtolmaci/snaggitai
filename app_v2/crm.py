@@ -175,6 +175,11 @@ async def page():
     return FileResponse(os.path.join(S.STATIC, "crm.html"), headers={"Cache-Control": "no-cache"})
 
 
+@router.get("/privacy")
+async def privacy_page():  # public: Google's OAuth consent screen links here
+    return FileResponse(os.path.join(S.STATIC, "privacy.html"), headers={"Cache-Control": "public, max-age=3600"})
+
+
 @router.get("/api/crm/config")
 async def config():
     bot = getattr(getattr(S.tg, "bot", None), "username", None)
