@@ -1186,7 +1186,7 @@ async def tasks(req: Request, mine: int = 0):
     obj = lambda t: f"{t['building']} · {t['unit']}" if t["building"] else None
     return {"tasks": [{**task_ser(t), "object": obj(t), "client": t["client_name"],
                        "stageName": STAGES[t["okind"]][t["stage"] - 1] if t["okind"] else None} for t in rows],
-            "doneToday": [{**task_ser(t), "object": obj(t), "doneBy": t["name"]} for t in done], "team": team}
+            "doneToday": [{**task_ser(t), "object": obj(t), "doneBy": t["name"], "doneById": t["done_by"].hex if t["done_by"] else None} for t in done], "team": team}
 
 
 @router.post("/api/crm/assist")
@@ -1495,6 +1495,47 @@ async def gcal_disconnect(req: Request):
 
 
 # ─────────────────────────────── dashboard ───────────────────────────────
+async def pulse(u):
+    """This week (from Monday) against the same days of last week."""
+    t = today()
+    a = t - timedelta(days=t.weekday())
+    pa, pz = a - timedelta(days=7), t - timedelta(days=7)
+    async def one(x, z):
+        r = await S.pool.fetchrow("""select
+            (select count(*) from app.crm_objects where status<>'cancelled' and (created_at at time zone 'Asia/Dubai')::date between $1 and $2) new,
+            (select count(*) from app.crm_objects where status<>'cancelled' and (inspection_date between $1 and $2 or reinspection_date between $1 and $2)) visits,
+            (select count(*) from app.crm_events where kind='stage' and body like '%→ Closed%' and (created_at at time zone 'Asia/Dubai')::date between $1 and $2) closed,
+            (select coalesce(sum(package_price), 0) from app.crm_objects where paid and status<>'cancelled' and (paid_at at time zone 'Asia/Dubai')::date between $1 and $2) paid,
+            (select count(*) from app.crm_tasks where done_by is not null and (done_at at time zone 'Asia/Dubai')::date between $1 and $2) tasks""", x, z)
+        return dict(r)
+    now, prev = await one(a, t), await one(pa, pz)
+    if u["crm"] != "owner":
+        now["paid"] = prev["paid"] = None
+    return {"from": a.isoformat(), "now": {k: float(v) if v is not None else None for k, v in now.items()},
+            "prev": {k: float(v) if v is not None else None for k, v in prev.items()}}
+
+
+async def feed():
+    """What the team did in the last 24 hours: steps, calls, comments, tasks closed by people."""
+    rows = await S.pool.fetch("""select e.object_id, e.kind, e.channel, e.body, e.created_at, x.name, o.building, o.unit
+                                 from app.crm_events e join app.crm_objects o on o.id=e.object_id left join app.inspectors x on x.id=e.created_by
+                                 where e.created_at > now() - interval '24 hours' and e.kind in ('stage','followup','comment','system','doc')
+                                   and coalesce(e.body, '') <> '' order by e.created_at desc limit 300""")
+    out, docs = [], {}
+    for r in rows:
+        if r["kind"] == "doc":
+            if "uploaded" in r["body"]:
+                k = r["name"] or "Telegram"
+                docs[k] = docs.get(k, 0) + 1
+            continue
+        if r["kind"] == "system" and not r["body"].startswith("Task done"):
+            if r["body"] != "Project created":
+                continue
+        out.append({"id": r["object_id"].hex, "obj": f"{r['building']} · {r['unit']}", "kind": r["kind"], "who": r["name"] or "CRM",
+                    "text": r["body"].replace("Task done: ", "✓ ")[:160], "at": r["created_at"].astimezone(DUBAI).strftime("%H:%M")})
+    return {"items": out[:25], "more": max(0, len(out) - 25), "docs": docs}
+
+
 @router.get("/api/crm/dashboard")
 async def dashboard(req: Request, _u: dict = None):
     u = _u or await who(req)
@@ -1592,7 +1633,8 @@ async def dashboard(req: Request, _u: dict = None):
            "pipeline": pipe, "attention": attention[:50], "week": week["events"][:30],
            "flow": flow, "stuck": stuck[:12], "stuckTotal": len(stuck),
            "collectList": collect_list[:15], "ready": ready[:10], "devs": devlist[:12],
-           "team": [{"name": r["name"], "role": r["role"], "open": r["open"], "late": r["late"], "done7": r["done7"]} for r in tk]}
+           "team": [{"id": r["id"].hex, "name": r["name"], "role": r["role"], "open": r["open"], "late": r["late"], "done7": r["done7"]} for r in tk],
+           "pulse": await pulse(u), "feed": await feed()}
     if u["crm"] in ("owner", "admin"):
         unpaid = [r for r in raw.values() if not r["paid"]]
         out["collect"] = {"count": len(unpaid), "amount": round(sum(float(r["package_price"] or 0) for r in unpaid), 2) if u["crm"] == "owner" else None}

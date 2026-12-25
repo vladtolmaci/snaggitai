@@ -143,6 +143,10 @@ input.pl:hover,.er input:hover{border-color:var(--line)}input.pl:focus,.er input
 .fl{display:grid;grid-template-columns:minmax(120px,1.2fr) minmax(0,2fr) 90px 0;gap:12px;align-items:center;padding:7px 0;border-top:1px solid var(--line)}
 .fl .fb{display:flex;align-items:center;gap:8px}.fl .fb i{display:block;height:10px;border-radius:5px;background:var(--g);min-width:2px}.fl .fd{font-size:13px;color:var(--mu);text-align:right}
 @media (max-width:760px){.kpis{grid-template-columns:1fr 1fr!important}.kpis .kpi .v{font-size:22px}.fl{grid-template-columns:1fr 1fr;row-gap:2px}.fl .fd{text-align:left}.dm .dbig{font-size:28px}}
+.pulse{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:10px}.pulse>div{background:var(--bg2,#F4F5F4);border-radius:12px;padding:10px 12px;display:flex;flex-direction:column;gap:2px}
+.pulse b{font-size:24px}.pulse span{font-size:13px;color:var(--mu)}.pulse em{font-style:normal;font-size:12px}
+.pills{display:flex;gap:8px;flex-wrap:wrap;margin:10px 0}.pills button{border:1px solid var(--line);background:#fff;border-radius:999px;padding:7px 12px;font:inherit;font-size:14px;cursor:pointer;display:inline-flex;gap:6px;align-items:center}
+.pills button.on{background:var(--g);border-color:var(--g);color:#fff}.pills i{font-style:normal;font-size:12px;opacity:.7}.pills i.r{color:#C62828;opacity:1;font-weight:600}.pills button.on i.r{color:#fff}
 .grid2{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px 16px}
 .f{display:flex;flex-direction:column;gap:6px;font-size:13px}
 .f input,.f select,.f textarea{height:44px;border:1px solid #CFD8D3;border-radius:10px;padding:0 12px;font-size:14px;background:#fff;width:100%}
@@ -287,17 +291,21 @@ async function dashboard() {
     <div style="flex:2 1 520px;display:flex;flex-direction:column;gap:16px">
     ${d.ready.length ? `<section class="card"><div class="row" style="margin-bottom:6px"><h2>Ready to close</h2><span class="sub">everything is in — close it in the card</span></div>
       ${d.ready.map((x) => `<div class="li click" onclick="go('object','${x.id}')"><span><b>${esc(x.obj)}</b> <span class="sub">· ${esc(x.what)}</span></span><span class="grn">Open →</span></div>`).join('')}</section>` : ''}
-    <section class="card"><div class="row" style="margin-bottom:6px"><h2>Developers fixing defects</h2><span class="sub">who to push</span></div>
-      <div class="li sub"><span>Developer · units</span><span>last answer</span></div>
-      ${d.devs.length ? d.devs.map((x) => `<div class="li"><span><b>${esc(x.dev)}</b> <span class="sub">· ${x.units} unit${x.units > 1 ? 's' : ''}${x.late ? ` · <b class="red">${x.late} chase late</b>` : ''}${x.never ? ` · ${x.never} never chased` : ''}</span></span>
-        <span class="sub" style="text-align:right">${x.last == null ? '<b class="amb">no contact logged</b>' : `${x.last ? x.last + ' d ago' : 'today'}${x.lastRes ? ' · ' + esc(x.lastRes) : ''}`}</span></div>`).join('') : '<div class="sub">No projects with the developer now.</div>'}</section>
+    <section class="card"><div class="row" style="margin-bottom:8px"><h2>This week</h2><span class="sub">from ${dfmt(d.pulse.from)} · against the same days last week</span></div>
+      <div class="pulse">${[['New deals', 'new'], ['Visits', 'visits'], ['Closed', 'closed'], ['Tasks done by people', 'tasks'], ...(own ? [['Paid, AED', 'paid']] : [])].map(([n, k]) => {
+        const a = d.pulse.now[k], b = d.pulse.prev[k], df = a - b;
+        return `<div><b>${N(a)}</b><span>${n}</span><em class="${df > 0 ? 'grn' : df < 0 ? 'red' : 'mu'}">${df > 0 ? '▲ ' + N(df) : df < 0 ? '▼ ' + N(-df) : '='} <span class="mu">vs ${N(b)}</span></em></div>`; }).join('')}</div></section>
+    <section class="card"><div class="row" style="margin-bottom:6px"><h2>Last 24 hours</h2><span class="sub">what the team did</span></div>
+      ${Object.keys(d.feed.docs).length ? `<div class="li sub"><span>📎 Documents uploaded: ${Object.entries(d.feed.docs).map(([w, n]) => `${esc(w)} ${n}`).join(' · ')}</span></div>` : ''}
+      ${d.feed.items.length ? d.feed.items.map((x) => `<div class="li click" onclick="go('object','${x.id}')"><span><span class="mu">${x.at}</span> <b>${esc(x.obj)}</b> <span class="sub">· ${{stage: '➜ ', followup: '📞 ', comment: '💬 '}[x.kind] || ''}${esc(x.text)}</span></span><span class="sub">${esc(x.who)}</span></div>`).join('') : '<div class="sub">Nothing logged in the last 24 hours.</div>'}
+      ${d.feed.more ? `<div class="sub" style="margin-top:6px">and ${d.feed.more} more</div>` : ''}</section>
     <section class="card"><div class="row" style="margin-bottom:6px"><h2>Not paid yet</h2><span class="sub">${d.collectList.length} projects${own && d.collect ? ` · ${N(d.collect.amount)} AED` : ''}</span></div>
       ${d.collectList.length ? d.collectList.map((x) => `<div class="li click" onclick="go('object','${x.id}')"><span><b>${esc(x.obj)}</b> <span class="sub">· ${esc(x.client || '')}${x.client ? ' · ' : ''}${esc(x.stage)}</span></span>
         <span>${x.aed != null ? (x.aed ? `<b>${N(x.aed)}</b> ` : '<b class="amb">no price</b> ') : ''}<span class="sub">${x.days} d</span></span></div>`).join('') : '<div class="sub">Everyone has paid. 👍</div>'}</section>
     </div>
     <section class="card" style="flex:1 1 300px"><h2 style="margin-bottom:6px">Team</h2>
       <div class="li sub"><span>Who</span><span>open · <span class="red">late</span> · done 7 d</span></div>
-      ${d.team.filter((x) => x.open || x.done7 || x.late).map((x) => `<div class="li"><span>${esc(x.name)}</span><span>${x.open} · <b class="${x.late ? 'red' : 'mu'}">${x.late}</b> · <span class="grn">${x.done7}</span></span></div>`).join('') || '<div class="sub">No tasks yet.</div>'}
+      ${d.team.filter((x) => x.open || x.done7 || x.late).map((x) => `<div class="li click" title="See their tasks" onclick="state.taskWho='${x.id}';go('tasks')"><span>${esc(x.name)} <span class="mu">→</span></span><span>${x.open} · <b class="${x.late ? 'red' : 'mu'}">${x.late}</b> · <span class="grn">${x.done7}</span></span></div>`).join('') || '<div class="sub">No tasks yet.</div>'}
       <h2 style="margin:14px 0 6px">Next 7 days</h2>
       ${d.week.length ? d.week.slice(0, 12).map((e) => `<div class="li"><span><span class="mu">${dfmt(e.date)}</span> · ${esc(e.title)}</span>${e.objectId ? `<a href="#object/${e.objectId}">Open</a>` : ''}</div>`).join('') : '<div class="sub">Nothing booked.</div>'}</section>
   </div>`;
@@ -661,7 +669,10 @@ const AUTO_ICON = {docs: '📄', book: '📅', report1: '📝', report2: '📝',
 async function tasks() {
   const boss = isBoss();
   const who = state.taskWho ?? (boss ? 'me' : 'me');  // me | all | <user id>
-  const d = await api('/api/crm/tasks?mine=' + (who === 'me' ? 1 : 0));
+  const d = await api('/api/crm/tasks?mine=' + (boss ? 0 : 1));
+  const allT = d.tasks;
+  if (boss && who !== 'me' && who !== 'all') d.doneToday = d.doneToday.filter((x) => x.doneById === who);
+  if (boss && who === 'me') { d.tasks = d.tasks.filter((x) => x.assigneeId === ME.id); d.doneToday = d.doneToday.filter((x) => x.doneById === ME.id); }
   const T = todayISO(), wk = addDays(7);
   const PRI = {pay: 0, book: 1, report1: 2, report2: 2, dev1: 3, dev2: 3, followup: 4, docs: 5, handover: 5, close: 6};
   const list = (who === 'me' || who === 'all' ? d.tasks : d.tasks.filter((x) => x.assigneeId === who)).slice()
@@ -677,9 +688,10 @@ async function tasks() {
     <div class="ta"><button class="btn sm pri" data-done="${x.id}">✓ Done</button><button class="btn sm" data-snz="${x.id}" data-d="1" title="Tomorrow">Tomorrow</button><button class="btn sm" data-snz="${x.id}" data-d="3">+3 d</button>
       ${boss ? `<select class="pass" data-pass="${x.id}" title="Pass on"><option value="">👤</option>${people.map((u) => `<option value="${u.id}" ${u.id === x.assigneeId ? 'disabled' : ''}>${esc(u.name)}</option>`).join('')}</select>` : ''}</div></div>`;
   $('#main').innerHTML = `<div class="row" style="flex-wrap:wrap;gap:10px"><div><div class="sub">${new Date().toLocaleDateString('en-GB', {weekday: 'long', day: 'numeric', month: 'long'})}</div><h1>Today</h1></div><div class="sp"></div>
-    ${boss ? `<div class="seg"><button class="${who === 'me' ? 'on' : ''}" data-who="me">Mine</button><button class="${who === 'all' ? 'on' : ''}" data-who="all">Everyone</button></div>
-      <select id="whosel" class="sm"><option value="">Person…</option>${people.map((u) => `<option value="${u.id}" ${who === u.id ? 'selected' : ''}>${esc(u.name)}</option>`).join('')}</select>` : ''}
     <button class="btn" onclick="taskForm()">+ Task</button></div>
+  ${boss ? `<div class="pills"><button class="${who === 'me' ? 'on' : ''}" data-who="me">Mine <i>${allT.filter((x) => x.assigneeId === ME.id).length}</i></button><button class="${who === 'all' ? 'on' : ''}" data-who="all">Everyone <i>${allT.length}</i></button>
+    ${people.map((u) => { const xs = allT.filter((x) => x.assigneeId === u.id), late = xs.filter((x) => x.due < T).length;
+      return xs.length ? `<button class="${who === u.id ? 'on' : ''}" data-who="${u.id}">${esc(u.name)} <i>${xs.length}</i>${late ? `<i class="r">${late} late</i>` : ''}</button>` : ''; }).join('')}</div>` : ''}
   <div class="qa card"><button class="mic" id="qmic" title="Hold to talk, or tap to start / stop">🎤</button>
     <input id="qtext" placeholder="Say or type what happened: “called Emaar about Luxor 105, fix by 10 Jan, chase on the 12th”">
     <button class="btn pri" id="qgo">Go</button></div>
@@ -688,7 +700,7 @@ async function tasks() {
   ${groups.map(([h, f, c]) => { const xs = list.filter(f), lim = state['tmore' + h] ? 999 : 12;
     return xs.length ? `<section class="card tgrp"><div class="row" style="margin-bottom:4px"><h2 class="${c}">${h}</h2><span class="sub">${xs.length}</span></div>${xs.slice(0, lim).map(card).join('')}
       ${xs.length > lim ? `<button class="btn sm" data-more="${h}" style="margin-top:8px">Show ${xs.length - lim} more</button>` : ''}</section>` : ''; }).join('') || '<div class="card empty">Nothing to do. 🎉</div>'}
-  ${d.doneToday.length ? `<section class="card tgrp"><h2 class="grn" style="margin-bottom:6px">Done in the last 24 hours</h2>${d.doneToday.map((x) => `<div class="li"><span>✓ ${esc(x.title)}${x.result ? ` <span class="sub">— ${esc(x.result)}</span>` : ''}</span><span class="sub">${esc(x.doneBy || 'CRM')}</span></div>`).join('')}</section>` : ''}`;
+  ${d.doneToday.length ? `<section class="card tgrp"><h2 class="grn" style="margin-bottom:6px">Done in the last 24 hours</h2>${d.doneToday.filter((x) => who === 'all' || who === 'me' || x.doneById === who).map((x) => `<div class="li"><span>✓ ${esc(x.title)}${x.result ? ` <span class="sub">— ${esc(x.result)}</span>` : ''}</span><span class="sub">${esc(x.doneBy || 'CRM')}</span></div>`).join('')}</section>` : ''}`;
   const M = $('#main'), byId = (id) => d.tasks.find((x) => x.id === id);
   M.querySelectorAll('[data-who]').forEach((b) => b.onclick = () => { state.taskWho = b.dataset.who; route(); });
   M.querySelectorAll('[data-more]').forEach((b) => b.onclick = () => { state['tmore' + b.dataset.more] = 1; route(); });
