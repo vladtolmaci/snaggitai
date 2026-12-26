@@ -146,6 +146,11 @@ def today():
     return datetime.now(DUBAI).date()
 
 
+def workday(d):
+    """No tasks on Sunday: they go to Monday."""
+    return d + timedelta(days=1) if d and d.weekday() == 6 else d
+
+
 def iso(d):
     return d.isoformat() if d else None
 
@@ -556,6 +561,7 @@ async def set_stage(c, o: dict, to: int, uid, note: str = ""):
 
 async def new_followup(c, oid, due, assignee=None):
     """One open developer follow-up per project: move it if there is one, else add it."""
+    due = workday(due)
     n = await c.execute("update app.crm_tasks set due=$2 where object_id=$1 and kind='followup' and done_at is null", oid, due)
     if n.endswith(" 0"):
         await c.execute("""insert into app.crm_tasks (object_id, title, due, assignee_id, kind, auto_key)
@@ -622,6 +628,14 @@ async def default_manager():
                                     order by created_at limit 1""", list(S.MANAGERS) or [0])
 
 
+PAY_BEFORE = 2          # days before the inspection the payment task appears
+FIRST_CHASE_DAYS = 21   # first developer follow-up: 3 weeks after the first inspection
+
+
+def first_chase(o):
+    return max(today(), (o["inspection_date"] or today()) + timedelta(days=FIRST_CHASE_DAYS))
+
+
 def wanted_tasks(o: dict) -> dict:
     """auto_key -> (title, note, assignee: 'owner' | 'inspector', due) for what this project needs now."""
     if o["status"] != "active":
@@ -661,8 +675,13 @@ def wanted_tasks(o: dict) -> dict:
             w["close"] = ("Everything is ready — close the project", "All handover documents are in", "owner", today())
     if kind == "inspection" and st == 3:
         w["close"] = ("Report sent — close the project", "Nothing else to do on this project", "owner", today())
-    if not o["paid"] and (st > book_stage or o["inspection_date"]):
-        w["pay"] = (f"Collect the payment", f"{o['client_name'] or 'Client'} has not paid yet", "owner", today())
+    if not o["paid"]:
+        ins = o["inspection_date"]
+        if ins and ins - timedelta(days=PAY_BEFORE) <= today():  # money is asked for 2 days before the visit, not weeks ahead
+            w["pay"] = (f"Collect the payment", f"{o['client_name'] or 'Client'} has not paid yet · inspection {ins:%-d %b}", "owner",
+                        ins - timedelta(days=PAY_BEFORE))
+        elif not ins and st > book_stage:
+            w["pay"] = (f"Collect the payment", f"{o['client_name'] or 'Client'} has not paid yet", "owner", today())
     if ds and st == ds:
         dev = o["developer"] or "the developer"
         w["followup"] = (f"Chase {dev} on the defects", f"Every {FOLLOWUP_DAYS} days until the re-inspection is booked", "owner", None)
@@ -686,7 +705,9 @@ async def auto_tasks(oid):
                 await c.execute("delete from app.crm_tasks where object_id=$1 and kind='followup' and done_at is null", oid)
                 open_.pop("followup", None)
             for k, t in open_.items():
-                if k not in want:  # the condition is met: done by itself
+                if k == "pay" and k not in want and not o["paid"]:  # not paid, just too early to ask: take it away, do not mark it done
+                    await c.execute("delete from app.crm_tasks where id=$1", t["id"])
+                elif k not in want:  # the condition is met: done by itself
                     await c.execute("update app.crm_tasks set done_at=now(), result=coalesce(result, 'Done · checked by the CRM') where id=$1", t["id"])
             for k, (title, note, who_, due) in want.items():
                 if k in open_:
@@ -694,11 +715,18 @@ async def auto_tasks(oid):
                         mgr = mgr or await default_manager()
                     await c.execute("update app.crm_tasks set title=$2, note=$3, assignee_id=coalesce(assignee_id, $4) where id=$1",
                                     open_[k]["id"], title, note, o["owner_id"] or mgr)
+                    if k == "followup" and not await c.fetchval("""select 1 from app.crm_tasks where object_id=$1 and auto_key='followup'
+                                                                      and done_at is not null and done_by is not null limit 1""", oid):
+                        fc = workday(first_chase(o))  # never chased yet: the first chase is 3 weeks after the inspection
+                        if open_[k]["due"] < fc and open_[k]["moved"] == 0:
+                            await c.execute("update app.crm_tasks set due=$2 where id=$1", open_[k]["id"], fc)
+                    elif k == "pay" and due and open_[k]["due"] != due and open_[k]["moved"] == 0:
+                        await c.execute("update app.crm_tasks set due=$2 where id=$1", open_[k]["id"], workday(due))
                     continue
                 last = await c.fetchrow("""select done_at, done_by from app.crm_tasks where object_id=$1 and auto_key=$2 and done_at is not null
                                            order by done_at desc limit 1""", oid, k)
                 if k == "followup":  # next chase FOLLOWUP_DAYS after the last one
-                    due = last["done_at"].astimezone(DUBAI).date() + timedelta(days=FOLLOWUP_DAYS) if last else today()
+                    due = last["done_at"].astimezone(DUBAI).date() + timedelta(days=FOLLOWUP_DAYS) if last else first_chase(o)
                 elif last and last["done_by"]:  # a person ticked it off but it is still not true: ask again in 2 days
                     due = max(due, last["done_at"].astimezone(DUBAI).date() + timedelta(days=2))
                 aid = o["inspector_id"] if who_ == "inspector" and o["inspector_id"] else o["owner_id"]
@@ -707,7 +735,9 @@ async def auto_tasks(oid):
                     aid = mgr
                 await c.execute("""insert into app.crm_tasks (object_id, title, note, due, assignee_id, kind, auto_key)
                                    values ($1,$2,$3,$4,$5,$6,$7) on conflict do nothing""",
-                                oid, title, note, due, aid, "followup" if k == "followup" else "task", k)
+                                oid, title, note, workday(due), aid, "followup" if k == "followup" else "task", k)
+            # no work on Sunday: anything that landed there moves to Monday
+            await c.execute("update app.crm_tasks set due=due+1 where object_id=$1 and done_at is null and extract(dow from due)=0", oid)
             await sync_followup(c, oid)
     except Exception as e:
         S.log.warning(f"auto tasks {oid}: {e!r}")
@@ -1238,7 +1268,7 @@ async def do_add_task(b: dict, u: dict):
     aid = uuid.UUID(b["assigneeId"]) if b.get("assigneeId") else u["id"]
     if u["crm"] == "inspector" and aid != u["id"]:
         raise HTTPException(403, "inspectors can only add tasks for themselves")
-    due = date.fromisoformat(b["due"])
+    due = workday(date.fromisoformat(b["due"]))
     tid = await S.pool.fetchval("insert into app.crm_tasks (object_id, title, due, assignee_id, created_by) values ($1,$2,$3,$4,$5) returning id",
                                 oid, title, due, aid, u["id"])
     if aid != u["id"]:
@@ -1260,7 +1290,7 @@ async def do_patch_task(tid: uuid.UUID, b: dict, u: dict):
         raise HTTPException(403, "not your task")
     result = clean(b.get("result"), 2000)
     ch = clean(b.get("channel"), 20)
-    nxt = date.fromisoformat(b["next"]) if b.get("next") else None
+    nxt = workday(date.fromisoformat(b["next"])) if b.get("next") else None
     async with S.pool.acquire() as c, c.transaction():
         if "done" in b:
             await c.execute("""update app.crm_tasks set done_at=case when $1 then now() end, done_by=case when $1 then $3::uuid end,
@@ -1274,13 +1304,13 @@ async def do_patch_task(tid: uuid.UUID, b: dict, u: dict):
             if b["done"]:
                 o = await c.fetchrow("select kind, stage, status from app.crm_objects where id=$1", t["object_id"]) if t["object_id"] else None
                 if not nxt and t["kind"] == "followup" and o and o["status"] == "active" and o["stage"] == DEFECT_STAGE.get(o["kind"]):
-                    nxt = today() + timedelta(days=FOLLOWUP_DAYS)  # still waiting on the developer: next chase
+                    nxt = workday(today() + timedelta(days=FOLLOWUP_DAYS))  # still waiting on the developer: next chase
                 if nxt:
                     await c.execute("""insert into app.crm_tasks (object_id, title, note, due, assignee_id, kind, created_by, auto_key)
                                        values ($1,$2,$3,$4,$5,$6,$7,$8) on conflict do nothing""",
                                     t["object_id"], t["title"], t["note"], nxt, t["assignee_id"], t["kind"], u["id"], t["auto_key"])
         if "due" in b:
-            nd = date.fromisoformat(b["due"])
+            nd = workday(date.fromisoformat(b["due"]))
             later = nd > max(t["due"], today())
             reason = clean(b.get("reason"), 300)
             if later and not reason:
