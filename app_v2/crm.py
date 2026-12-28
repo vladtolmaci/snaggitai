@@ -16,6 +16,7 @@ from fastapi.responses import FileResponse, RedirectResponse, StreamingResponse
 
 from . import server as S
 from . import gcal
+from . import zoho
 
 router = APIRouter()
 OWNERS = {int(x) for x in (os.environ.get("OWNER_IDS") or os.environ.get("MANAGER_IDS", "")).replace(" ", "").split(",") if x}
@@ -23,11 +24,12 @@ DUBAI = timezone(timedelta(hours=4))
 FOLLOWUP_DAYS = 10
 
 STAGES = {
-    # one vocabulary for all packages: Booking → Inspection → … → Closed (Care+ adds documents before and handover prep after)
+    # one vocabulary for all packages: Booking → Inspection → … → To close → Closed. Every package ends in the same
+    # "To close" column: the work is done, the project waits for its last papers (and payment) before it is closed.
     "handover": ["Documents & contract", "Booking", "Inspection", "Defect rectification",
-                 "Re-inspection", "Handover prep", "Closed"],
-    "inspection": ["Booking", "Inspection", "Report sent", "Closed"],
-    "care": ["Booking", "Inspection", "Defect rectification", "Re-inspection", "Closed"],
+                 "Re-inspection", "To close", "Closed"],
+    "inspection": ["Booking", "Inspection", "To close", "Closed"],
+    "care": ["Booking", "Inspection", "Defect rectification", "Re-inspection", "To close", "Closed"],
 }
 DOCS = {  # kind -> label
     "passport": "Passport", "eid": "Emirates ID", "oqood": "Oqood / title deed", "contact": "Email + phone",
@@ -290,6 +292,7 @@ def ser(o, u) -> dict:
         "inspector": o["inspector_name"], "inspectorId": o["inspector_id"].hex if o["inspector_id"] else None,
         "docs": docs, "na": o["docs_na"] if isinstance(o["docs_na"], list) else json.loads(o["docs_na"] or "[]"), "missing": missing({**o, "docs": docs}),
         "waived": waived_of(o) if u["crm"] == "owner" else [],
+        "toClose": [miss_label(k) for k in close_missing(o)] if o["stage"] == len(STAGES[o["kind"]]) - 1 and o["status"] == "active" else None,
         "created": iso(o["created_at"].astimezone(DUBAI).date()), "lastActivity": iso(last.astimezone(DUBAI).date()),
         "idleDays": (today() - last.astimezone(DUBAI).date()).days,
     }
@@ -537,6 +540,18 @@ def waived_of(o: dict) -> list:
     return w if isinstance(w, list) else json.loads(w or "[]")
 
 
+def close_missing(o: dict) -> list:
+    """What still keeps the project from closing: every required paper of every step (waived ones excepted) and the payment."""
+    out = gaps(o, 1, len(STAGES[o["kind"]]))
+    if not o["paid"]:
+        out.append("paid")
+    return list(dict.fromkeys(out))
+
+
+def miss_label(k):
+    return {"date": "Inspection date", "paid": "Payment"}.get(k) or DOCS.get(k, k)
+
+
 def gaps(o: dict, frm: int, to: int) -> list:
     """Required items missing to go from stage frm to stage to. Items the owner waived let the process go on."""
     docs = docs_of(o)
@@ -578,7 +593,7 @@ async def sync_followup(c, oid):
 # What moves a project on by itself (never into the last stage: closing stays a person's call).
 AUTO = {"handover": {1: "docs", 2: "date", 3: "report_primary", 4: "reinspection", 5: "report_desnag"},
         "inspection": {1: "docs", 2: "report_primary"},
-        "care": {1: "docs", 2: "report_primary", 3: "reinspection"}}
+        "care": {1: "docs", 2: "report_primary", 3: "reinspection", 4: "report_desnag"}}
 
 
 async def advance(oid, uid=None):
@@ -667,14 +682,15 @@ def wanted_tasks(o: dict) -> dict:
                         o["reinspection_date"] + timedelta(days=1))
     if docs.get("report_desnag") and not docs.get("dev_desnag") and kind in ("handover", "care"):
         w["dev2"] = (f"Log the re-inspection in {o['developer'] or 'the developer'}'s system", "Re-inspection report is in", "owner", today())
-    if kind == "handover" and st == 6:
-        hd = [k for k in HANDOVER_DOCS if k in miss]
+    if st == len(STAGES[kind]) - 1:  # the "To close" column: get the last papers, then close
+        cm = [k for k in close_missing(o) if k != "paid"]  # payment has its own task
+        hd = [k for k in cm if k in HANDOVER_DOCS]
         if hd:
             w["handover"] = (f"Handover prep: {', '.join(DOCS[k] for k in hd)}", "Needed before the keys", "owner", today())
-        else:
-            w["close"] = ("Everything is ready — close the project", "All handover documents are in", "owner", today())
-    if kind == "inspection" and st == 3:
-        w["close"] = ("Report sent — close the project", "Nothing else to do on this project", "owner", today())
+        elif cm:
+            w["handover"] = (f"To close: {', '.join(miss_label(k) for k in cm)}", "The work is done; these keep the project from closing", "owner", today())
+        elif o["paid"]:
+            w["close"] = ("Everything is in — close the project", "All papers and the payment are in", "owner", today())
     if not o["paid"]:
         ins = o["inspection_date"]
         if ins and ins - timedelta(days=PAY_BEFORE) <= today():  # money is asked for 2 days before the visit, not weeks ahead
@@ -785,8 +801,8 @@ async def move_stage(oid: uuid.UUID, req: Request):
             raise HTTPException(400, "no such stage")
         note = ""
         if to > o["stage"]:  # moving forward: every stage passed must be complete, unless the owner overrides
-            gap = gaps(o, o["stage"], to)
-            label = lambda k: "Inspection date" if k == "date" else DOCS[k]
+            gap = close_missing(o) if to == last else gaps(o, o["stage"], to)
+            label = miss_label
             if gap and not force:
                 raise HTTPException(409, "Missing: " + ", ".join(label(k) for k in gap))
             if gap:
@@ -1592,6 +1608,251 @@ async def ics_feed(token: str):
                     headers={"Cache-Control": "no-cache"})
 
 
+
+# ─────────────────────────────── Zoho Books invoices (owner) ───────────────────────────────
+ZSTATUS = {"draft": "Draft", "sent": "Sent", "overdue": "Overdue", "paid": "Paid", "partially_paid": "Part paid", "void": "Void", "unpaid": "Unpaid"}
+
+
+def _zredirect(req: Request):
+    base = (S.WEBAPP_URL or str(req.base_url)).rstrip("/")
+    return f"{base}/api/crm/zoho/callback"
+
+
+@router.get("/api/crm/zoho/status")
+async def zoho_status(req: Request):
+    u = await who(req); need(u, "owner")
+    return {"ready": zoho.ready(), "connected": zoho.connected(), "broken": zoho.connected() and not zoho.HEALTH["ok"],
+            "org": zoho.CFG["org_name"], "error": zoho.HEALTH["error"], "redirect": _zredirect(req), "dc": zoho.DC}
+
+
+@router.post("/api/crm/zoho/connect")
+async def zoho_connect(req: Request):
+    u = await who(req); need(u, "owner")
+    if not zoho.ready():
+        raise HTTPException(400, "Zoho Books is not set up yet (ZOHO_CLIENT_ID / ZOHO_CLIENT_SECRET in Railway)")
+    st = secrets.token_urlsafe(24)
+    _oauth_states["z" + st] = (u["id"], time.time() + 900)
+    from urllib.parse import urlencode
+    q = urlencode({"client_id": zoho.CLIENT_ID, "redirect_uri": _zredirect(req), "response_type": "code", "scope": zoho.SCOPE,
+                   "access_type": "offline", "prompt": "consent", "state": st})
+    return {"url": f"https://accounts.zoho.{zoho.DC}/oauth/v2/auth?{q}"}
+
+
+@router.get("/api/crm/zoho/callback")
+async def zoho_callback(req: Request, state: str = "", code: str = "", error: str = ""):
+    from fastapi.responses import HTMLResponse
+    s = _oauth_states.pop("z" + state, None)
+    def page(msg, ok):
+        return HTMLResponse(f"""<!doctype html><meta name=viewport content="width=device-width,initial-scale=1">
+        <body style="font-family:system-ui;padding:40px;text-align:center"><h2 style="color:{'#007E50' if ok else '#C62A2F'}">{S._html.escape(msg)}</h2>
+        <p><a href="/crm#objects">Back to Snaggit CRM</a></p><script>setTimeout(()=>location.href='/crm#objects',{1500 if ok else 8000})</script>""")
+    if error or not code or not s or s[1] < time.time():
+        return page("Zoho sign-in was cancelled or expired. Try Connect again.", False)
+    try:
+        orgs = await zoho.exchange(code, _zredirect(req), req.query_params.get("accounts-server"))
+    except Exception as e:
+        S.log.warning(f"zoho oauth: {e!r}")
+        return page("Zoho did not give access. Try Connect again.", False)
+    if not orgs:
+        return page("Connected, but this Zoho account has no Zoho Books organization.", False)
+    asyncio.create_task(zoho_import())  # the invoices already in Zoho Books go onto their projects
+    return page(f"Zoho Books connected · {zoho.CFG['org_name']}. Invoices are being added to the projects.", True)
+
+
+def _zinv(r) -> dict:
+    return {"id": r["invoice_id"], "number": r["number"], "total": float(r["total"] or 0), "balance": float(r["balance"] or 0),
+            "status": r["status"], "statusName": ZSTATUS.get(r["status"], (r["status"] or "").title()), "date": iso(r["date"]),
+            "doc": r["doc_kind"], "paidAt": iso(r["paid_at"].astimezone(DUBAI).date()) if r["paid_at"] else None}
+
+
+async def _zsave_pdf(oid, inv, slot=None, uid=None):
+    """Keep the invoice PDF in the project's invoice slot (first free one, or the one it already has)."""
+    try:
+        raw = await zoho.pdf(inv["invoice_id"])
+    except Exception as e:
+        S.log.warning(f"zoho pdf {inv.get('invoice_id')}: {e!r}")
+        return None
+    if not slot:
+        used = {r["kind"] for r in await S.pool.fetch("select kind from app.crm_docs where object_id=$1 and kind in ('invoice','invoice_2') and path is not null", oid)}
+        taken = {r["doc_kind"] for r in await S.pool.fetch("select doc_kind from app.crm_zoho_invoices where object_id=$1 and doc_kind is not null", oid)}
+        slot = next((k for k in ("invoice", "invoice_2") if k not in used and k not in taken), None)
+        if not slot:
+            return None
+    path = f"{oid.hex}/{slot}/zoho-{inv['invoice_id']}.pdf"
+    r = await S.storage_call("POST", f"object/{DOC_BKT}/{path}", content=raw, headers={"content-type": "application/pdf", "x-upsert": "true"})
+    if r.status_code >= 300:
+        S.log.warning(f"zoho pdf upload: HTTP {r.status_code}")
+        return None
+    await S.pool.execute("""insert into app.crm_docs (object_id, kind, done, path, filename, updated_by) values ($1,$2,true,$3,$4,$5)
+                            on conflict (object_id, kind) do update set done=true, path=excluded.path, filename=excluded.filename, updated_at=now()""",
+                         oid, slot, path, f"Invoice {inv.get('invoice_number') or ''}.pdf".replace("  ", " "), uid)
+    return slot
+
+
+async def _zstore(oid, inv, slot, uid=None):
+    await S.pool.execute("""insert into app.crm_zoho_invoices (invoice_id, object_id, number, total, balance, status, date, doc_kind, created_by)
+                            values ($1,$2,$3,$4,$5,$6,$7,$8,$9)
+                            on conflict (invoice_id) do update set number=excluded.number, total=excluded.total, balance=excluded.balance,
+                              status=excluded.status, doc_kind=coalesce(excluded.doc_kind, app.crm_zoho_invoices.doc_kind), updated_at=now()""",
+                         inv["invoice_id"], oid, inv.get("invoice_number"), inv.get("total"), inv.get("balance"), inv.get("status"),
+                         date.fromisoformat(inv["date"]) if inv.get("date") else None, slot, uid)
+
+
+async def _zmark_paid(oid, day: date, number, uid=None):
+    """The invoice is paid in Zoho Books: the project counts as paid on that day."""
+    async with S.pool.acquire() as c, c.transaction():
+        n = await c.execute("""update app.crm_objects set paid=true, paid_at=coalesce(paid_at, $2), updated_at=now() where id=$1 and not paid""",
+                            oid, datetime.combine(day, datetime.min.time().replace(hour=12), DUBAI))
+        await c.execute("update app.crm_zoho_invoices set paid_at=coalesce(paid_at, $2) where object_id=$1 and number=$3",
+                        oid, datetime.combine(day, datetime.min.time().replace(hour=12), DUBAI), number)
+        if not n.endswith(" 0"):
+            await log_event(c, oid, "system", f"Payment received · invoice {number} in Zoho Books · {day:%d %b}", uid)
+    await advance(oid, uid)
+
+
+async def zoho_import():
+    """Bring the invoices already in Zoho Books onto the projects: matched by client name
+    (and by building/unit in the reference when a client has several projects). Paid flags in the CRM are left as they are."""
+    objs = await S.pool.fetch("select id, client_name, building, unit from app.crm_objects where status<>'cancelled' and coalesce(client_name,'')<>''")
+    by_name = {}
+    for o in objs:
+        by_name.setdefault(_norm(o["client_name"]), []).append(o)
+    have = {r["invoice_id"] for r in await S.pool.fetch("select invoice_id from app.crm_zoho_invoices")}
+    linked, skipped, unmatched = 0, [], []
+    for inv in await zoho.all_invoices():
+        if inv["invoice_id"] in have or inv.get("status") == "void":
+            continue
+        cands = by_name.get(_norm(inv.get("customer_name")), [])
+        if len(cands) > 1:  # same client, several projects: the reference / unit decides
+            ref = _norm(inv.get("reference_number"))
+            cands = [o for o in cands if ref and _norm(o["unit"]) and _norm(o["unit"]) in ref] or cands
+        if len(cands) != 1:
+            (skipped if cands else unmatched).append(f"{inv.get('invoice_number')} · {inv.get('customer_name')}")
+            continue
+        oid = cands[0]["id"]
+        slot = await _zsave_pdf(oid, inv)
+        await _zstore(oid, inv, slot)
+        async with S.pool.acquire() as c:
+            await log_event(c, oid, "doc", f"Invoice {inv.get('invoice_number')} from Zoho Books · {float(inv.get('total') or 0):,.2f} AED · {ZSTATUS.get(inv.get('status'), inv.get('status'))}", None)
+        linked += 1
+    S.log.info(f"zoho import: {linked} linked, {len(skipped)} with several projects, {len(unmatched)} without a project")
+    return {"linked": linked, "several": skipped[:50], "noProject": unmatched[:50]}
+
+
+@router.post("/api/crm/zoho/import")
+async def zoho_import_route(req: Request):
+    u = await who(req); need(u, "owner")
+    if not zoho.connected():
+        raise HTTPException(400, "Connect Zoho Books first")
+    try:
+        return await zoho_import()
+    except Exception as e:
+        raise HTTPException(502, str(e))
+
+
+@router.get("/api/crm/objects/{oid}/invoices")
+async def list_invoices(oid: uuid.UUID, req: Request):
+    u = await who(req); need(u, "owner")
+    rows = await S.pool.fetch("select * from app.crm_zoho_invoices where object_id=$1 order by created_at", oid)
+    return {"connected": zoho.connected(), "ready": zoho.ready(), "org": zoho.CFG["org_name"], "invoices": [_zinv(r) for r in rows]}
+
+
+@router.post("/api/crm/objects/{oid}/invoices")
+async def new_invoice(oid: uuid.UUID, req: Request):
+    u = await who(req); need(u, "owner")
+    if not zoho.connected():
+        raise HTTPException(400, "Connect Zoho Books first")
+    b = await req.json()
+    o = await S.pool.fetchrow("select * from app.crm_objects where id=$1", oid)
+    if not o:
+        raise HTTPException(404, "project not found")
+    try:
+        amount = float(str(b.get("amount") or o["package_price"] or 0).replace(",", ""))
+    except ValueError:
+        raise HTTPException(400, "Amount must be a number")
+    if amount <= 0:
+        raise HTTPException(400, "Set the amount (or the package price) first")
+    desc = clean(b.get("description"), 500) or " · ".join(x for x in [o["building"], o["unit"], o["ptype"], o["package"]] if x)
+    try:
+        inv = await zoho.create_invoice(o, amount, desc, today().isoformat())
+    except Exception as e:
+        raise HTTPException(502, str(e))
+    slot = await _zsave_pdf(oid, inv, None, u["id"])
+    await _zstore(oid, inv, slot, u["id"])
+    async with S.pool.acquire() as c:
+        await log_event(c, oid, "doc", f"Invoice {inv.get('invoice_number')} created in Zoho Books · {amount:,.2f} AED incl. VAT", u["id"])
+    await advance(oid, u["id"])
+    return {"ok": True, "number": inv.get("invoice_number")}
+
+
+@router.post("/api/crm/invoices/{iid}/paid")
+async def invoice_paid(iid: str, req: Request):
+    u = await who(req); need(u, "owner")
+    r = await S.pool.fetchrow("select * from app.crm_zoho_invoices where invoice_id=$1", iid)
+    if not r:
+        raise HTTPException(404, "invoice not found")
+    b = await req.json()
+    day = date.fromisoformat(b.get("date") or today().isoformat())
+    mode = clean(b.get("mode"), 40) or "Bank Transfer"
+    try:
+        inv = await zoho.invoice(iid)
+        amount = float(b.get("amount") or inv.get("balance") or 0)
+        if amount > 0:
+            await zoho.record_payment(inv, amount, day.isoformat(), mode)
+        inv = await zoho.invoice(iid)
+    except Exception as e:
+        raise HTTPException(502, str(e))
+    await _zstore(r["object_id"], inv, r["doc_kind"], u["id"])
+    if r["doc_kind"]:
+        await _zsave_pdf(r["object_id"], inv, r["doc_kind"], u["id"])  # the PDF now says paid
+    if inv.get("status") == "paid":
+        await _zmark_paid(r["object_id"], day, inv.get("invoice_number"), u["id"])
+    else:
+        async with S.pool.acquire() as c:
+            await log_event(c, r["object_id"], "system", f"Payment {amount:,.2f} AED recorded on invoice {inv.get('invoice_number')} (balance {float(inv.get('balance') or 0):,.2f})", u["id"])
+    return {"ok": True, "status": inv.get("status")}
+
+
+@router.post("/api/crm/invoices/{iid}/refresh")
+async def invoice_refresh(iid: str, req: Request):
+    u = await who(req); need(u, "owner")
+    await zoho_sync_one(iid)
+    return {"ok": True}
+
+
+async def zoho_sync_one(iid):
+    r = await S.pool.fetchrow("select * from app.crm_zoho_invoices where invoice_id=$1", iid)
+    if not r:
+        return
+    inv = await zoho.invoice(iid)
+    changed = inv.get("status") != r["status"]
+    await _zstore(r["object_id"], inv, r["doc_kind"])
+    if changed and r["doc_kind"]:
+        await _zsave_pdf(r["object_id"], inv, r["doc_kind"])
+    if inv.get("status") == "paid" and not r["paid_at"]:
+        pays = inv.get("payments") or []
+        day = date.fromisoformat(pays[-1]["date"]) if pays and pays[-1].get("date") else today()
+        await _zmark_paid(r["object_id"], day, inv.get("invoice_number"))
+
+
+async def zoho_loop():
+    """Pick up invoices paid (or voided) in Zoho Books itself."""
+    await asyncio.sleep(40)
+    try:
+        await zoho.load()
+    except Exception as e:
+        S.log.warning(f"zoho load: {e!r}")
+    while True:
+        if zoho.connected():
+            for r in await S.pool.fetch("select invoice_id from app.crm_zoho_invoices where coalesce(status,'') not in ('paid','void')"):
+                try:
+                    await zoho_sync_one(r["invoice_id"])
+                except Exception as e:
+                    S.log.warning(f"zoho sync {r['invoice_id']}: {e!r}")
+                    break
+        await asyncio.sleep(600)
+
+
 # ─────────────────────────────── Google Calendar connect (owner) ───────────────────────────────
 _oauth_states: dict = {}
 GSCOPE = "openid email https://www.googleapis.com/auth/calendar"
@@ -1826,8 +2087,8 @@ async def dashboard(req: Request, _u: dict = None):
     # how long each project has been on its step (last stage change, else when it was made)
     since = {r["object_id"]: r["at"] for r in await S.pool.fetch(
         "select object_id, max(created_at) at from app.crm_events where kind='stage' group by 1")}
-    phase_of = {"handover": [0, 1, 2, 3, 4, 5], "care": [1, 2, 3, 4], "inspection": [1, 2, 5]}  # stage -> phase index
-    PHASES = ["Documents & contract", "Booking", "Inspection", "Defect rectification", "Re-inspection", "Handover prep · report sent"]
+    phase_of = {"handover": [0, 1, 2, 3, 4, 5], "care": [1, 2, 3, 4, 5], "inspection": [1, 2, 5]}  # stage -> phase index
+    PHASES = ["Documents & contract", "Booking", "Inspection", "Defect rectification", "Re-inspection", "To close"]
     LIMIT = [7, 7, 3, 45, 7, 14]  # days on a step before it counts as stuck
     raw = {r["id"]: r for r in await S.pool.fetch("select id, created_at, paid, package_price, client_name from app.crm_objects where status='active'")}
     flow = [{"name": n, "count": 0, "days": [], "stuck": 0, "limit": LIMIT[i]} for i, n in enumerate(PHASES)]

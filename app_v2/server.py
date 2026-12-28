@@ -828,6 +828,7 @@ async def startup():
     asyncio.create_task(_crm.report_loop())
     asyncio.create_task(_crm.advance_all())
     asyncio.create_task(_crm.gcal.loop())
+    asyncio.create_task(_crm.zoho_loop())
     log.info("Snaggit AI v2 started")
 
 
