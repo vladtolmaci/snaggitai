@@ -56,7 +56,7 @@ async def load():
 
 async def save():
     await S.pool.execute("""insert into app.crm_settings (key, value) values ('zoho', $1::jsonb)
-                            on conflict (key) do update set value=excluded.value, updated_at=now()""", json.dumps(CFG))
+                            on conflict (key) do update set value=excluded.value, updated_at=now()""", dict(CFG))
 
 
 async def _token() -> str:

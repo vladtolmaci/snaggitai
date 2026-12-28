@@ -1672,6 +1672,9 @@ async def _zsave_pdf(oid, inv, slot=None, uid=None):
     except Exception as e:
         S.log.warning(f"zoho pdf {inv.get('invoice_id')}: {e!r}")
         return None
+    if not slot:  # already filed under one slot: keep it there
+        slot = await S.pool.fetchval("""select kind from app.crm_docs where object_id=$1 and kind in ('invoice','invoice_2')
+                                        and path like '%/zoho-' || $2 || '.pdf' limit 1""", oid, inv["invoice_id"])
     if not slot:
         used = {r["kind"] for r in await S.pool.fetch("select kind from app.crm_docs where object_id=$1 and kind in ('invoice','invoice_2') and path is not null", oid)}
         taken = {r["doc_kind"] for r in await S.pool.fetch("select doc_kind from app.crm_zoho_invoices where object_id=$1 and doc_kind is not null", oid)}
@@ -1710,7 +1713,18 @@ async def _zmark_paid(oid, day: date, number, uid=None):
     await advance(oid, uid)
 
 
+_zimport_lock = asyncio.Lock()
+
+
 async def zoho_import():
+    if _zimport_lock.locked():  # one import at a time: a second click waits for the first and finds nothing new
+        async with _zimport_lock:
+            return {"linked": 0, "several": [], "noProject": [], "busy": True}
+    async with _zimport_lock:
+        return await _zoho_import()
+
+
+async def _zoho_import():
     """Bring the invoices already in Zoho Books onto the projects: matched by client name
     (and by building/unit in the reference when a client has several projects). Paid flags in the CRM are left as they are."""
     objs = await S.pool.fetch("select id, client_name, building, unit from app.crm_objects where status<>'cancelled' and coalesce(client_name,'')<>''")
