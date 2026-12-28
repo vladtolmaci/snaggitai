@@ -165,6 +165,10 @@ async def subject_key():
     return key
 
 
+def web_url(iid: str) -> str:
+    return f"https://books.zoho.{DC}/app/{CFG['org']}#/invoices/{iid}"
+
+
 def service_line(o) -> str:
     """The team's wording: "Building inspection services for MAG 330 unit 1102"."""
     return f"Building inspection services for {(o['building'] or '').strip()} unit {(o['unit'] or '').strip()}".strip()
@@ -188,12 +192,7 @@ async def create_invoice(o, amount: float, description: str, day: str) -> dict:
         body.pop(_subj["key"], None)
         j = await call("POST", "/invoices", json_=body)
     inv = j["invoice"]
-    try:  # mark as sent without e-mailing the client, so payments can be recorded
-        await call("POST", f"/invoices/{inv['invoice_id']}/status/sent")
-        inv["status"] = "sent"
-    except Exception as e:
-        S.log.info(f"zoho mark sent: {e!r}")
-    return inv
+    return inv  # stays a draft: the owner checks it in Zoho Books and marks it sent himself
 
 
 async def invoice(iid) -> dict:
@@ -204,9 +203,11 @@ async def pdf(iid) -> bytes:
     return await call("GET", f"/invoices/{iid}", {"accept": "pdf"}, raw=True)
 
 
-async def record_payment(inv: dict, amount: float, day: str, mode: str, account_id: str = None) -> dict:
+async def record_payment(inv: dict, amount: float, day: str, mode: str, account_id: str = None, fee: float = 0) -> dict:
     body = {"customer_id": inv["customer_id"], "payment_mode": mode, "amount": round(amount, 2), "date": day,
             "invoices": [{"invoice_id": inv["invoice_id"], "amount_applied": round(amount, 2)}]}
+    if fee > 0:
+        body["bank_charges"] = round(fee, 2)  # Stripe / card acquiring: Zoho books it as a bank charge, the deposit is the net
     if account_id:
         body["account_id"] = account_id  # "Deposit to": a bank account, cash or Undeposited Funds
     j = await call("POST", "/customerpayments", json_=body)

@@ -192,6 +192,7 @@ input.pl:hover,.er input:hover{border-color:var(--line)}input.pl:focus,.er input
 .tc{display:flex;flex-wrap:wrap;gap:4px;align-items:center;margin:6px 0;padding:8px;border-radius:10px;background:#FDF1F0;font-size:12px}.tc b{width:100%;font-weight:600;color:#9B1C1C}
 .tc.ok{background:#EAF6EF;justify-content:space-between}
 .zi{display:flex;justify-content:space-between;gap:10px;align-items:center;padding:10px 0;border-top:1px solid var(--line)}.zi:first-of-type{border-top:0}.za{display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end}
+.zacq{background:#FFF8E6;border-radius:12px;padding:10px 12px}
 .grid2{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px 16px}
 .f{display:flex;flex-direction:column;gap:6px;font-size:13px}
 .f input,.f select,.f textarea{height:44px;border:1px solid #CFD8D3;border-radius:10px;padding:0 12px;font-size:14px;background:#fff;width:100%}
@@ -500,7 +501,9 @@ async function zohoBox(o) {
     catch (e) { toast(e.message); im.textContent = '↻ from Zoho'; } }; });
   box.innerHTML = head + (z.invoices.length ? z.invoices.map((x) => `<div class="zi"><div><b>${esc(x.number || 'Invoice')}</b> <span class="chip ${chip(x.status)}">${esc(x.statusName)}</span>
       <div class="sub">${dfmt(x.date)} · ${fmt(x.total)} AED incl. VAT${x.balance && x.status !== 'paid' ? ` · due ${fmt(x.balance)}` : ''}${x.paidAt ? ` · paid ${dfmt(x.paidAt)}` : ''}</div></div>
-      <div class="za">${x.doc ? `<button class="btn sm" data-zpdf="${x.doc}">PDF</button>` : ''}${x.status !== 'paid' && x.status !== 'void' ? `<button class="btn sm pri" data-zpay="${x.id}" data-bal="${x.balance}">✓ Payment received</button>` : ''}</div></div>`).join('')
+      ${x.status === 'draft' ? '<div class="sub amb">Draft — check it in Zoho Books and mark it as sent, then record the payment here</div>' : ''}</div>
+      <div class="za">${x.doc ? `<button class="btn sm" data-zpdf="${x.doc}">PDF</button>` : ''}<a class="btn sm" href="${esc(x.url)}" target="_blank" rel="noopener">Zoho ↗</a>
+        ${x.status === 'draft' ? `<button class="btn sm" data-zref="${x.id}" title="Check its status in Zoho Books">↻</button>` : x.status !== 'paid' && x.status !== 'void' ? `<button class="btn sm pri" data-zpay="${x.id}" data-bal="${x.balance}">✓ Payment received</button>` : ''}</div></div>`).join('')
     : '<div class="sub" style="margin-bottom:8px">No invoice yet.</div>')
     + `<button class="btn sm" id="znew" style="margin-top:8px">+ Create invoice</button>`;
   $('#znew').onclick = () => modal(`<h2>New invoice in Zoho Books</h2><form id="znf" style="display:flex;flex-direction:column;gap:10px;margin-top:10px">
@@ -511,6 +514,7 @@ async function zohoBox(o) {
     $('#znf').onsubmit = async (e) => { e.preventDefault(); const f = e.target; $('#znok').disabled = true; $('#znok').textContent = 'Creating…';
       try { const r = await api(`/api/crm/objects/${o.id}/invoices`, {method: 'POST', json: {amount: f.amount.value, description: f.description.value}}); closeModal(); toast(`Invoice ${r.number || ''} created`); route(); }
       catch (err) { toast(err.message); $('#znok').disabled = false; $('#znok').textContent = 'Create invoice'; } }; });
+  box.querySelectorAll('[data-zref]').forEach((b) => b.onclick = async () => { b.textContent = '…'; try { await api(`/api/crm/invoices/${b.dataset.zref}/refresh`, {method: 'POST', json: {}}); route(); } catch (e) { toast(e.message); b.textContent = '↻'; } });
   box.querySelectorAll('[data-zpdf]').forEach((b) => b.onclick = () => openDoc ? openDoc(o.id, b.dataset.zpdf) : null);
   box.querySelectorAll('[data-zpay]').forEach((b) => b.onclick = async () => {
     let po = {modes: ['Bank Transfer', 'Cash', 'Stripe Link Payment', 'Credit Card', 'Cheque'], accounts: [], lastAccount: null};
@@ -519,11 +523,20 @@ async function zohoBox(o) {
       <label class="f">Date<input type="date" name="date" value="${todayISO()}" max="${todayISO()}"></label>
       <label class="f">Amount, AED<input name="amount" inputmode="decimal" value="${b.dataset.bal}"></label>
       <label class="f">Payment mode<select name="mode">${po.modes.map((m) => `<option>${esc(m)}</option>`).join('')}</select></label>
+      <div id="zacq" class="zacq" hidden><b>Acquiring fee</b><div class="sub">What actually reached the account — the difference is the fee (booked in Zoho as bank charges, in Finance under Fees / bank)</div>
+        <div class="grid2" style="margin-top:6px"><label class="f">Actually received, AED<input name="net" inputmode="decimal" placeholder="e.g. 1165.20"></label>
+        <label class="f">Fee, AED<input name="fee" inputmode="decimal" placeholder="0"></label></div></div>
       <label class="f">Deposit to<select name="account">${po.accounts.length ? po.accounts.map((a) => `<option value="${esc(a.id)}" ${a.id === po.lastAccount ? 'selected' : ''}>${esc(a.name)}</option>`).join('') : '<option value="">Zoho default</option>'}</select></label>
       <div class="sub">Recorded in Zoho Books; when the invoice is fully paid the project is marked paid on this date.</div>
       <div class="row"><div class="sp"></div><button type="button" class="btn" onclick="closeModal()">Cancel</button><button class="btn pri" id="zpok">✓ Record payment</button></div></form>`, () => {
+    const f0 = $('#zpf'), num = (s) => +String(s || '').replace(/[, ]/g, '') || 0;
+    const acq = () => { const on = /stripe|card/i.test(f0.mode.value); $('#zacq').hidden = !on; if (!on) { f0.fee.value = ''; f0.net.value = ''; } };
+    f0.mode.onchange = acq; acq();
+    f0.net.oninput = () => { const fee = num(f0.amount.value) - num(f0.net.value); f0.fee.value = f0.net.value && fee > 0 ? fee.toFixed(2) : ''; };
+    f0.fee.oninput = () => { const net = num(f0.amount.value) - num(f0.fee.value); f0.net.value = f0.fee.value ? net.toFixed(2) : ''; };
+    f0.amount.oninput = () => { if (f0.net.value) f0.net.oninput(); };
     $('#zpf').onsubmit = async (e) => { e.preventDefault(); const f = e.target; $('#zpok').disabled = true;
-      try { await api(`/api/crm/invoices/${b.dataset.zpay}/paid`, {method: 'POST', json: {date: f.date.value, amount: f.amount.value, mode: f.mode.value, account: f.account.value}}); closeModal(); toast('Payment recorded ✓'); route(); }
+      try { await api(`/api/crm/invoices/${b.dataset.zpay}/paid`, {method: 'POST', json: {date: f.date.value, amount: f.amount.value, mode: f.mode.value, account: f.account.value, fee: f.fee.value}}); closeModal(); toast('Payment recorded ✓'); route(); }
       catch (err) { toast(err.message); $('#zpok').disabled = false; } }; }); });
 }
 // VAT not yet paid to the FTA (all quarters from the first shown, the running one included)
@@ -1199,7 +1212,7 @@ async function finance() {
   const mx = Math.max(1, ...above.map((c) => m.expenses[c] || 0));
   const eRow = (c) => { const v = m.expenses[c]; const tv = m.test && f.autoCategories.includes(c) ? m.test[c] : null;
     return `<div class="er ${v ? '' : 'z'}"><span>${esc(c)}${auto(c) ? ' <span class="chip gray">auto</span>' : ''}</span><i><b style="width:${(v || 0) / mx * 100}%"></b></i>
-    ${auto(c) ? `<span class="num">${N(v)}</span>` : `<input data-exp="${esc(c)}" value="${v == null ? '' : N(v)}" placeholder="—">`}${tv != null ? `<span class="tv" title="What the CRM counted from its deals (test)">CRM ${N(tv)}</span>` : ''}</div>`; };
+    ${auto(c) ? `<span class="num">${N(v)}</span>` : c === 'Fees / bank' && m.acquiring ? `<input data-exp="${esc(c)}" value="${m.feesTyped == null ? '' : N(m.feesTyped)}" placeholder="—" title="Typed in; the acquiring fees from Zoho Books are added on top"><span class="tv" title="Stripe / card fees on payments recorded in Zoho Books this month">+ ${N(m.acquiring)} acquiring</span>` : `<input data-exp="${esc(c)}" value="${v == null ? '' : N(v)}" placeholder="—">`}${tv != null ? `<span class="tv" title="What the CRM counted from its deals (test)">CRM ${N(tv)}</span>` : ''}</div>`; };
   // trend chart: gross and net, last 12 past months + plan months of the year
   const tr = all.filter((x) => x.month > shiftM(cur, -12) && x.month <= shiftM(cur, 6));
   const top = Math.max(1, ...tr.map((x) => Math.max(x.gross || 0, x.plan.gross || 0)));

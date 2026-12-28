@@ -1664,7 +1664,8 @@ async def zoho_callback(req: Request, state: str = "", code: str = "", error: st
 def _zinv(r) -> dict:
     return {"id": r["invoice_id"], "number": r["number"], "total": float(r["total"] or 0), "balance": float(r["balance"] or 0),
             "status": r["status"], "statusName": ZSTATUS.get(r["status"], (r["status"] or "").title()), "date": iso(r["date"]),
-            "doc": r["doc_kind"], "paidAt": iso(r["paid_at"].astimezone(DUBAI).date()) if r["paid_at"] else None}
+            "doc": r["doc_kind"], "paidAt": iso(r["paid_at"].astimezone(DUBAI).date()) if r["paid_at"] else None,
+            "url": zoho.web_url(r["invoice_id"])}
 
 
 async def _zsave_pdf(oid, inv, slot=None, uid=None):
@@ -1701,6 +1702,19 @@ async def _zstore(oid, inv, slot, uid=None):
                               status=excluded.status, doc_kind=coalesce(excluded.doc_kind, app.crm_zoho_invoices.doc_kind), updated_at=now()""",
                          inv["invoice_id"], oid, inv.get("invoice_number"), inv.get("total"), inv.get("balance"), inv.get("status"),
                          date.fromisoformat(inv["date"]) if inv.get("date") else None, slot, uid)
+
+
+async def _zpayments(oid, inv):
+    """Keep the invoice's payments (with their bank / acquiring fee) for Finance → Fees / bank."""
+    for p in inv.get("payments") or []:
+        if not p.get("payment_id") or not p.get("date"):
+            continue
+        await S.pool.execute("""insert into app.crm_zoho_payments (payment_id, invoice_id, object_id, date, amount, fee, mode, account)
+                                values ($1,$2,$3,$4,$5,$6,$7,$8)
+                                on conflict (payment_id) do update set amount=excluded.amount, fee=excluded.fee, date=excluded.date,
+                                  mode=excluded.mode, account=excluded.account""",
+                             str(p["payment_id"]), inv["invoice_id"], oid, date.fromisoformat(p["date"][:10]),
+                             float(p.get("amount") or 0), float(p.get("bank_charges") or 0), p.get("payment_mode"), p.get("account_name"))
 
 
 async def _zmark_paid(oid, day: date, number, uid=None):
@@ -1868,13 +1882,24 @@ async def invoice_paid(iid: str, req: Request):
     mode = clean(b.get("mode"), 100) or "Bank Transfer"
     acct = clean(b.get("account"), 40) or None
     try:
+        fee = max(0.0, float(str(b.get("fee") or 0).replace(",", "")))
+    except ValueError:
+        raise HTTPException(400, "Fee must be a number")
+    try:
         inv = await zoho.invoice(iid)
+        if inv.get("status") == "draft":
+            raise HTTPException(400, "The invoice is still a draft: mark it as sent in Zoho Books first, then record the payment")
         amount = float(b.get("amount") or inv.get("balance") or 0)
+        if fee >= amount > 0:
+            raise HTTPException(400, "The fee is bigger than the payment")
         if amount > 0:
-            await zoho.record_payment(inv, amount, day.isoformat(), mode, acct)
+            await zoho.record_payment(inv, amount, day.isoformat(), mode, acct, fee)
         inv = await zoho.invoice(iid)
+    except HTTPException:
+        raise
     except Exception as e:
         raise HTTPException(502, str(e))
+    await _zpayments(r["object_id"], inv)
     await _zstore(r["object_id"], inv, r["doc_kind"], u["id"])
     if r["doc_kind"]:
         await _zsave_pdf(r["object_id"], inv, r["doc_kind"], u["id"])  # the PDF now says paid
@@ -1900,6 +1925,7 @@ async def zoho_sync_one(iid):
     inv = await zoho.invoice(iid)
     changed = inv.get("status") != r["status"]
     await _zstore(r["object_id"], inv, r["doc_kind"])
+    await _zpayments(r["object_id"], inv)
     if changed and r["doc_kind"]:
         await _zsave_pdf(r["object_id"], inv, r["doc_kind"])
     if inv.get("status") == "paid" and not r["paid_at"]:
@@ -2275,7 +2301,7 @@ async def metrics(req: Request):
 # ─────────────────────────────── finance: P&L by month, expenses, plan vs fact ───────────────────────────────
 CRM_START = "2026-12"   # months before this come from the Google Sheet (app.crm_history); from here on, from the CRM
 TEST_FROM = "2026-12"   # test run: the CRM also counts these months next to the sheet, for comparison
-EXPENSE_CATS = ["Salaries", "Fees / bank", "Designs", "Consumables", "Amortization", "Accounting", "Marketing",
+EXPENSE_CATS = ["Salaries", "Fees / bank", "Consumables", "Amortization", "Accounting", "Marketing",
                 "Transportation", "Reinvest", "Other"]
 BELOW_LINE = ["Reinvest"]   # paid out of profit, not part of Expenses (top-ups are an ordinary expense; sheet gross had them taken off and was restored)
 AUTO_CATS = ["Partner payouts", "Top-ups", "Tax"]   # counted from the deals (commissions, 5% VAT); typed in only for months before the CRM
@@ -2380,6 +2406,11 @@ async def finance(req: Request):
     exp = {}
     for r in await S.pool.fetch("select month, category, amount from app.crm_expenses"):
         exp.setdefault(r["month"], {})[r["category"]] = float(r["amount"])
+    for mm, ex in exp.items():  # no designers any more: old design costs are kept under Other
+        if "Designs" in ex:
+            ex["Other"] = round(ex.get("Other", 0) + ex.pop("Designs"), 2)
+    acq = {r["m"]: float(r["fee"]) for r in await S.pool.fetch(
+        "select to_char(date, 'YYYY-MM') m, sum(fee) fee from app.crm_zoho_payments where fee > 0 group by 1")}
     deals = await S.pool.fetch("""select to_char(o.paid_at at time zone 'Asia/Dubai','YYYY-MM') m, o.package_price, o.kind, o.partner_id,
                                   coalesce((select sum(case when m.custom then coalesce(m.standard_amount, m.amount) else m.amount end)
                                             from app.crm_commissions m where m.object_id=o.id), 0) payout,
@@ -2406,6 +2437,9 @@ async def finance(req: Request):
     for m in _months(first, last):
         future = m > cur
         e = dict(exp.get(m, {}))
+        fees_typed = e.get("Fees / bank")
+        if acq.get(m) and m >= CRM_START:  # acquiring fees from Zoho Books payments come on top of what is typed in
+            e["Fees / bank"] = round((fees_typed or 0) + acq[m], 2)
         h = hist.get(m)
         leads = float(h["leads"]) if h and h["leads"] is not None else None
         ds = [d for d in deals if d["m"] == m]
@@ -2452,6 +2486,7 @@ async def finance(req: Request):
             "perInspector": (inspections / inspectors) if (not future and inspections and inspectors) else None,
             "gross": None if future else (round(gross, 2) if gross is not None else None),
             "expenses": e, "expensesTotal": None if future else total_exp, "net": net, "afterBelow": after,
+            "feesTyped": fees_typed, "acquiring": acq.get(m) if m >= CRM_START else None,
             "noPrice": sum(1 for d in ds if not d["package_price"]) if not future else 0,
             "test": {"deals": crm_n, "gross": round(crm_gross, 2), **auto} if TEST_FROM <= m < CRM_START and not future else None,
             "ticket": (gross / n) if (not future and gross is not None and n) else None,
@@ -2502,6 +2537,8 @@ async def finance_expense(req: Request):
     if cat in AUTO_CATS and m >= CRM_START:
         raise HTTPException(400, f"{cat} is counted from the deals from {CRM_START} on")
     v = str(b.get("amount") if b.get("amount") is not None else "").replace(",", "").replace(" ", "").strip()
+    if cat == "Other":  # old design costs are shown inside Other: saving Other replaces both
+        await S.pool.execute("delete from app.crm_expenses where month=$1 and category='Designs'", m)
     if not v:
         await S.pool.execute("delete from app.crm_expenses where month=$1 and category=$2", m, cat)
     else:
