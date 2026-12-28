@@ -142,16 +142,51 @@ async def contact_for(o) -> str:
     return j["contact"]["contact_id"]
 
 
+_subj = {"key": None}
+
+
+async def subject_key():
+    """Which invoice field holds the "Subject" line: read it off an invoice that has one (the team's own invoices do)."""
+    if _subj["key"]:
+        return _subj["key"]
+    key = "subject_content"
+    try:
+        for inv in (await call("GET", "/invoices", {"per_page": 5, "sort_column": "created_time", "sort_order": "D"})).get("invoices", []):
+            full = await invoice(inv["invoice_id"])
+            names = {li.get("name") for li in full.get("line_items", [])}
+            hit = next((k for k, v in full.items() if isinstance(v, str) and v and v in names and "subject" in k.lower()), None)
+            hit = hit or next((k for k, v in full.items() if isinstance(v, str) and "subject" in k.lower() and v.strip()), None)
+            if hit:
+                key = hit
+                break
+    except Exception as e:
+        S.log.info(f"zoho subject key: {e!r}")
+    _subj["key"] = key
+    return key
+
+
+def service_line(o) -> str:
+    """The team's wording: "Building inspection services for MAG 330 unit 1102"."""
+    return f"Building inspection services for {(o['building'] or '').strip()} unit {(o['unit'] or '').strip()}".strip()
+
+
 async def create_invoice(o, amount: float, description: str, day: str) -> dict:
     cid = await contact_for(o)
-    item = {"name": f"Property snagging — {o['package'] or 'inspection'}", "description": description, "rate": round(amount, 2), "quantity": 1}
+    line = description or service_line(o)
+    item = {"name": line[:100], "rate": round(amount, 2), "quantity": 1}
     tid = await vat_id()
     if tid:
         item["tax_id"] = tid
-    j = await call("POST", "/invoices", json_={
-        "customer_id": cid, "reference_number": f"{o['building']} {o['unit']}".strip()[:50],
-        "date": day,
-        "is_inclusive_tax": True, "line_items": [item]})
+    body = {"customer_id": cid, "reference_number": f"{o['building']} {o['unit']}".strip()[:50],
+            "date": day, "is_inclusive_tax": True, "line_items": [item]}
+    body[await subject_key()] = line
+    try:
+        j = await call("POST", "/invoices", json_=body)
+    except RuntimeError as e:  # the subject field name was not accepted: make it without, never fail the invoice for it
+        if "subject" not in str(e).lower() and "invalid" not in str(e).lower():
+            raise
+        body.pop(_subj["key"], None)
+        j = await call("POST", "/invoices", json_=body)
     inv = j["invoice"]
     try:  # mark as sent without e-mailing the client, so payments can be recorded
         await call("POST", f"/invoices/{inv['invoice_id']}/status/sent")
@@ -169,11 +204,44 @@ async def pdf(iid) -> bytes:
     return await call("GET", f"/invoices/{iid}", {"accept": "pdf"}, raw=True)
 
 
-async def record_payment(inv: dict, amount: float, day: str, mode: str) -> dict:
-    j = await call("POST", "/customerpayments", json_={
-        "customer_id": inv["customer_id"], "payment_mode": mode, "amount": round(amount, 2), "date": day,
-        "invoices": [{"invoice_id": inv["invoice_id"], "amount_applied": round(amount, 2)}]})
+async def record_payment(inv: dict, amount: float, day: str, mode: str, account_id: str = None) -> dict:
+    body = {"customer_id": inv["customer_id"], "payment_mode": mode, "amount": round(amount, 2), "date": day,
+            "invoices": [{"invoice_id": inv["invoice_id"], "amount_applied": round(amount, 2)}]}
+    if account_id:
+        body["account_id"] = account_id  # "Deposit to": a bank account, cash or Undeposited Funds
+    j = await call("POST", "/customerpayments", json_=body)
     return j.get("payment", {})
+
+
+_popts = {"at": 0.0, "v": None}
+BASE_MODES = ["Bank Transfer", "Cash", "Stripe Link Payment", "Credit Card", "Cheque"]
+
+
+async def payment_options():
+    """Payment modes and "Deposit to" accounts as the team uses them in Zoho Books (read off its payments)."""
+    if _popts["v"] and time.time() - _popts["at"] < 600:
+        return _popts["v"]
+    modes, accts, last = {}, {}, None
+    try:
+        pays = (await call("GET", "/customerpayments", {"per_page": 200, "sort_column": "date", "sort_order": "D"})).get("customerpayments", [])
+    except Exception as e:
+        S.log.info(f"zoho payments list: {e!r}")
+        pays = []
+    for p in pays:
+        m = (p.get("payment_mode") or "").strip()
+        if m:
+            modes[m] = modes.get(m, 0) + 1
+        if p.get("account_id"):
+            a = accts.setdefault(p["account_id"], {"id": p["account_id"], "name": p.get("account_name") or "Account", "n": 0})
+            a["n"] += 1
+            last = last or p["account_id"]
+    names = sorted(modes, key=lambda m: -modes[m])
+    for m in BASE_MODES:  # always offered, Stripe Link Payment included
+        if not any(m.lower() == x.lower() for x in names):
+            names.append(m)
+    v = {"modes": names, "accounts": sorted(accts.values(), key=lambda a: -a["n"]), "lastAccount": last}
+    _popts.update(at=time.time(), v=v)
+    return v
 
 
 async def all_invoices():

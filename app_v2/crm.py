@@ -782,7 +782,8 @@ async def delete_object(oid: uuid.UUID, req: Request):
         await c.execute("delete from app.crm_tasks where object_id=$1 and done_at is null", oid)
         await log_event(c, oid, "system", "Project deleted", u["id"])
     n = await gcal.remove_project(oid)  # its visits go off Google Calendar too
-    return {"ok": True, "calendarRemoved": n}
+    inv = await zoho_remove_project(oid, u["id"])  # and its unpaid invoices off Zoho Books
+    return {"ok": True, "calendarRemoved": n, "invoicesRemoved": inv["removed"], "invoicesKept": inv["kept"]}
 
 
 @router.post("/api/crm/objects/{oid}/stage")
@@ -1090,6 +1091,7 @@ async def make_agreement(oid, uid, quiet=False) -> dict:
     tag = re.sub(r"[-_/\\]+", " ", tag).strip()
     fname = f"Agreement {tag}.pdf"
     await store_generated(oid, "contract_draft", raw, fname, uid)
+    asyncio.create_task(auto_invoice(oid, uid))  # the agreement goes out with its invoice
     return {"ok": True, "files": [(fname, raw)], "package": info["package"]}
 
 
@@ -1764,6 +1766,54 @@ async def zoho_import_route(req: Request):
         raise HTTPException(502, str(e))
 
 
+async def auto_invoice(oid, uid=None):
+    """Made together with the agreement: one invoice per project, at the package price. Never raises."""
+    try:
+        if not zoho.connected():
+            return
+        o = await S.pool.fetchrow("select * from app.crm_objects where id=$1", oid)
+        if not o or o["status"] == "cancelled" or not float(o["package_price"] or 0):
+            return
+        if await S.pool.fetchval("select 1 from app.crm_zoho_invoices where object_id=$1 and coalesce(status,'')<>'void' limit 1", oid):
+            return  # it already has one
+        inv = await zoho.create_invoice(o, float(o["package_price"]), "", today().isoformat())
+        slot = await _zsave_pdf(oid, inv, None, uid)
+        await _zstore(oid, inv, slot, uid)
+        async with S.pool.acquire() as c:
+            await log_event(c, oid, "doc", f"Invoice {inv.get('invoice_number')} created in Zoho Books with the agreement · {float(o['package_price']):,.2f} AED incl. VAT", uid)
+    except Exception as e:
+        S.log.warning(f"auto invoice {oid}: {e!r}")
+        try:
+            async with S.pool.acquire() as c:
+                await log_event(c, oid, "system", f"Invoice was not made in Zoho Books: {str(e)[:150]}", uid)
+        except Exception:
+            pass
+
+
+async def zoho_remove_project(oid, uid=None) -> dict:
+    """A deleted project takes its unpaid invoices out of Zoho Books. A paid one stays (money came in on it)."""
+    out = {"removed": 0, "kept": []}
+    if not zoho.connected():
+        return out
+    for r in await S.pool.fetch("select * from app.crm_zoho_invoices where object_id=$1 and coalesce(status,'')<>'void'", oid):
+        try:
+            inv = await zoho.invoice(r["invoice_id"])
+            if inv.get("payments") or inv.get("status") in ("paid", "partially_paid"):
+                out["kept"].append(r["number"])
+                continue
+            await zoho.call("DELETE", f"/invoices/{r['invoice_id']}")
+            await S.pool.execute("update app.crm_zoho_invoices set status='void', updated_at=now() where invoice_id=$1", r["invoice_id"])
+            out["removed"] += 1
+        except Exception as e:
+            S.log.warning(f"zoho delete {r['invoice_id']}: {e!r}")
+            out["kept"].append(r["number"])
+    if out["removed"] or out["kept"]:
+        async with S.pool.acquire() as c:
+            await log_event(c, oid, "system", f"Zoho Books: {out['removed']} invoice(s) deleted with the project"
+                            + (f"; kept (paid or could not delete): {', '.join(x for x in out['kept'] if x)}" if out["kept"] else ""), uid)
+    return out
+
+
 @router.get("/api/crm/objects/{oid}/invoices")
 async def list_invoices(oid: uuid.UUID, req: Request):
     u = await who(req); need(u, "owner")
@@ -1786,7 +1836,7 @@ async def new_invoice(oid: uuid.UUID, req: Request):
         raise HTTPException(400, "Amount must be a number")
     if amount <= 0:
         raise HTTPException(400, "Set the amount (or the package price) first")
-    desc = clean(b.get("description"), 500) or " · ".join(x for x in [o["building"], o["unit"], o["ptype"], o["package"]] if x)
+    desc = clean(b.get("description"), 100) or zoho.service_line(o)
     try:
         inv = await zoho.create_invoice(o, amount, desc, today().isoformat())
     except Exception as e:
@@ -1799,6 +1849,14 @@ async def new_invoice(oid: uuid.UUID, req: Request):
     return {"ok": True, "number": inv.get("invoice_number")}
 
 
+@router.get("/api/crm/zoho/payment-options")
+async def zoho_payment_options(req: Request):
+    u = await who(req); need(u, "owner")
+    if not zoho.connected():
+        raise HTTPException(400, "Connect Zoho Books first")
+    return await zoho.payment_options()
+
+
 @router.post("/api/crm/invoices/{iid}/paid")
 async def invoice_paid(iid: str, req: Request):
     u = await who(req); need(u, "owner")
@@ -1807,12 +1865,13 @@ async def invoice_paid(iid: str, req: Request):
         raise HTTPException(404, "invoice not found")
     b = await req.json()
     day = date.fromisoformat(b.get("date") or today().isoformat())
-    mode = clean(b.get("mode"), 40) or "Bank Transfer"
+    mode = clean(b.get("mode"), 100) or "Bank Transfer"
+    acct = clean(b.get("account"), 40) or None
     try:
         inv = await zoho.invoice(iid)
         amount = float(b.get("amount") or inv.get("balance") or 0)
         if amount > 0:
-            await zoho.record_payment(inv, amount, day.isoformat(), mode)
+            await zoho.record_payment(inv, amount, day.isoformat(), mode, acct)
         inv = await zoho.invoice(iid)
     except Exception as e:
         raise HTTPException(502, str(e))

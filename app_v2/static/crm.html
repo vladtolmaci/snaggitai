@@ -505,22 +505,26 @@ async function zohoBox(o) {
     + `<button class="btn sm" id="znew" style="margin-top:8px">+ Create invoice</button>`;
   $('#znew').onclick = () => modal(`<h2>New invoice in Zoho Books</h2><form id="znf" style="display:flex;flex-direction:column;gap:10px;margin-top:10px">
       <label class="f">Amount, AED incl. 5% VAT<input name="amount" inputmode="decimal" value="${o.price || ''}" required></label>
-      <label class="f">Description<input name="description" value="${esc([o.building, o.unit, o.ptype, o.package].filter(Boolean).join(' · '))}"></label>
+      <label class="f">Subject and item<input name="description" maxlength="100" value="${esc(`Building inspection services for ${(o.building || '').trim()} unit ${(o.unit || '').trim()}`)}"></label>
       <div class="sub">Client: ${esc(o.client.name || '—')}${o.client.email ? ' · ' + esc(o.client.email) : ''}. Found in Zoho Books by e-mail or name, created if new. The invoice is not e-mailed.</div>
       <div class="row"><div class="sp"></div><button type="button" class="btn" onclick="closeModal()">Cancel</button><button class="btn pri" id="znok">Create invoice</button></div></form>`, () => {
     $('#znf').onsubmit = async (e) => { e.preventDefault(); const f = e.target; $('#znok').disabled = true; $('#znok').textContent = 'Creating…';
       try { const r = await api(`/api/crm/objects/${o.id}/invoices`, {method: 'POST', json: {amount: f.amount.value, description: f.description.value}}); closeModal(); toast(`Invoice ${r.number || ''} created`); route(); }
       catch (err) { toast(err.message); $('#znok').disabled = false; $('#znok').textContent = 'Create invoice'; } }; });
   box.querySelectorAll('[data-zpdf]').forEach((b) => b.onclick = () => openDoc ? openDoc(o.id, b.dataset.zpdf) : null);
-  box.querySelectorAll('[data-zpay]').forEach((b) => b.onclick = () => modal(`<h2>Payment received</h2><form id="zpf" style="display:flex;flex-direction:column;gap:10px;margin-top:10px">
+  box.querySelectorAll('[data-zpay]').forEach((b) => b.onclick = async () => {
+    let po = {modes: ['Bank Transfer', 'Cash', 'Stripe Link Payment', 'Credit Card', 'Cheque'], accounts: [], lastAccount: null};
+    try { po = await api('/api/crm/zoho/payment-options'); } catch (e) {}
+    modal(`<h2>Payment received</h2><form id="zpf" style="display:flex;flex-direction:column;gap:10px;margin-top:10px">
       <label class="f">Date<input type="date" name="date" value="${todayISO()}" max="${todayISO()}"></label>
       <label class="f">Amount, AED<input name="amount" inputmode="decimal" value="${b.dataset.bal}"></label>
-      <label class="f">How<select name="mode">${['Bank Transfer', 'Cash', 'Credit Card', 'Cheque'].map((m) => `<option>${m}</option>`).join('')}</select></label>
+      <label class="f">Payment mode<select name="mode">${po.modes.map((m) => `<option>${esc(m)}</option>`).join('')}</select></label>
+      <label class="f">Deposit to<select name="account">${po.accounts.length ? po.accounts.map((a) => `<option value="${esc(a.id)}" ${a.id === po.lastAccount ? 'selected' : ''}>${esc(a.name)}</option>`).join('') : '<option value="">Zoho default</option>'}</select></label>
       <div class="sub">Recorded in Zoho Books; when the invoice is fully paid the project is marked paid on this date.</div>
       <div class="row"><div class="sp"></div><button type="button" class="btn" onclick="closeModal()">Cancel</button><button class="btn pri" id="zpok">✓ Record payment</button></div></form>`, () => {
     $('#zpf').onsubmit = async (e) => { e.preventDefault(); const f = e.target; $('#zpok').disabled = true;
-      try { await api(`/api/crm/invoices/${b.dataset.zpay}/paid`, {method: 'POST', json: {date: f.date.value, amount: f.amount.value, mode: f.mode.value}}); closeModal(); toast('Payment recorded ✓'); route(); }
-      catch (err) { toast(err.message); $('#zpok').disabled = false; } }; }));
+      try { await api(`/api/crm/invoices/${b.dataset.zpay}/paid`, {method: 'POST', json: {date: f.date.value, amount: f.amount.value, mode: f.mode.value, account: f.account.value}}); closeModal(); toast('Payment recorded ✓'); route(); }
+      catch (err) { toast(err.message); $('#zpok').disabled = false; } }; }); });
 }
 // VAT not yet paid to the FTA (all quarters from the first shown, the running one included)
 function vatOwed(f) {
@@ -801,8 +805,8 @@ async function objectView(id) {
           closeModal(); toast(r.ok ? 'Agreement ready — downloading' : 'Saved. Still needed: ' + r.missing.join(', ')); objectView(id); if (r.ok) saveDoc(id, 'contract_draft'); } catch (er) { toast(er.message); } }; });
   };
   window.delObj = async () => {
-    if (!confirm(`Delete ${o.building || ''} ${o.unit || ''} · ${o.client.name}?\n\nIt disappears from the board, lists, tasks and all numbers. Its files and history are kept, and it can be restored if needed. Its inspection visits are removed from Google Calendar.`)) return;
-    try { const r = await api('/api/crm/objects/' + id, {method: 'DELETE'}); toast('Project deleted' + (r.calendarRemoved ? ' · removed from Google Calendar' : '')); go('objects'); } catch (e) { toast(e.message); } };
+    if (!confirm(`Delete ${o.building || ''} ${o.unit || ''} · ${o.client.name}?\n\nIt disappears from the board, lists, tasks and all numbers. Unpaid Zoho Books invoices for it are deleted too (paid ones stay). Its files and history are kept, and it can be restored if needed. Its inspection visits are removed from Google Calendar.`)) return;
+    try { const r = await api('/api/crm/objects/' + id, {method: 'DELETE'}); toast('Project deleted' + (r.calendarRemoved ? ' · removed from Google Calendar' : '') + (r.invoicesRemoved ? ` · ${r.invoicesRemoved} invoice(s) deleted in Zoho Books` : '') + (r.invoicesKept && r.invoicesKept.length ? ` · kept in Zoho (paid): ${r.invoicesKept.join(', ')}` : '')); go('objects'); } catch (e) { toast(e.message); } };
   window.setPaid = (v) => { if (!v) { if (confirm('Mark as not paid? The deal leaves that month\'s numbers.')) patch({paid: false}); return; }
     modal(`<h2 style="margin-bottom:6px">Payment received</h2><div class="sub" style="margin-bottom:12px">The deal counts in the month the money came in.</div>
       <form id="pf" style="display:flex;flex-direction:column;gap:10px"><label class="f">Received on<input type="date" name="d" required value="${todayISO()}" max="${todayISO()}"></label>
