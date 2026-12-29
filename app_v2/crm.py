@@ -1769,6 +1769,78 @@ async def _zoho_import():
     return {"linked": linked, "several": skipped[:50], "noProject": unmatched[:50]}
 
 
+def _name_score(a: str, b: str) -> float:
+    """How alike two client names are, typos and word order allowed (0..1)."""
+    import difflib
+    na, nb = _norm(a), _norm(b)
+    if not na or not nb:
+        return 0.0
+    full = difflib.SequenceMatcher(None, na, nb).ratio()
+    ta = sorted(re.findall(r"[a-z0-9]+", str(a).lower())); tb = sorted(re.findall(r"[a-z0-9]+", str(b).lower()))
+    tok = difflib.SequenceMatcher(None, "".join(ta), "".join(tb)).ratio() if ta and tb else 0
+    # one name inside the other ("Elena" vs "Elena Petrova") counts, but less than a full match
+    part = 0.82 if (len(na) >= 4 and na in nb) or (len(nb) >= 4 and nb in na) else 0
+    return round(max(full, tok, part), 3)
+
+
+async def zoho_unlinked(min_score=0.72):
+    """Invoices in Zoho Books with no project whose client name is close to a CRM client: likely typos."""
+    objs = await S.pool.fetch("""select o.id, o.client_name, o.building, o.unit, o.created_at,
+                                   exists (select 1 from app.crm_zoho_invoices z where z.object_id=o.id and coalesce(z.status,'')<>'void') has_inv
+                                 from app.crm_objects o where o.status<>'cancelled' and coalesce(o.client_name,'')<>''""")
+    have = {r["invoice_id"] for r in await S.pool.fetch("select invoice_id from app.crm_zoho_invoices")}
+    out = []
+    for inv in await zoho.all_invoices():
+        if inv["invoice_id"] in have or inv.get("status") == "void":
+            continue
+        name = inv.get("customer_name") or ""
+        cands = sorted(((_name_score(name, o["client_name"]), o) for o in objs), key=lambda x: (-x[0], x[1]["has_inv"]))
+        best = [(s, o) for s, o in cands[:3] if s >= min_score]
+        if not best:
+            continue
+        ref = _norm(inv.get("reference_number"))
+        out.append({"invoice": inv["invoice_id"], "number": inv.get("invoice_number"), "customer": name, "date": inv.get("date"),
+                    "total": float(inv.get("total") or 0), "status": inv.get("status"), "reference": inv.get("reference_number"),
+                    "candidates": [{"id": o["id"].hex, "client": o["client_name"], "obj": f"{o['building']} · {o['unit']}", "score": s,
+                                    "hasInvoice": o["has_inv"], "unitInRef": bool(ref and _norm(o["unit"]) and _norm(o["unit"]) in ref)}
+                                   for s, o in best]})
+    out.sort(key=lambda x: (-x["candidates"][0]["score"], x["number"] or ""))
+    return out
+
+
+@router.get("/api/crm/zoho/unlinked")
+async def zoho_unlinked_route(req: Request):
+    u = await who(req); need(u, "owner")
+    if not zoho.connected():
+        raise HTTPException(400, "Connect Zoho Books first")
+    try:
+        rows = await zoho_unlinked()
+    except Exception as e:
+        raise HTTPException(502, str(e))
+    for x in rows:
+        c = x["candidates"][0]
+        S.log.info(f"zoho unlinked: {x['number']} '{x['customer']}' {x['total']:.0f} {x['date']} → '{c['client']}' {c['obj']} ({c['score']})")
+    return {"invoices": rows}
+
+
+@router.post("/api/crm/zoho/link")
+async def zoho_link(req: Request):
+    """Owner: put a Zoho Books invoice on a project by hand (a typo in the client name kept it apart)."""
+    u = await who(req); need(u, "owner")
+    b = await req.json()
+    oid = uuid.UUID(str(b.get("objectId")))
+    try:
+        inv = await zoho.invoice(str(b.get("invoiceId")))
+    except Exception as e:
+        raise HTTPException(502, str(e))
+    slot = await _zsave_pdf(oid, inv, None, u["id"])
+    await _zstore(oid, inv, slot, u["id"])
+    await _zpayments(oid, inv)
+    async with S.pool.acquire() as c:
+        await log_event(c, oid, "doc", f"Invoice {inv.get('invoice_number')} from Zoho Books linked by hand · client in Zoho: {inv.get('customer_name')}", u["id"])
+    return {"ok": True}
+
+
 @router.post("/api/crm/zoho/import")
 async def zoho_import_route(req: Request):
     u = await who(req); need(u, "owner")
@@ -1939,6 +2011,10 @@ async def zoho_loop():
     await asyncio.sleep(40)
     try:
         await zoho.load()
+        if zoho.connected():  # once after start: invoices kept apart by a typo in the client name
+            for x in await zoho_unlinked():
+                c = x["candidates"][0]
+                S.log.info(f"zoho unlinked: {x['number']} '{x['customer']}' {x['total']:.0f} {x['date']} → '{c['client']}' {c['obj']} ({c['score']})")
     except Exception as e:
         S.log.warning(f"zoho load: {e!r}")
     while True:

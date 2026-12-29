@@ -488,7 +488,7 @@ async function zohoBox(o) {
   const box = $('#zinv'); if (!box) return;
   let z; try { z = await api(`/api/crm/objects/${o.id}/invoices`); } catch (e) { box.innerHTML = `<h2>Invoices · Zoho Books</h2><div class="sub">${esc(e.message)}</div>`; return; }
   if (!$('#zinv')) return;
-  const head = `<div class="row" style="margin-bottom:8px"><h2>Invoices · Zoho Books</h2><div class="sp"></div>${z.connected ? `<span class="sub">${esc(z.org || '')}</span> <a class="sub" style="cursor:pointer;margin-left:8px" id="zimp" title="Add invoices already in Zoho Books to their projects (by client name)">↻ from Zoho</a>` : ''}</div>`;
+  const head = `<div class="row" style="margin-bottom:8px"><h2>Invoices · Zoho Books</h2><div class="sp"></div>${z.connected ? `<span class="sub">${esc(z.org || '')}</span> <a class="sub" style="cursor:pointer;margin-left:8px" id="zimp" title="Add invoices already in Zoho Books to their projects (by client name)">↻ from Zoho</a> <a class="sub" style="cursor:pointer;margin-left:8px" id="zunl" title="Invoices whose client name is close to a CRM client — likely a typo">Typos?</a>` : ''}</div>`;
   if (!z.connected) {
     box.innerHTML = head + (z.ready ? `<div class="sub" style="margin-bottom:8px">Connect once — then invoices are made from here.</div><button class="btn pri" id="zcon">Connect Zoho Books</button>`
       : '<div class="sub">Zoho Books keys are not in Railway yet (ZOHO_CLIENT_ID, ZOHO_CLIENT_SECRET, ZOHO_DC).</div>');
@@ -496,6 +496,7 @@ async function zohoBox(o) {
     return;
   }
   const chip = (s) => ({paid: 'done', overdue: 'red', draft: 'gray', void: 'gray', partially_paid: 'amb'})[s] || '';
+  setTimeout(() => { const un = $('#zunl'); if (un) un.onclick = () => zohoUnlinked(); });
   setTimeout(() => { const im = $('#zimp'); if (im) im.onclick = async () => { im.textContent = 'Importing…';
     try { const r = await api('/api/crm/zoho/import', {method: 'POST', json: {}}); toast(`${r.linked} invoices added${r.several.length ? ` · ${r.several.length} skipped (client has several projects)` : ''}${r.noProject.length ? ` · ${r.noProject.length} without a project` : ''}`); route(); }
     catch (e) { toast(e.message); im.textContent = '↻ from Zoho'; } }; });
@@ -538,6 +539,21 @@ async function zohoBox(o) {
     $('#zpf').onsubmit = async (e) => { e.preventDefault(); const f = e.target; $('#zpok').disabled = true;
       try { await api(`/api/crm/invoices/${b.dataset.zpay}/paid`, {method: 'POST', json: {date: f.date.value, amount: f.amount.value, mode: f.mode.value, account: f.account.value, fee: f.fee.value}}); closeModal(); toast('Payment recorded ✓'); route(); }
       catch (err) { toast(err.message); $('#zpok').disabled = false; } }; }); });
+}
+
+// invoices in Zoho Books kept apart from their project by a typo in the client name
+async function zohoUnlinked() {
+  modal('<h2>Invoices with a near-match name</h2><div class="sub" style="margin-top:8px">Looking through Zoho Books…</div>');
+  let r; try { r = await api('/api/crm/zoho/unlinked'); } catch (e) { closeModal(); modal(`<h2>Invoices with a near-match name</h2><div class="sub">${esc(e.message)}</div>`); return; }
+  const rows = r.invoices;
+  closeModal();
+  modal(`<h2>Invoices with a near-match name</h2><div class="sub" style="margin:4px 0 10px">${rows.length ? `${rows.length} invoices in Zoho Books have no project, but the client name is close to one in the CRM. Check and link.` : 'Nothing found — every invoice either is linked or has no similar client in the CRM.'}</div>
+    <div style="max-height:60vh;overflow:auto">${rows.map((x) => `<div class="zi" style="align-items:flex-start"><div><b>${esc(x.number)}</b> · ${esc(x.customer)}<div class="sub">${dfmt(x.date)} · ${fmt(x.total)} AED · ${esc(x.status)}${x.reference ? ' · ref ' + esc(x.reference) : ''}</div></div>
+      <div class="za" style="flex-direction:column;align-items:flex-end">${x.candidates.map((c) => `<button class="btn sm" data-zl="${x.invoice}" data-o="${c.id}">→ ${esc(c.client)} · ${esc(c.obj)} <span class="mu">${Math.round(c.score * 100)}%${c.unitInRef ? ' · unit in ref' : ''}${c.hasInvoice ? ' · has invoice' : ''}</span></button>`).join('')}</div></div>`).join('')}</div>
+    <div class="row" style="margin-top:10px"><div class="sp"></div><button class="btn" onclick="closeModal();route()">Done</button></div>`, () => {
+    document.querySelectorAll('[data-zl]').forEach((b) => b.onclick = async () => { b.disabled = true; b.textContent = 'Linking…';
+      try { await api('/api/crm/zoho/link', {method: 'POST', json: {invoiceId: b.dataset.zl, objectId: b.dataset.o}}); const row = b.closest('.zi'); row.style.opacity = .45; row.querySelectorAll('button').forEach((x) => x.disabled = true); b.textContent = '✓ Linked'; }
+      catch (e) { toast(e.message); b.disabled = false; } }); });
 }
 // VAT not yet paid to the FTA (all quarters from the first shown, the running one included)
 function vatOwed(f) {
