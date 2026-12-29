@@ -2006,15 +2006,33 @@ async def zoho_sync_one(iid):
         await _zmark_paid(r["object_id"], day, inv.get("invoice_number"))
 
 
+async def zoho_fees_sync():
+    """Every payment in Zoho Books since the CRM took over Finance, linked to a project or not: its bank charges
+    (Stripe / card acquiring) go to Finance → Fees / bank of the payment's month."""
+    since = CRM_START + "-01"
+    byinv = {r["invoice_id"]: r["object_id"] for r in await S.pool.fetch("select invoice_id, object_id from app.crm_zoho_invoices")}
+    n = 0
+    for p in await zoho.payments_since(since):
+        invs = [i.get("invoice_id") for i in p.get("invoices") or [] if i.get("invoice_id")]
+        iid = invs[0] if invs else ""
+        await S.pool.execute("""insert into app.crm_zoho_payments (payment_id, invoice_id, object_id, date, amount, fee, mode, account)
+                                values ($1,$2,$3,$4,$5,$6,$7,$8)
+                                on conflict (payment_id) do update set amount=excluded.amount, fee=excluded.fee, date=excluded.date,
+                                  mode=excluded.mode, account=excluded.account, invoice_id=excluded.invoice_id,
+                                  object_id=coalesce(excluded.object_id, app.crm_zoho_payments.object_id)""",
+                             str(p["payment_id"]), iid, byinv.get(iid), date.fromisoformat(p["date"][:10]), float(p.get("amount") or 0),
+                             float(p.get("bank_charges") or 0), p.get("payment_mode"), p.get("account_name"))
+        n += 1
+    return n
+
+
 async def zoho_loop():
     """Pick up invoices paid (or voided) in Zoho Books itself."""
     await asyncio.sleep(40)
     try:
         await zoho.load()
-        if zoho.connected():  # once after start: invoices kept apart by a typo in the client name
-            for x in await zoho_unlinked():
-                c = x["candidates"][0]
-                S.log.info(f"zoho unlinked: {x['number']} '{x['customer']}' {x['total']:.0f} {x['date']} → '{c['client']}' {c['obj']} ({c['score']})")
+        if zoho.connected():
+            S.log.info(f"zoho fees: {await zoho_fees_sync()} payments since {CRM_START} read")
     except Exception as e:
         S.log.warning(f"zoho load: {e!r}")
     while True:
@@ -2025,6 +2043,10 @@ async def zoho_loop():
                 except Exception as e:
                     S.log.warning(f"zoho sync {r['invoice_id']}: {e!r}")
                     break
+            try:
+                await zoho_fees_sync()
+            except Exception as e:
+                S.log.warning(f"zoho fees: {e!r}")
         await asyncio.sleep(600)
 
 

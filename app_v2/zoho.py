@@ -255,3 +255,24 @@ async def all_invoices():
             break
         page += 1
     return out
+
+
+async def payments_since(since: str):
+    """Customer payments from a date on, with their bank charges (Stripe / card fees)."""
+    out, page = [], 1
+    while page < 20:
+        j = await call("GET", "/customerpayments", {"page": page, "per_page": 200, "sort_column": "date", "sort_order": "D"})
+        rows = j.get("customerpayments", [])
+        for p in rows:
+            if (p.get("date") or "") < since:
+                return out
+            if "bank_charges" not in p:  # the list may leave it out: read the payment itself
+                try:
+                    p = {**p, **(await call("GET", f"/customerpayments/{p['payment_id']}")).get("payment", {})}
+                except Exception as e:
+                    S.log.info(f"zoho payment {p.get('payment_id')}: {e!r}")
+            out.append(p)
+        if not (j.get("page_context") or {}).get("has_more_page"):
+            break
+        page += 1
+    return out
