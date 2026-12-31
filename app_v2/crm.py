@@ -2352,7 +2352,7 @@ async def dashboard(req: Request, _u: dict = None):
                       "inspection": sum(o["kind"] == "inspection" for o in objs), "care": sum(o["kind"] == "care" for o in objs),
                       "missing": len({a["id"] for a in attention if a["level"] == 3}),
                       "overdue": len({a["id"] for a in attention if a["level"] == 2}), "closedMonth": closed_month},
-           "pipeline": pipe, "attention": attention[:50], "week": week["events"][:30],
+           "pipeline": pipe, "attention": attention[:50], "week": [e for e in week["events"] if e["type"] == "inspection"][:40],  # the owner sees the visits, not the tasks
            "flow": flow, "stuck": stuck[:12], "stuckTotal": len(stuck),
            "collectList": collect_list[:15], "ready": ready[:10], "devs": devlist[:12],
            "team": [{"id": r["id"].hex, "name": r["name"], "role": r["role"], "open": r["open"], "late": r["late"], "done7": r["done7"]} for r in tk],

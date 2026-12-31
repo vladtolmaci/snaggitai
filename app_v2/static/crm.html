@@ -463,8 +463,8 @@ async function dashboard() {
     <section class="card" style="flex:1 1 300px"><h2 style="margin-bottom:6px">Team</h2>
       <div class="li sub"><span>Who</span><span>open · <span class="red">late</span> · done 7 d</span></div>
       ${d.team.filter((x) => x.open || x.done7 || x.late).map((x) => `<div class="li click" title="See their tasks" onclick="state.taskWho='${x.id}';go('tasks')"><span>${esc(x.name)} <span class="mu">→</span></span><span>${x.open} · <b class="${x.late ? 'red' : 'mu'}">${x.late}</b> · <span class="grn">${x.done7}</span></span></div>`).join('') || '<div class="sub">No tasks yet.</div>'}
-      <h2 style="margin:14px 0 6px">Next 7 days</h2>
-      ${d.week.length ? d.week.slice(0, 12).map((e) => `<div class="li"><span><span class="mu">${dfmt(e.date)}</span> · ${esc(e.title)}</span>${e.objectId ? `<a href="#object/${e.objectId}">Open</a>` : ''}</div>`).join('') : '<div class="sub">Nothing booked.</div>'}</section>
+      <h2 style="margin:14px 0 6px">Inspections · next 7 days</h2>
+      ${d.week.length ? d.week.slice(0, 20).map((e) => `<div class="li"><span><span class="mu">${dfmt(e.date)}</span> · ${esc(e.title)}</span>${e.objectId ? `<a href="#object/${e.objectId}">Open</a>` : ''}</div>`).join('') : '<div class="sub">No inspections booked.</div>'}</section>
   </div>`;
 }
 // last 24 hours: one block per person, inside it one row per project with its actions on separate short lines
