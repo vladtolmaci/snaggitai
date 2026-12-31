@@ -2809,16 +2809,16 @@ async def team(req: Request, month: str = ""):
     return {"inspectors": insp_out, "admins": adm_out, "current": datetime.now(DUBAI).strftime("%Y-%m"), "month": month}
 
 
-@router.get("/api/crm/export")
-async def export(req: Request, month: str):
-    """Month close, ZIP:
+_exports = {}  # job id -> state; the ZIP is built on disk, never in memory
+
+
+async def _build_export(job, month):
+    """Month close, ZIP on disk:
     <YYYY-MM> deals/<Client — Building Unit>/<Document>   deals paid this month, with all their documents
     Added in <YYYY-MM> to earlier months/<deal's month>/<Client — Building Unit>/<Document>   documents uploaded this month
         to deals paid in an earlier month, to add to those months' folders
     Deals.csv   one line per document with its deal, month and upload date."""
-    u = await who(req); need(u, "owner")
-    if not re.fullmatch(r"\d{4}-\d{2}", month):
-        raise HTTPException(400, "month = YYYY-MM")
+    import tempfile
     y, m = map(int, month.split("-"))
     a = datetime(y, m, 1, tzinfo=DUBAI); z = datetime(y + (m == 12), m % 12 + 1, 1, tzinfo=DUBAI)
     base = """select o.client_name, o.building, o.unit, o.package, o.package_price, to_char(o.paid_at at time zone 'Asia/Dubai','YYYY-MM') pm,
@@ -2826,41 +2826,110 @@ async def export(req: Request, month: str):
               join app.crm_docs d on d.object_id=o.id and d.path is not null where o.paid and o.status<>'cancelled' and """
     now_ = await S.pool.fetch(base + "o.paid_at >= $1 and o.paid_at < $2 order by o.client_name", a, z)
     late = await S.pool.fetch(base + "o.paid_at < $1 and d.updated_at >= $1 and d.updated_at < $2 order by pm, o.client_name", a, z)
-    buf = io.BytesIO()
+    job.update(total=len(now_) + len(late), done=0)
     safe = lambda s: re.sub(r"[^\w .\-]+", "_", s or "").strip()[:80]
     lines = ["section,deal_month,client,building,unit,package,price_incl_vat,document,uploaded"]
-    async with httpx.AsyncClient(timeout=120, follow_redirects=True) as h:
-        async def put(z, folder, r):
-            if r["path"].startswith("url:"):  # report PDF kept by Snaggit AI
-                links = r["path"][4:].split("\n")
-                for n, link in enumerate(links, 1):
-                    if ".supabase.co/" not in link:
-                        continue  # Google Drive links need the owner's sign-in: not downloadable here
-                    got = await h.get(link)
-                    if got.status_code < 300:
-                        z.writestr(folder + (f" part {n}" if len(links) > 1 else "") + ".pdf", got.content)
-                return
-            got = await S.storage_call("GET", f"object/authenticated/{DOC_BKT}/{r['path']}")
-            if got.status_code < 300:
-                z.writestr(folder + os.path.splitext(r["filename"] or "")[1][:10], got.content)
+    fd, path = tempfile.mkstemp(prefix=f"snaggit-{month}-", suffix=".zip"); os.close(fd)
+    job["path"] = path
+    names = set()
 
-        with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+    def uniq(n):
+        k, i = n, 2
+        while k in names:
+            root, ext = os.path.splitext(n); k = f"{root} ({i}){ext}"; i += 1
+        names.add(k)
+        return k
+
+    async with httpx.AsyncClient(timeout=httpx.Timeout(180, connect=15), follow_redirects=True) as h:
+        with zipfile.ZipFile(path, "w", zipfile.ZIP_STORED, allowZip64=True) as zf:  # PDFs and photos are compressed already
+            async def put(folder, r):
+                if r["path"].startswith("url:"):  # report PDF kept by Snaggit AI: streamed straight into the ZIP
+                    links = r["path"][4:].split("\n")
+                    for n, link in enumerate(links, 1):
+                        if ".supabase.co/" not in link:
+                            continue  # Google Drive links need the owner's sign-in: not downloadable here
+                        async with h.stream("GET", link) as got:
+                            if got.status_code >= 300:
+                                continue
+                            with zf.open(uniq(folder + (f" part {n}" if len(links) > 1 else "") + ".pdf"), "w", force_zip64=True) as w:
+                                async for chunk in got.aiter_bytes(1 << 20):
+                                    w.write(chunk)
+                    return
+                got = await S.storage_call("GET", f"object/authenticated/{DOC_BKT}/{r['path']}")
+                if got.status_code < 300:
+                    zf.writestr(uniq(folder + os.path.splitext(r["filename"] or "")[1][:10]), got.content)
+
             for sec, rows, top in (("this month", now_, f"{month} deals"), ("added later", late, f"Added in {month} to earlier months")):
                 for r in rows:
                     deal = f"{safe(r['client_name'])} — {safe(r['building'])} {safe(r['unit'])}"
                     doc = safe(DOCS.get(r["kind"], r["kind"]))
                     folder = f"{top}/{deal}/{doc}" if sec == "this month" else f"{top}/{r['pm']}/{deal}/{doc}"
-                    await put(zf, folder, r)
+                    try:
+                        await put(folder, r)
+                    except Exception as ex:
+                        S.log.warning(f"export {month} {folder}: {ex!r}")
+                        job.setdefault("skipped", []).append(f"{deal} · {doc}")
                     lines.append(",".join('"' + str(x).replace('"', "'") + '"' for x in (
                         sec, r["pm"], r["client_name"], r["building"], r["unit"], r["package"], r["package_price"], DOCS.get(r["kind"], r["kind"]),
                         r["updated_at"].astimezone(DUBAI).strftime("%Y-%m-%d"))))
+                    job["done"] += 1
             zf.writestr("Deals.csv", "\ufeff" + "\n".join(lines))
             zf.writestr("README.txt", f"Snaggit month close {month}\n\n"
                         f"{month} deals: deals marked paid in {month} ({len({(r['client_name'], r['unit']) for r in now_})}), with all their documents.\n"
                         f"Added in {month} to earlier months: documents uploaded in {month} to deals paid before {month} "
-                        f"({len(late)} files). Add them to those months' folders.\n")
-    buf.seek(0)
-    return StreamingResponse(buf, media_type="application/zip", headers={"Content-Disposition": f'attachment; filename="snaggit-{month}.zip"'})
+                        f"({len(late)} files). Add them to those months' folders.\n"
+                        + (f"\nCould not be added ({len(job.get('skipped', []))}):\n" + "\n".join(job.get("skipped", [])) + "\n" if job.get("skipped") else ""))
+    job.update(state="ready", size=os.path.getsize(path), at=time.time())
+
+
+async def _run_export(jid, month):
+    job = _exports[jid]
+    try:
+        await _build_export(job, month)
+    except Exception as e:
+        S.log.warning(f"export {month}: {e!r}")
+        job.update(state="error", error=str(e)[:200], at=time.time())
+    # clean up old archives after an hour
+    for k, j in list(_exports.items()):
+        if j.get("at") and time.time() - j["at"] > 3600:
+            try:
+                os.remove(j.get("path") or "")
+            except OSError:
+                pass
+            _exports.pop(k, None)
+
+
+@router.post("/api/crm/export")
+async def export_start(req: Request):
+    u = await who(req); need(u, "owner")
+    month = str((await req.json()).get("month") or "")
+    if not re.fullmatch(r"\d{4}-\d{2}", month):
+        raise HTTPException(400, "month = YYYY-MM")
+    busy = next((k for k, j in _exports.items() if j["month"] == month and j["state"] == "building"), None)
+    if busy:
+        return {"id": busy}
+    jid = secrets.token_urlsafe(16)
+    _exports[jid] = {"month": month, "state": "building", "done": 0, "total": None}
+    asyncio.create_task(_run_export(jid, month))
+    return {"id": jid}
+
+
+@router.get("/api/crm/export/{jid}")
+async def export_status(jid: str, req: Request):
+    u = await who(req); need(u, "owner")
+    j = _exports.get(jid)
+    if not j:
+        raise HTTPException(404, "This archive is gone — start it again")
+    return {k: j.get(k) for k in ("month", "state", "done", "total", "size", "error", "skipped")}
+
+
+@router.get("/api/crm/export/{jid}/file")
+async def export_file(jid: str):
+    """The link itself is the key (random, one hour): the browser downloads it straight to disk."""
+    j = _exports.get(jid)
+    if not j or j["state"] != "ready" or not os.path.exists(j.get("path") or ""):
+        raise HTTPException(404, "This archive is gone — start it again")
+    return FileResponse(j["path"], media_type="application/zip", filename=f"snaggit-{j['month']}.zip")
 
 
 # ─────────────────────────────── people ───────────────────────────────

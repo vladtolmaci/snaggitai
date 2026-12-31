@@ -555,6 +555,29 @@ async function zohoUnlinked() {
       try { await api('/api/crm/zoho/link', {method: 'POST', json: {invoiceId: b.dataset.zl, objectId: b.dataset.o}}); const row = b.closest('.zi'); row.style.opacity = .45; row.querySelectorAll('button').forEach((x) => x.disabled = true); b.textContent = '✓ Linked'; }
       catch (e) { toast(e.message); b.disabled = false; } }); });
 }
+
+// month close ZIP: built on the server in the background (reports can be hundreds of MB), then downloaded by link
+async function monthExport(month) {
+  let id; try { id = (await api('/api/crm/export', {method: 'POST', json: {month}})).id; } catch (e) { toast(e.message); return; }
+  closeModal();
+  modal(`<h2>Month close · ${esc(mfmt(month))}</h2><div class="sub" id="exs" style="margin:8px 0">Collecting the documents…</div>
+    <div class="pbar2"><i id="exb" class="g" style="width:3%"></i></div><div class="row" style="margin-top:12px"><div class="sp"></div><button class="btn" onclick="closeModal()">Hide</button></div>`);
+  const mb = (n) => (n / 1048576).toFixed(n > 1e8 ? 0 : 1) + ' MB';
+  for (let k = 0; k < 900; k++) {
+    await new Promise((r) => setTimeout(r, 1500));
+    let s; try { s = await api('/api/crm/export/' + id); } catch (e) { const el = $('#exs'); if (el) el.textContent = e.message; else toast(e.message); return; }
+    const pct = s.total ? Math.max(3, Math.round(s.done / s.total * 100)) : 3;
+    const bar = $('#exb'), st = $('#exs');
+    if (bar) bar.style.width = pct + '%';
+    if (s.state === 'building') { if (st) st.textContent = s.total != null ? `Adding documents ${s.done} of ${s.total}…` : 'Collecting the documents…'; continue; }
+    if (s.state === 'error') { if (st) st.textContent = 'Could not make the archive: ' + (s.error || ''); else toast('Archive failed: ' + (s.error || '')); return; }
+    const url = `/api/crm/export/${id}/file`;
+    if (st) { st.innerHTML = `Ready · ${mb(s.size || 0)}${s.skipped && s.skipped.length ? ` · ${s.skipped.length} file(s) could not be added (listed in README.txt)` : ''}`; if (bar) bar.style.width = '100%'; }
+    const a = document.createElement('a'); a.href = url; a.download = `snaggit-${month}.zip`; document.body.append(a); a.click(); a.remove();
+    if (!$('#exs')) toast(`Archive ${mfmt(month)} downloaded`);
+    return;
+  }
+}
 // VAT not yet paid to the FTA (all quarters from the first shown, the running one included)
 function vatOwed(f) {
   const qStart = (m) => { let x = m; while (+x.slice(5) % 3 !== 2) x = shiftM(x, -1); return x; };
@@ -1195,9 +1218,7 @@ async function metrics() {
   <section><h2 style="margin-bottom:10px">Partners</h2><div class="tw"><table><thead><tr><th>Partner</th><th class="num">This month</th><th class="num">All deals</th><th class="num">Value, AED</th><th class="num">Last deal</th></tr></thead><tbody>
     ${m.partners.map((p) => { const days = p.last ? Math.round((Date.now() - Date.parse(p.last)) / 864e5) : null; return `<tr><td>${esc(p.name)}</td><td class="num">${p.thisMonth}</td><td class="num">${p.deals}</td><td class="num">${fmt(p.revenue)}</td><td class="num ${days > 60 ? 'red' : ''}">${p.last ? dfmt(p.last) + ` · ${days}d` : '—'}</td></tr>`; }).join('') || '<tr><td colspan="5" class="empty">Partners appear when you name one on a new object.</td></tr>'}</tbody></table></div></section>`;
   $('#exp').onclick = async () => {
-    const mo = $('#em').value; toast('Preparing archive…');
-    try { const r = await api('/api/crm/export?month=' + mo, {raw: true}); const bl = await r.blob(); const a = document.createElement('a'); a.href = URL.createObjectURL(bl); a.download = `snaggit-${mo}.zip`; document.body.append(a); a.click(); a.remove(); }
-    catch (e) { toast(e.message); }
+    monthExport($('#em').value);
   };
 }
 
@@ -1273,7 +1294,7 @@ async function finance() {
   $('#pm').onclick = () => open(all[i - 1].month); $('#nm').onclick = () => open(all[i + 1].month);
   if ($('#tm')) $('#tm').onclick = () => open(cur);
   $('#tbl').onclick = () => { FIN.table = !FIN.table; finance(); };
-  $('#fexp').onclick = async () => { toast('Preparing the archive…'); try { const r = await api('/api/crm/export?month=' + m.month, {raw: true}); const bl = await r.blob(); const a = document.createElement('a'); a.href = URL.createObjectURL(bl); a.download = `snaggit-${m.month}.zip`; document.body.append(a); a.click(); a.remove(); } catch (e) { toast(e.message); } };
+  $('#fexp').onclick = () => monthExport(m.month);
   $('#main').querySelectorAll('[data-m]').forEach((el) => el.onclick = () => { open(el.dataset.m); window.scrollTo(0, 0); });
   const save = async (inp, url, body) => {
     if (inp.value === inp.defaultValue) return;
